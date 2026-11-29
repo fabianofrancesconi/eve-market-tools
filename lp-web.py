@@ -95,6 +95,8 @@ IND_BUILDS_PATH = CACHE_DIR / "ind_tracked_builds.json"  # frozen build-batch sn
 IND_SELL_LEDGER_PATH = CACHE_DIR / "ind_sell_ledger.json"  # per-product wallet sell fills
 IND_OBSERVED_LEDGER_PATH = CACHE_DIR / "ind_observed_ledger.json"  # per-product order-diff sell units
 IND_LISTED_UNITS_PATH = CACHE_DIR / "ind_listed_units.json"  # per-char open sell-order volume
+IND_BROKER_FEES_PATH = CACHE_DIR / "ind_broker_fees.json"  # wallet-journal broker/relist fees
+IND_ORDER_ISSUES_PATH = CACHE_DIR / "ind_order_issues.json"  # observed order list/modify events
 IND_TRACK_MIGRATED_PATH = CACHE_DIR / "ind_track_migrated.json"  # one-time migration sentinel
 IND_ARCHIVED_FROZEN_PATH = CACHE_DIR / "ind_archived_frozen.json"  # archived-freeze sentinel
 IND_RESEARCH_JOBS_PATH = CACHE_DIR / "ind_research_jobs.json"  # ME/TE research-job ledger
@@ -1524,7 +1526,8 @@ def do_ind_builds_archive(q):
             ledger = _load_sell_ledger(acct)
             by_build, _ = _reconcile_products(builds, ledger,
                                               _load_listed_units(acct),
-                                              _load_observed_ledger(acct))
+                                              _load_observed_ledger(acct),
+                                              _fees_by_product(acct)[0])
             rec = by_build.get(build_id)
             held = (rec or {}).get("held", 0)
             if b.get("done_at") is None:
@@ -1585,7 +1588,8 @@ def do_ind_builds_stop(q):
             ledger = _load_sell_ledger(acct)
             by_build, _ = _reconcile_products(builds, ledger,
                                               _load_listed_units(acct),
-                                              _load_observed_ledger(acct))
+                                              _load_observed_ledger(acct),
+                                              _fees_by_product(acct)[0])
             rec = by_build.get(build_id)
             b["stopped"] = True
             b["stopped_held"] = int((rec or {}).get("held", 0))
@@ -1695,6 +1699,47 @@ def _save_sell_ledger(acct, ledger):
     _notify_tracker(acct, "ind_sell_ledger", ledger)
 
 
+def _load_fee_list(acct, name, path):
+    store = _acct_kv_load(acct, name, path, None)
+    return store if isinstance(store, list) else []
+
+
+def _fees_by_product(acct):
+    """Broker/relist fees the wallet journal charged, attributed to products:
+    ``({str(type_id): [{id, ts, amount}]}, unattributed_isk)``. Derived on read
+    (see :func:`ind_track.match_fees`) from the two stored lists, so late data and
+    a better matcher self-heal with no migration."""
+    fees = _load_fee_list(acct, "ind_broker_fees", IND_BROKER_FEES_PATH)
+    if not fees:
+        return {}, 0.0
+    return ind_track.match_fees(fees, _load_fee_list(
+        acct, "ind_order_issues", IND_ORDER_ISSUES_PATH))
+
+
+def _record_order_issues(acct, cid, orders):
+    """Persist this character's observed order list/relist events (see
+    :func:`ind_track.merge_order_issues`)."""
+    with _SELL_LEDGER_LOCK:
+        store = _load_fee_list(acct, "ind_order_issues", IND_ORDER_ISSUES_PATH)
+        store, changed = ind_track.merge_order_issues(
+            store, orders, cid, _parse_iso_ts, now=time.time())
+        if changed:
+            _acct_kv_save(acct, "ind_order_issues", IND_ORDER_ISSUES_PATH, store)
+            _notify_tracker(acct, "ind_order_issues", store)
+
+
+def _record_broker_fees(acct, cid, journal):
+    """Fold wallet-journal broker-fee rows into the account's fee store."""
+    with _SELL_LEDGER_LOCK:
+        store = _load_fee_list(acct, "ind_broker_fees", IND_BROKER_FEES_PATH)
+        rows = [dict(r, _cid=cid) for r in journal or []]
+        store, changed = ind_track.merge_broker_fees(
+            store, rows, _parse_iso_ts, now=time.time())
+        if changed:
+            _acct_kv_save(acct, "ind_broker_fees", IND_BROKER_FEES_PATH, store)
+            _notify_tracker(acct, "ind_broker_fees", store)
+
+
 def _load_observed_ledger(acct):
     """Per-product PHYSICALLY-observed sell units (order-diff), keyed
     ``{str(type_id): [{event_id, ts, units}]}``. Drives the real-time unit
@@ -1761,7 +1806,7 @@ def _build_lot(b):
     }
 
 
-def _reconcile_products(builds, ledger, listed, observed=None):
+def _reconcile_products(builds, ledger, listed, observed=None, fees=None):
     """Reconcile every product's *live* builds against the wallet ledger + open-
     order volume through the single :func:`ind_track.reconcile` authority — so
     sold, listed and stage can never disagree (that was the recurring
@@ -1779,7 +1824,9 @@ def _reconcile_products(builds, ledger, listed, observed=None):
 
     Returns ``(by_build, by_product)`` over the LIVE builds only:
       * ``by_build``   — build id → its per-lot record ``{sold, held, listed,
-        net, cost, profit, stage, is_listed_anchor}``.
+        net, cost, fees, profit, stage, is_listed_anchor}``. ``fees`` is the
+        broker/relist fees allocated to the lot (``fees`` arg = the
+        :func:`_fees_by_product` map) and is already netted out of ``profit``.
       * ``by_product`` — str(product_type_id) → ``{summary, flow,
         listed_anchor}`` (the money roll-up, the unit-flow pipeline, and the id
         of the one lot a market order's 🔗 links to, or None)."""
@@ -1793,7 +1840,23 @@ def _reconcile_products(builds, ledger, listed, observed=None):
         lots = [_build_lot(b) for b in group]
         r = ind_track.reconcile(lots, ledger.get(pid, []), listed.get(pid, 0),
                                 observed_fills=observed.get(pid, []))
-        by_build.update(r["lots"])
+        recs = r["lots"]
+        for rec in recs.values():
+            rec["fees"] = 0.0
+        pfees = (fees or {}).get(pid)
+        if pfees:
+            mlots = ind_track.money_lots(lots)
+            ev = []
+            ind_track.allocate_fifo(mlots, ledger.get(pid, []), events=ev)
+            alloc, _un = ind_track.allocate_fees(mlots, pfees, ev)
+            for lid, amt in alloc.items():
+                rec = recs.get(lid)
+                if rec is None or not amt:
+                    continue
+                rec["fees"] = amt
+                if rec.get("profit") is not None:
+                    rec["profit"] -= amt
+        by_build.update(recs)
         by_product[pid] = {"summary": r["summary"], "flow": r["flow"],
                            "listed_anchor": r["listed_anchor"]}
     return by_build, by_product
@@ -1944,7 +2007,8 @@ def _freeze_from_record(b, rec):
         if profit is not None:
             profit -= writeoff
     return {"units": units, "net": a.get("net", 0.0),
-            "cost_of_sold": a.get("cost"), "writeoff": writeoff, "profit": profit}
+            "cost_of_sold": a.get("cost"), "writeoff": writeoff,
+            "fees": a.get("fees", 0.0), "profit": profit}
 
 
 def _reconcile_sell_ledger(acct, transactions):
@@ -2068,7 +2132,8 @@ def _build_realized(b, rec):
         fz = b.get("frozen") or {}
         return {"units": fz.get("units", 0), "net": fz.get("net", 0.0),
                 "cost_of_sold": fz.get("cost_of_sold"),
-                "writeoff": fz.get("writeoff", 0.0), "profit": fz.get("profit")}
+                "writeoff": fz.get("writeoff", 0.0), "fees": fz.get("fees", 0.0),
+                "profit": fz.get("profit")}
     a = rec or {"sold": 0, "net": 0.0, "cost": 0.0, "profit": 0.0}
     # Realized is a MONEY view: units are the wallet-confirmed count that net/cost/
     # profit actually cover, not the physical union ``sold`` (which can lead the
@@ -2084,7 +2149,7 @@ def _build_realized(b, rec):
         if profit is not None:
             profit -= writeoff
     return {"units": units, "net": net, "cost_of_sold": cost_of_sold,
-            "writeoff": writeoff, "profit": profit}
+            "writeoff": writeoff, "fees": a.get("fees", 0.0), "profit": profit}
 
 
 def _build_stage(b, rec=None):
@@ -2211,7 +2276,8 @@ def do_ind_summary(q):
     ledger = _load_sell_ledger(acct)
     listed = _load_listed_units(acct)
     observed = _load_observed_ledger(acct)
-    by_build, by_prod = _reconcile_products(builds, ledger, listed, observed)
+    fees_map, fees_unattributed = _fees_by_product(acct)
+    by_build, by_prod = _reconcile_products(builds, ledger, listed, observed, fees_map)
     # Products whose sell order recently VANISHED entirely (a full-disappearance
     # sale event — ``filled`` but not the provable ``partial``). That's ambiguous:
     # a genuine buyout, a cancel, or a contract-away all look the same, so we no
@@ -2227,7 +2293,7 @@ def do_ind_summary(q):
                 and not e.get("is_buy_order") and not e.get("wallet_confirmed")
                 and (_now - (e.get("ts") or 0)) < _PENDING_WINDOW):
             pending_products.add(str(e.get("type_id")))
-    realized_profit = realized_net = 0.0
+    realized_profit = realized_net = realized_fees = 0.0
     capital_in_flight = 0.0
     by_product = {}
     out = []
@@ -2255,6 +2321,7 @@ def do_ind_summary(q):
         if rz["profit"] is not None:
             realized_profit += rz["profit"]
         realized_net += rz["net"]
+        realized_fees += rz.get("fees") or 0.0
         if pid is not None:
             agg = by_product.setdefault(pid, {
                 "type_id": pid, "name": b.get("product_name", "?"),
@@ -2335,6 +2402,11 @@ def do_ind_summary(q):
         "totals": {
             "realized_profit": realized_profit,
             "realized_net": realized_net,
+            # Broker + relist fees paid (wallet journal) and already netted out of
+            # realized_profit; ``fees_unattributed`` is ISK of fees the matcher
+            # couldn't tie to a product (so it's in no build's profit).
+            "realized_fees": realized_fees,
+            "fees_unattributed": fees_unattributed,
             "capital_in_flight": capital_in_flight,
             "count": len(out),
         },
@@ -2354,7 +2426,7 @@ def do_ind_summary(q):
     }
 
 
-def _ind_sale_events(builds, ledger):
+def _ind_sale_events(builds, ledger, fees=None):
     """Every tracked build's realized sales as timestamped slices for the
     Statistics view (see :func:`ind_track.sales_stats` for the event shape).
 
@@ -2404,11 +2476,38 @@ def _ind_sale_events(builds, ledger):
                 out.append(dict(base, ts=e.get("ts") if e.get("ts") is not None else fallback,
                                 units=e.get("units") or 0, net=e.get("net"),
                                 cost=e.get("cost"), writeoff=0.0))
+            if _is_dead(b):
+                # Frozen fees carry no timestamps — book them with the last sale.
+                fz_fees = (b.get("frozen") or {}).get("fees") or 0.0
+                if fz_fees:
+                    last = max((e["ts"] for e in slices if e.get("ts") is not None),
+                               default=fallback)
+                    out.append(dict(base, ts=last, units=0, net=None, cost=None,
+                                    writeoff=0.0, fee=fz_fees))
             if writeoff:
                 last = max((e["ts"] for e in slices if e.get("ts") is not None),
                            default=fallback)
                 out.append(dict(base, ts=last, units=0, net=None, cost=None,
                                 writeoff=writeoff))
+        # Live builds' fees land when they were charged, allocated across the
+        # product's live lots exactly as reconcile does.
+        pfees = (fees or {}).get(pid)
+        if pfees:
+            live_lots = ind_track.money_lots(
+                [lots[b.get("id")] for b in group if not _is_dead(b)])
+            alloc_ev = []
+            ind_track.allocate_fifo(live_lots, fills, events=alloc_ev)
+            for f in pfees:
+                share, _un = ind_track.allocate_fees(live_lots, [f], alloc_ev)
+                for lid, amt in share.items():
+                    if not amt:
+                        continue
+                    b = next(x for x in group if x.get("id") == lid)
+                    out.append({"build_id": lid, "type_id": b.get("product_type_id"),
+                                "name": b.get("product_name", "?"),
+                                "done_at": lots[lid]["done_at"], "ts": f["ts"],
+                                "units": 0, "net": None, "cost": None,
+                                "writeoff": 0.0, "fee": amt})
     return out
 
 
@@ -2431,7 +2530,8 @@ def do_ind_stats(q):
             since = time.time() - max(1, int(raw)) * 86400
         except ValueError:
             since = None
-    stats = ind_track.sales_stats(_ind_sale_events(builds, ledger), since=since)
+    stats = ind_track.sales_stats(
+        _ind_sale_events(builds, ledger, _fees_by_product(acct)[0]), since=since)
     stats["range"] = raw if since is not None else "all"
     stats["tracked_builds"] = len(builds)
     return stats
@@ -2826,6 +2926,16 @@ def _fetch_one_char_data_uncached(acct, cid):
                                   "err": f"{status or type(e).__name__}",
                                   "count": prev.get("count"),
                                   "expires": prev.get("expires")}
+    # Broker + relist fees live only in the wallet journal. Best-effort: a missing
+    # scope or ESI hiccup just leaves fee tracking where it was.
+    try:
+        known = {e.get("id") for e in _load_fee_list(
+            acct, "ind_broker_fees", IND_BROKER_FEES_PATH)}
+        _record_broker_fees(acct, cid, sso_core.fetch_wallet_journal(
+            token, cid, SESSION, known_ids=known))
+    except Exception as e:
+        print(f"[wallet-journal] fetch failed for {char_name} ({cid}): "
+              f"{type(e).__name__}: {e}", file=sys.stderr)
     skills = sso_core.fetch_skills(token, cid, SESSION)
     queue = sso_core.fetch_skillqueue(token, cid, SESSION)
     loyalty, loyalty_meta = sso_core.fetch_loyalty_points(token, cid, SESSION)
@@ -2982,6 +3092,12 @@ def _fetch_one_char_data_uncached(acct, cid):
         # tracker can derive the listed/unlisted split (no order↔build linking).
         try:
             _record_listed_units(acct, cid, orders_out)
+        except Exception:
+            pass
+        # Remember each list / relist (an order's ``issued`` moves on modify) so
+        # the journal's broker-fee rows can be matched to a product.
+        try:
+            _record_order_issues(acct, cid, orders_out)
         except Exception:
             pass
         # Accrue the PHYSICALLY-observed sell units (order-diff) into the observed

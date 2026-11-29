@@ -700,6 +700,149 @@ def reconcile(lots, fills, listed_units, observed_fills=None):
             "listed_anchor": listed_anchor}
 
 
+# ── Market fees (broker + relist) ────────────────────────────────────────────
+#
+# Sales tax is a frozen per-build rate, but the broker fee you pay to LIST — and
+# again every time you relist / reprice — is only ever visible in the wallet
+# *journal* (``brokers_fee`` rows). Those rows carry no order id, so each fee is
+# tied to a product by matching it against the order *issue* events the sweep
+# observes (an order's ``issued`` timestamp moves on every list / modify, to the
+# same instant the fee is charged). Fees that can't be matched stay unattributed
+# rather than being guessed onto a build.
+
+FEE_KEEP = 120 * 86400        # prune stored fees / issues older than this
+
+
+def merge_broker_fees(store, entries, parse_ts, now=None):
+    """Fold ESI wallet-journal rows into the fee store (a list of ``{id, ts,
+    amount, cid}``), deduped by journal id. Only ``brokers_fee`` rows count; the
+    stored ``amount`` is the positive ISK paid. Prunes anything older than
+    :data:`FEE_KEEP`. Returns ``(store, changed)`` (mutated in place)."""
+    seen = {e.get("id") for e in store}
+    changed = False
+    for r in entries or []:
+        if r.get("ref_type") != "brokers_fee":
+            continue
+        rid = r.get("id")
+        ts = parse_ts(r.get("date"))
+        amt = abs(r.get("amount") or 0.0)
+        if rid is None or rid in seen or ts is None or amt <= 0:
+            continue
+        store.append({"id": rid, "ts": ts, "amount": amt, "cid": r.get("_cid")})
+        seen.add(rid)
+        changed = True
+    if now is not None:
+        keep = [e for e in store if now - e["ts"] < FEE_KEEP]
+        if len(keep) != len(store):
+            store[:] = keep
+            changed = True
+    return store, changed
+
+
+def merge_order_issues(store, orders, cid, parse_ts, now=None):
+    """Record every distinct ``(order_id, issued)`` of a character's open SELL
+    orders as a fee-causing event: a new listing, or a modify/relist (which resets
+    ``issued``). ``store`` is a list of ``{key, ts, type_id, value, cid}`` where
+    ``value`` is the order's remaining ISK value then (price × volume_remain) —
+    what the broker fee is a percentage of. Returns ``(store, changed)``."""
+    seen = {e.get("key") for e in store}
+    changed = False
+    for o in orders or []:
+        if o.get("is_buy_order"):
+            continue
+        ts = parse_ts(o.get("issued"))
+        oid = o.get("order_id")
+        if ts is None or oid is None or o.get("type_id") is None:
+            continue
+        key = f"{oid}:{int(ts)}"
+        if key in seen:
+            continue
+        store.append({"key": key, "ts": ts, "type_id": o["type_id"], "cid": cid,
+                      "value": (o.get("price") or 0.0) * (o.get("volume_remain") or 0)})
+        seen.add(key)
+        changed = True
+    if now is not None:
+        keep = [e for e in store if now - e["ts"] < FEE_KEEP]
+        if len(keep) != len(store):
+            store[:] = keep
+            changed = True
+    return store, changed
+
+
+def match_fees(fees, issues, window=120):
+    """Attribute broker-fee journal rows to products via order-issue events.
+
+    A fee and the issue that caused it share a timestamp (within ``window``
+    seconds). Fees/issues are chained into time clusters; inside a cluster the
+    fee rate is the cluster's total fee ÷ total issue value, and each fee (largest
+    first) takes the unclaimed issue whose ``rate × value`` is closest to it, so a
+    bulk relist of several items in the same second still pairs sensibly. One fee
+    per issue. Returns ``({str(type_id): [{id, ts, amount}]}, unattributed)`` —
+    ``unattributed`` is the ISK of fees with no matching issue."""
+    items = sorted([(f["ts"], 0, f) for f in fees] + [(i["ts"], 1, i) for i in issues],
+                   key=lambda t: (t[0], t[1]))
+    clusters, cur, last = [], [], None
+    for ts, kind, obj in items:
+        if last is not None and ts - last > window:
+            clusters.append(cur)
+            cur = []
+        cur.append((kind, obj))
+        last = ts
+    if cur:
+        clusters.append(cur)
+    by_type, unattributed = {}, 0.0
+    for cl in clusters:
+        cf = sorted([o for k, o in cl if k == 0], key=lambda f: -f["amount"])
+        ci = [o for k, o in cl if k == 1]
+        value = sum(i["value"] for i in ci)
+        rate = (sum(f["amount"] for f in cf) / value) if value > 0 else 0.0
+        free = list(ci)
+        for f in cf:
+            if not free:
+                unattributed += f["amount"]
+                continue
+            best = min(free, key=lambda i: abs(f["amount"] - rate * i["value"]))
+            free.remove(best)
+            by_type.setdefault(str(best["type_id"]), []).append(
+                {"id": f["id"], "ts": f["ts"], "amount": f["amount"]})
+    return by_type, unattributed
+
+
+def allocate_fees(lots, fees, events=None):
+    """Spread one product's attributed fees across its live lots.
+
+    ``lots`` — the :func:`money_lots` view (``id``, ``units`` capacity, ``done_at``).
+    ``fees`` — ``[{ts, amount}]`` for the product. ``events`` — the sale slices
+    from :func:`allocate_fifo` (``lot_id``, ``ts``, ``units``).
+    A fee is charged for listing the stock held at that moment, so it is split
+    across the lots delivered by then, weighted by units still unsold at the fee's
+    time (falling back to capacity when everything had already sold). A fee before
+    any lot existed — stock this tracker never produced — is unallocated.
+    Returns ``({lot_id: fees}, unallocated)``."""
+    out = {l["id"]: 0.0 for l in lots}
+    unallocated = 0.0
+    for f in fees or []:
+        ts = f.get("ts")
+        elig = [l for l in lots
+                if l.get("done_at") is not None and (ts is None or l["done_at"] <= ts)
+                and (l.get("units") or 0) > 0]
+        if not elig:
+            unallocated += f["amount"]
+            continue
+        held = {}
+        for l in elig:
+            gone = sum((e.get("units") or 0) for e in (events or [])
+                       if e.get("lot_id") == l["id"] and e.get("ts") is not None
+                       and ts is not None and e["ts"] <= ts)
+            held[l["id"]] = max(0, (l.get("units") or 0) - gone)
+        if not sum(held.values()):
+            held = {l["id"]: l.get("units") or 0 for l in elig}
+        tot = sum(held.values())
+        for lid, w in held.items():
+            out[lid] += f["amount"] * w / tot
+    return out, unallocated
+
+
 # ── Instant-sell (dump) settling detector ────────────────────────────────────
 
 def wallet_only_sale_pending(balances, tx_times, now, window=2 * 3600,
@@ -872,7 +1015,7 @@ def sales_stats(events, since=None, periods=("day", "week", "month")):
         p = prods.setdefault(e["type_id"], {
             "type_id": e["type_id"], "name": e.get("name") or "?",
             "units": 0.0, "revenue": 0.0, "cost": 0.0, "writeoff": 0.0,
-            "_builds": set(), "_wait": 0.0, "_wait_units": 0.0,
+            "fees": 0.0, "_builds": set(), "_wait": 0.0, "_wait_units": 0.0,
             "first_sale": None, "last_sale": None})
         u = e.get("units") or 0
         p["units"] += u
@@ -880,6 +1023,7 @@ def sales_stats(events, since=None, periods=("day", "week", "month")):
             p["revenue"] += e["net"]
             p["cost"] += e["cost"]
         p["writeoff"] += e.get("writeoff") or 0.0
+        p["fees"] += e.get("fee") or 0.0
         if u > 0:
             p["_builds"].add(e.get("build_id"))
             p["first_sale"] = e["ts"] if p["first_sale"] is None else min(p["first_sale"], e["ts"])
@@ -889,7 +1033,7 @@ def sales_stats(events, since=None, periods=("day", "week", "month")):
                 p["_wait_units"] += u
     products = []
     for p in prods.values():
-        p["profit"] = p["revenue"] - p["cost"] - p["writeoff"]
+        p["profit"] = p["revenue"] - p["cost"] - p["writeoff"] - p["fees"]
         p["margin"] = _margin(p["profit"], p["cost"] + p["writeoff"])
         p["batches"] = len(p.pop("_builds"))
         p["profit_per_unit"] = p["profit"] / p["units"] if p["units"] else None
@@ -901,7 +1045,7 @@ def sales_stats(events, since=None, periods=("day", "week", "month")):
 
     sold = [p for p in products if p["units"] > 0]
     tot = {k: sum(p[k] for p in products)
-           for k in ("units", "revenue", "cost", "writeoff", "profit")}
+           for k in ("units", "revenue", "cost", "writeoff", "fees", "profit")}
     tot["blueprints"] = len(sold)
     tot["batches"] = sum(p["batches"] for p in products)
     tot["margin"] = _margin(tot["profit"], tot["cost"] + tot["writeoff"])
@@ -915,7 +1059,8 @@ def sales_stats(events, since=None, periods=("day", "week", "month")):
                                         "profit": 0.0, "_p": {}})
             u = e.get("units") or 0
             money = (e.get("net") is not None and e.get("cost") is not None)
-            prof = ((e["net"] - e["cost"]) if money else 0.0) - (e.get("writeoff") or 0.0)
+            prof = (((e["net"] - e["cost"]) if money else 0.0)
+                    - (e.get("writeoff") or 0.0) - (e.get("fee") or 0.0))
             bk["units"] += u
             if money:
                 bk["revenue"] += e["net"]

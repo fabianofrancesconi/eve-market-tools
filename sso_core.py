@@ -219,6 +219,30 @@ def fetch_wallet_transactions(token, character_id, session):
     return r.json(), meta
 
 
+def fetch_wallet_journal(token, character_id, session, known_ids=None, max_pages=20):
+    """[{id, date, ref_type, amount, …}, …] — the character's wallet journal,
+    newest first (ESI keeps ~30 days), walking pages until one is entirely made of
+    ids in ``known_ids`` (already stored) or ``max_pages``. This is the only place
+    the real broker / relist fees show up (``ref_type == "brokers_fee"``).
+    Requires esi-wallet.read_character_wallet.v1. ESI caches this ~1h."""
+    known = known_ids or set()
+    out, page, pages = [], 1, 1
+    while page <= min(pages, max_pages):
+        r = session.get(f"{ESI}/characters/{character_id}/wallet/journal/",
+                        params={"page": page}, headers=_auth_headers(token), timeout=30)
+        r.raise_for_status()
+        try:
+            pages = int(r.headers.get("X-Pages") or 1)
+        except ValueError:
+            pages = 1
+        rows = r.json()
+        out.extend(rows)
+        if not rows or all(x.get("id") in known for x in rows):
+            break
+        page += 1
+    return out
+
+
 def fetch_loyalty_points(token, character_id, session):
     """([{corporation_id, loyalty_points}, …], meta) where meta carries ESI's
     cache headers — {last_modified, expires}. ESI caches loyalty points for ~1h,

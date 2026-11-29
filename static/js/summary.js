@@ -150,7 +150,8 @@ function openBuildLedger(){
 function closeBuildLedger(){ const m=$("#buildLedgerModal"); if(m) m.classList.add("hidden"); }
 
 // One build's ledger figures, all read straight from the summary payload. Cost =
-// the batch's full frozen cost; revenue = realized net (proceeds after sales tax)
+// the batch's full frozen cost; revenue = realized net (proceeds after sales tax);
+// fees = broker + relist fees actually charged (wallet journal), already netted out of profit
 // on units sold so far; profit = the server's realized profit (already nets cost
 // of sold + any abandoned write-off). A closed batch (sold/abandoned) shows final
 // numbers; an open one shows what's booked to date, so the register never lies
@@ -166,6 +167,7 @@ function _ledgerRow(b){
     sold:rz.units||0,
     cost:b.batch_cost,
     revenue:rz.net||0,
+    fees:rz.fees||0,
     profit:(rz.profit==null?null:rz.profit),
     stage:b.stage||"built", stageLabel:stg.label, stageCls:stg.cls, stageRank:stg.rank,
     closed, abandoned:!!b.abandoned,
@@ -187,7 +189,7 @@ function renderBuildLedger(){
   const keyOf={
     item:r=>r.name.toLowerCase(), runs:r=>r.runs, sold:r=>r.sold,
     cost:r=>(r.cost==null?-Infinity:r.cost),
-    revenue:r=>r.revenue, profit:r=>(r.profit==null?-Infinity:r.profit),
+    revenue:r=>r.revenue, fees:r=>r.fees, profit:r=>(r.profit==null?-Infinity:r.profit),
     stage:r=>r.stageRank, done:r=>r.when,
   }[LEDGER.sort]||(r=>r.when);
   rows=rows.slice().sort((a,b)=>{
@@ -204,6 +206,7 @@ function renderBuildLedger(){
   // filtered set (nulls skipped). Margin rides on the summed cost.
   const totCost=rows.reduce((s,r)=>s+(r.cost||0),0);
   const totRev=rows.reduce((s,r)=>s+(r.revenue||0),0);
+  const totFees=rows.reduce((s,r)=>s+(r.fees||0),0);
   const totProfit=rows.reduce((s,r)=>s+(r.profit||0),0);
   const totMargin=totCost>0?totProfit/totCost*100:null;
 
@@ -231,7 +234,9 @@ function renderBuildLedger(){
                             :dash;
     // Nothing sold → revenue/profit are quiet dashes, not noisy zeros.
     const revTxt=r.sold>0?isk(r.revenue):dash;
-    const profTxt=(r.profit==null||r.sold<=0)?dash:`${sign(r.profit)}${isk(r.profit)}`;
+    // Broker + relist fees (wallet journal) are paid at listing, so they show even before a sale.
+    const feeTxt=r.fees>0?`−${isk(r.fees)}`:dash;
+    const profTxt=(r.profit==null||(r.sold<=0&&!(r.fees>0)))?dash:`${sign(r.profit)}${isk(r.profit)}`;
     const stageChip=`<span class="lg-stage ${r.stageCls}">${r.stageLabel}${r.abandoned?" ·early":""}</span>`;
     return `<tr data-id="${authEsc(r.id)}">
       <td class="lg-item"><span class="lg-dot ${r.stageCls}"></span>${authEsc(r.name)}</td>
@@ -239,7 +244,8 @@ function renderBuildLedger(){
       <td class="num">${soldTxt}</td>
       <td class="num lg-dimval">${isk(r.cost)}</td>
       <td class="num">${revTxt}</td>
-      <td class="num lg-prof ${r.sold>0?pn(r.profit):""}">${profTxt}</td>
+      <td class="num lg-dimval">${feeTxt}</td>
+      <td class="num lg-prof ${(r.sold>0||r.fees>0)?pn(r.profit):""}">${profTxt}</td>
       <td class="lg-stage-cell">${stageChip}</td>
       <td class="num lg-when">${r.when?fmtTs(r.when):"—"}</td>
     </tr>`;
@@ -252,16 +258,18 @@ function renderBuildLedger(){
       ${th("sold","Sold","num")}
       ${th("cost","Cost","num")}
       ${th("revenue","Revenue","num")}
+      ${th("fees","Fees","num")}
       ${th("profit","Profit","num")}
       ${th("stage","Stage","")}
       ${th("done","Delivered","num lg-when")}
     </tr></thead>
-    <tbody>${body||`<tr><td colspan="8" class="ledger-empty">No batches match this filter.</td></tr>`}</tbody>
+    <tbody>${body||`<tr><td colspan="9" class="ledger-empty">No batches match this filter.</td></tr>`}</tbody>
     <tfoot><tr class="ledger-total">
       <td class="lg-item">Bottom line</td>
       <td class="num"></td><td class="num"></td>
       <td class="num lg-dimval">${isk(totCost)}</td>
       <td class="num">${isk(totRev)}</td>
+      <td class="num lg-dimval">${totFees>0?`−${isk(totFees)}`:dash}</td>
       <td class="num lg-prof ${pn(totProfit)}">${sign(totProfit)}${isk(totProfit)}</td>
       <td class="lg-stage-cell">${totMargin!=null?`<span class="lg-margin ${pn(totMargin)}">${totMargin>=0?"+":""}${totMargin.toFixed(1)}%</span>`:""}</td>
       <td class="num lg-when"></td>

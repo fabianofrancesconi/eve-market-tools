@@ -2114,7 +2114,7 @@ function _buildRealized(b){
   const r=b.realized||{};
   return {units:r.units||0, net:r.net||0,
           cost:(r.cost_of_sold!=null)?r.cost_of_sold:null,
-          writeoff:r.writeoff||0,
+          writeoff:r.writeoff||0, fees:r.fees||0,
           profit:(r.profit!=null)?r.profit:null};
 }
 
@@ -3028,9 +3028,10 @@ function _buildDetailsHtml(b, stage){
   if(stage==="sold"){
     const r=_soldRead(b);
     const closedEarly=!!b.abandoned;
+    const feeSub=rz.fees>0?` − fees ${isk(rz.fees)}`:"";
     const costSub=closedEarly&&rz.writeoff>0
-      ? `net ${isk(rz.net)} − sold cost ${isk(rz.cost)} − write-off ${isk(rz.writeoff)}`
-      : `net ${isk(rz.net)} − cost ${isk(rz.cost)}`;
+      ? `net ${isk(rz.net)} − sold cost ${isk(rz.cost)} − write-off ${isk(rz.writeoff)}${feeSub}`
+      : `net ${isk(rz.net)} − cost ${isk(rz.cost)}${feeSub}`;
     const paid=r.patience!=null&&r.patience>=0;
     html+=sec("Plan vs reality", `<div class="ind-done-scenarios">
         <div class="ind-done-scn plan">

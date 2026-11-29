@@ -197,3 +197,9 @@ def test_ledger_shows_fees_column():
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                             "static", "js", "summary.js")).read()
     assert 'th("fees","Fees","num")' in src and "fees:rz.fees||0" in src
+
+
+def test_sold_breakdown_line_lists_fees():
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "static", "js", "ind.js")).read()
+    assert "fees:r.fees||0" in src and "− fees ${isk(rz.fees)}" in src

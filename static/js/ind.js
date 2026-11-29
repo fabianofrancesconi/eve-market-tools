@@ -1210,7 +1210,7 @@ function renderIndDetail(d, container){
       </div>
       <div class="ind-sell-paths">
         ${sellPath("list", "① List", "List &amp; wait", d.ask, "at ask", batchProfitL, marginL,
-          `${fmtNum(qtyBatchTot)} × ${isk(d.ask)}, less broker ${fmtPct1(d.broker_fee)} + tax ${fmtPct1(d.sales_tax)}`,
+          `${fmtNum(qtyBatchTot)} × ${isk(d.ask)}, less broker ${fmtPct1(d.broker_fee)}${d.relists>0?` (${fmtPct1(d.broker_fee_base)} × ${(1+d.relists).toFixed(1)} listings incl. relists)`:""} + tax ${fmtPct1(d.sales_tax)}`,
           listWins)}
         ${sellPath("instant", "② Instant", "Dump now", effBid, "at bid", batchProfitI, marginI,
           instantDepthNote, instWins)}

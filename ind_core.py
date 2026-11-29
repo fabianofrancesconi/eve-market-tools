@@ -1333,7 +1333,9 @@ def evaluate_industry(candidates, prices, adjusted, params):
     te = params.get("te", 0)
     job_rate = params.get("job_rate", 0.0)
     sales_tax = params.get("sales_tax", 0.0)
-    broker = params.get("broker_fee", 0.0)
+    # Patient (list) sales pay the broker fee on the first listing AND on every
+    # relist/reprice (``relists`` = average extra fees per sale).
+    broker = params.get("broker_fee", 0.0) * (1 + max(0.0, params.get("relists", 0.0) or 0.0))
     n = max(1, int(params.get("runs", 1)))
     skill_profile = params.get("skill_profile") or {}
     default_level = params.get("skills_level", 0)
@@ -1497,7 +1499,8 @@ def build_industry_detail(bp, prices, names, volumes, params):
     n = max(1, int(params.get("runs", 1)))
     job_rate = params.get("job_rate", 0.0)
     sales_tax = params.get("sales_tax", 0.0)
-    broker = params.get("broker_fee", 0.0)
+    relists = max(0.0, params.get("relists", 0.0) or 0.0)
+    broker = params.get("broker_fee", 0.0) * (1 + relists)   # list + every relist
     volumes = volumes or {}
     names = names or {}
 
@@ -1605,7 +1608,11 @@ def build_industry_detail(bp, prices, names, volumes, params):
         "sell_volume": sell_vol,
         "buy_volume": buy_vol,
         "sales_tax": sales_tax,
+        # Effective list-side fee rate: base broker × (1 + relists), so every
+        # client recomputation off ``broker_fee`` agrees with the figures above.
         "broker_fee": broker,
+        "broker_fee_base": params.get("broker_fee", 0.0),
+        "relists": relists,
         "revenue_patient": rev_patient,
         "revenue_instant": rev_instant,
         "profit_patient": profit_patient,

@@ -6,6 +6,8 @@ import importlib
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 lp_web = importlib.import_module("lp-web")
 import ind_track
@@ -203,3 +205,45 @@ def test_sold_breakdown_line_lists_fees():
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                             "static", "js", "ind.js")).read()
     assert "fees:r.fees||0" in src and "− fees ${isk(rz.fees)}" in src
+
+
+# ── planner: relist allowance ────────────────────────────────────────────────
+
+def test_measured_relists_needs_enough_orders_then_counts_extra_listings(monkeypatch, tmp_path):
+    acct = _setup(monkeypatch, tmp_path)
+    now = T0 + DAY
+    assert lp_web._measured_relists(acct, now=now) == 0.0
+    # 10 orders, 5 of them relisted once → 15 events / 10 orders → 0.5 extra
+    for oid in range(10):
+        lp_web._record_order_issues(acct, 1, [_order(oid, 34, now - 3600)])
+    for oid in range(5):
+        lp_web._record_order_issues(acct, 1, [_order(oid, 34, now - 600)])
+    assert lp_web._measured_relists(acct, now=now) == 0.5
+
+
+def test_relists_param_explicit_overrides_measured(monkeypatch, tmp_path):
+    acct = _setup(monkeypatch, tmp_path)
+    assert lp_web._ind_params({"relists": ["2"]})["relists"] == 2.0
+    assert lp_web._ind_params({})["relists"] == 0.0
+    assert lp_web._ind_params({"relists": ["99"]})["relists"] == 5.0
+
+
+def test_relists_reduce_patient_profit_only_in_scan_and_detail():
+    from tests.test_ind_core import _bp, _prices, _ADJUSTED, _params
+    import ind_core
+    base = ind_core.evaluate_industry([_bp()], _prices(), _ADJUSTED, _params())[0]
+    rel = ind_core.evaluate_industry([_bp()], _prices(), _ADJUSTED,
+                                     _params(relists=2.0))[0]
+    # ask 2000, broker 2%: two extra listings cost 2 × 2% × 2000 = 80 ISK
+    assert base["profit_patient"] - rel["profit_patient"] == pytest.approx(80.0)
+    assert rel["profit_instant"] == pytest.approx(base["profit_instant"])
+    assert rel["isk_per_hour_patient"] < base["isk_per_hour_patient"]
+
+
+def test_detail_reports_effective_and_base_broker_rate():
+    from tests.test_ind_core import _bp, _prices, _params
+    import ind_core
+    d = ind_core.build_industry_detail(_bp(), _prices(), {}, {}, _params(relists=1.0))
+    assert d["relists"] == 1.0
+    assert d["broker_fee_base"] == pytest.approx(0.02)
+    assert d["broker_fee"] == pytest.approx(0.04)

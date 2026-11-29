@@ -4139,6 +4139,32 @@ def do_ind_groups(q):
         conn.close()
 
 
+def _measured_relists(acct, now=None, window=30 * 86400, min_orders=10):
+    """Average EXTRA broker fees per sell order, measured from the order list /
+    relist events the sweep has recorded: ``events ÷ distinct orders − 1`` over the
+    last ``window``. 0.0 until ``min_orders`` orders have been seen (too little
+    to trust). A floor — a relist done twice between sweeps is seen once."""
+    if not acct:
+        return 0.0
+    now = time.time() if now is None else now
+    issues = [i for i in _load_fee_list(acct, "ind_order_issues", IND_ORDER_ISSUES_PATH)
+              if now - i.get("ts", 0) <= window]
+    orders = {(i.get("cid"), str(i.get("key", "")).split(":")[0]) for i in issues}
+    if len(orders) < min_orders:
+        return 0.0
+    return round(min(5.0, max(0.0, len(issues) / len(orders) - 1)), 1)
+
+
+def _ind_relists(q):
+    raw = (q.get("relists", [""])[0] or "").strip()
+    if raw:
+        try:
+            return min(5.0, max(0.0, float(raw)))
+        except ValueError:
+            pass
+    return _measured_relists(current_account())
+
+
 def _ind_params(q):
     """Parse the shared scan/detail knobs. Percentages (job rate, taxes) come
     from the UI as whole numbers and are converted to fractions here.
@@ -4155,6 +4181,9 @@ def _ind_params(q):
         "broker_fee": float(q.get("broker", ["1.5"])[0] or 0) / 100.0,
         "runs": max(1, int(float(q.get("runs", ["1"])[0] or 1))),
         "skills_level": 0,
+        # Relist/reprice fees per patient sale: explicit ``relists`` wins, else the
+        # value measured from your own order history (0 until enough is seen).
+        "relists": _ind_relists(q),
     }
 
 

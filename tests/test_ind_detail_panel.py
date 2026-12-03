@@ -79,3 +79,35 @@ def test_vol_per_day_column_in_scan_table():
     # The big table gets a per-day traded-volume column (the market's appetite).
     assert 'k:"daily_vol"' in src
     assert '"Vol/day"' in src
+
+
+def test_caveats_collapsed_into_one_headsup_list():
+    src = lp_web.FRONTEND_SOURCE
+    # All caveats are lines in a single list, not separate full-width boxes.
+    assert "ind-d-alerts" in src
+    assert "addAlert(" in src
+    for cls in ("ind-instant-warn", "ind-list-warn", "ind-cargo-warn",
+                "ind-bpc-warn", "ind-busy-warn", "ind-timer-alert"):
+        assert f'"{cls}"' in src, cls
+    # The old amber box styling is gone.
+    assert ".ind-instant-warn { background:#3a2800" not in src
+
+
+def test_empty_job_timer_box_is_gone():
+    src = lp_web.FRONTEND_SOURCE
+    # "No active job" was noise on every panel; a job now only shows when one runs.
+    assert "ind-d-timer-card" not in src
+    assert "No active manufacturing job" not in src
+
+
+def test_build_and_market_figures_share_one_strip():
+    src = lp_web.FRONTEND_SOURCE
+    assert 'class="ind-d-stats"' in src
+    assert ".ind-d-stats" in src
+
+
+def test_detail_sell_card_not_overridden_by_tracked_build_rule():
+    src = lp_web.FRONTEND_SOURCE
+    # The tracked-build `.ind-sell` rule (padding/margin) must not bleed into the
+    # detail panel's sell card, so the detail one is scoped to the detail row.
+    assert ".ind-detail-row .ind-sell {" in src

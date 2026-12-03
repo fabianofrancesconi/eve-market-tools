@@ -386,9 +386,15 @@
   .ind-busy-note { display:inline-block; font-size:10px; font-weight:600; color:#ffd080;
                    background:#3a2800; border:1px solid #b8860b; border-radius:4px;
                    padding:0 5px; margin-left:6px; white-space:nowrap; cursor:help; vertical-align:middle; }
-  /* 📝 marker in the Item cell for a blueprint that has a note; hover shows it. */
-  .ind-note-mark { font-size:10.5px; margin-left:5px; cursor:help; vertical-align:middle;
-                   opacity:.85; }
+  /* Note preview under the item name: the note is read before deciding to
+     build, so its opening words get their own line (full text on hover),
+     marked with the violet note accent used by the detail-panel callout. */
+  .ind-note-mark { display:block; max-width:100%; margin-top:3px; padding:1px 7px 1px 6px;
+                   font-size:11.5px; line-height:1.4; color:var(--fg); font-style:italic;
+                   background:color-mix(in srgb, var(--violet) 10%, transparent);
+                   border-left:2px solid var(--violet); border-radius:0 3px 3px 0;
+                   white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:help; }
+  .ind-note-ico { font-style:normal; font-size:10px; margin-right:5px; }
   /* Planner heads-up pills: this blueprint is currently occupied by a build
      ("in use"), or you still hold unsold stock of it ("on sale"). */
   .ind-flag-pill { display:inline-block; font-size:10px; font-weight:600; border-radius:4px;
@@ -1039,13 +1045,9 @@
     height:11px; border-radius:3px; min-width:0; }
   .ind-d-runs-step .ind-d-runs-inc { border-bottom-left-radius:0; border-bottom-right-radius:0; }
   .ind-d-runs-step .ind-d-runs-dec { border-top-left-radius:0; border-top-right-radius:0; margin-top:-1px; }
-  .ind-bpc-warn { background:#3a2800; border:1px solid #b8860b; border-radius:6px; padding:8px 12px; margin-bottom:10px; color:#ffd080; font-size:13.5px; line-height:1.5; width:100%; }
-  .ind-bpc-warn b { color:#ffe4a0; }
-  .ind-busy-warn { background:#3a2800; border:1px solid #b8860b; border-radius:6px; padding:8px 12px; margin-bottom:10px; color:#ffd080; font-size:13.5px; line-height:1.5; width:100%; }
-  .ind-busy-warn b { color:#ffe4a0; }
-  .ind-bpc-warn .ind-bpc-buy { display:block; margin-top:6px; color:#fff; font-weight:700; font-size:14.5px; }
-  .ind-bpo-expand { background:#4a3000; border:1px solid #b8860b; border-radius:4px; color:#ffd080; cursor:pointer; padding:2px 10px; font-size:12.5px; margin-left:6px; }
-  .ind-bpo-expand:hover { background:#5a3a00; border-color:#daa520; }
+  .ind-bpc-buy { color:var(--fg); }
+  .ind-bpo-expand { background:transparent; border:1px solid var(--line2); border-radius:4px; color:var(--cyan); cursor:pointer; padding:1px 8px; font-size:11.5px; margin-left:4px; }
+  .ind-bpo-expand:hover { border-color:var(--cyan2); }
   #ind-detail { display:none; }
   tr.ind-detail-row>td {
     background:var(--panel2); border:1px solid var(--line2); border-radius:6px;
@@ -1077,8 +1079,7 @@
   .ind-d-close:hover { color:var(--fg); }
   /* Controls strip — the batch dial lives on its own row so it wraps cleanly. */
   .ind-d-controls { display:flex; align-items:center; gap:12px; flex-wrap:wrap;
-    padding:9px 12px; margin-bottom:12px; background:var(--panel);
-    border:1px solid var(--line2); border-radius:7px; }
+    padding:0 0 10px; margin-bottom:12px; border-bottom:1px solid var(--line2); }
   .ind-d-ctl-lbl { font-size:10.5px; font-weight:700; text-transform:uppercase;
     letter-spacing:.7px; color:var(--dim); margin-right:2px; }
   .ind-d-source { font-family:"IBM Plex Mono",monospace; font-size:11.5px; color:var(--dim);
@@ -1104,27 +1105,26 @@
   .ind-d-max-cargo:hover:not([disabled]) { background:var(--cyan2); color:var(--bg); }
   .ind-d-max-cargo[disabled] { color:var(--dim); cursor:not-allowed; }
   .ind-d-cargo-box:focus-within { border-color:var(--cyan2); }
-  .ind-copy, .ind-own { padding:2px 9px; font-size:11.5px; cursor:pointer;
+  .ind-copy, .ind-own, .ind-d-note-add { padding:2px 9px; font-size:11.5px; cursor:pointer;
     background:var(--panel); border:1px solid var(--line2); border-radius:5px; color:var(--cyan); }
-  .ind-copy:hover, .ind-own:hover { border-color:var(--cyan2); }
-  /* Instant-sell discrepancy notice: the table's instant profit is computed off
-     the aggregate top bid (ignoring per-order min_volume); this panel walks the
-     real book, so its instant price can be far lower. Explains the gap in place. */
-  .ind-instant-warn { background:#3a2800; border:1px solid #b8860b; border-radius:6px;
-    padding:7px 11px; margin-top:8px; color:#ffd080; font-size:12.5px; line-height:1.5;
-    cursor:help; }
-  .ind-instant-warn b { color:#ffe4a0; }
-  /* Batch no longer fits the user's Max cargo m³ — flagged under the controls. */
-  .ind-cargo-warn { background:#3a2800; border:1px solid #b8860b; border-radius:6px;
-    padding:7px 11px; margin-bottom:10px; color:#ffd080; font-size:12.5px; line-height:1.5;
-    cursor:help; }
-  .ind-cargo-warn b { color:#ffe4a0; }
-  /* List price sits above the 30-day median daily high — the market rarely pays
-     it, so the "list & wait" profit is theoretical. */
-  .ind-list-warn { background:#3a2800; border:1px solid #b8860b; border-radius:6px;
-    padding:7px 11px; margin-top:8px; color:#ffd080; font-size:12.5px; line-height:1.5;
-    cursor:help; }
-  .ind-list-warn b { color:#ffe4a0; }
+  .ind-copy:hover, .ind-own:hover, .ind-d-note-add:hover { border-color:var(--cyan2); }
+  /* Heads-up list: every caveat (running job, research, BPC, cargo, instant
+     sell, list price) as one compact list. Text stays in the body colour; only
+     a small marker carries severity, so a panel with three caveats no longer
+     reads as a wall of amber. The full explanation is each line's tooltip. */
+  .ind-d-alerts { list-style:none; margin:0 0 12px; padding:6px 12px;
+    background:var(--panel); border:1px solid var(--line2); border-radius:7px;
+    display:flex; flex-direction:column; gap:3px; }
+  .ind-d-alert { position:relative; padding-left:16px; font-size:12.5px; line-height:1.5;
+    color:var(--fg); }
+  .ind-d-alert::before { content:""; position:absolute; left:2px; top:.55em;
+    width:7px; height:7px; border-radius:50%; background:var(--dim); }
+  .ind-d-alert.warn::before { background:var(--gold); }
+  .ind-d-alert.info::before { background:var(--cyan); }
+  .ind-d-alert.ok::before { background:var(--green2); }
+  .ind-d-alert b { color:#fff; font-weight:600; }
+  .ind-d-alert[title], .ind-d-alert.ind-instant-warn, .ind-d-alert.ind-list-warn { cursor:help; }
+  .ind-d-alert .ind-timer-remaining { font-family:"IBM Plex Mono",monospace; }
   /* ── Sell decision: the signature ─────────────────────────────────────────
      Selling in EVE is a fork — list patiently at the ask, or dump instantly into
      buy orders — so the hero IS that fork: two paths side by side, each stating
@@ -1132,18 +1132,19 @@
      so the answer to "which way pays more" is pre-read. A reference rail and a
      market strip sit under it; the fee/material breakdown moved to the tables
      below. Boldness lives here — everything after is a quiet spec strip. */
-  .ind-sell { border:1px solid var(--line2); border-radius:10px; overflow:hidden;
-    margin-bottom:16px; background:var(--panel); }
-  .ind-sell-head { display:flex; align-items:baseline; gap:10px; padding:10px 16px 9px;
-    background:var(--panel2); border-bottom:1px solid var(--line2); flex-wrap:wrap; }
+  .ind-detail-row .ind-sell { border:1px solid var(--line2); border-radius:8px; overflow:hidden;
+    margin:0; padding:0; background:var(--panel); }
+  .ind-detail-row .ind-sell-head { display:flex; align-items:baseline; gap:10px; padding:8px 16px 7px;
+    border-bottom:1px solid var(--line2); flex-wrap:wrap; color:inherit; font-weight:400;
+    text-transform:none; letter-spacing:0; }
   .ind-sell-title { font-size:10.5px; font-weight:700; text-transform:uppercase;
-    letter-spacing:.9px; color:var(--cyan); }
+    letter-spacing:.9px; color:var(--dim); }
   .ind-sell-scope { font-family:"IBM Plex Mono",monospace; font-size:11.5px;
     color:var(--dim); margin-right:auto; }
   /* The two sell paths — a responsive pair, hairline between them. */
   .ind-sell-paths { display:grid; grid-template-columns:1fr 1fr; }
   @media(max-width:560px){ .ind-sell-paths { grid-template-columns:1fr; } }
-  .ind-sell-path { padding:13px 16px 14px; border-right:1px solid var(--line2);
+  .ind-sell-path { padding:11px 16px 12px; border-right:1px solid var(--line2);
     position:relative; }
   .ind-sell-paths > .ind-sell-path:last-child { border-right:0; }
   @media(max-width:560px){ .ind-sell-path { border-right:0;
@@ -1152,7 +1153,7 @@
      on the more profitable way to sell before reading a single figure. */
   .ind-sell-path.win::before { content:""; position:absolute; left:0; right:0; top:0;
     height:2px; background:var(--cyan2); }
-  .ind-sell-path.win { background:color-mix(in srgb, var(--cyan) 6%, transparent); }
+  .ind-sell-path.win { background:color-mix(in srgb, var(--cyan) 3%, transparent); }
   .ind-sell-path-top { display:flex; align-items:center; gap:8px; margin-bottom:5px;
     min-height:16px; }
   .ind-sell-tag { font-size:9.5px; font-weight:700; text-transform:uppercase;
@@ -1161,7 +1162,7 @@
     letter-spacing:.4px; color:var(--cyan); background:color-mix(in srgb, var(--cyan) 16%, transparent);
     border-radius:20px; padding:1px 8px; margin-left:auto; }
   .ind-sell-way { font-size:13px; font-weight:600; color:var(--fg); margin-bottom:2px; }
-  .ind-sell-net { font-family:"IBM Plex Mono",monospace; font-size:26px; font-weight:700;
+  .ind-sell-net { font-family:"IBM Plex Mono",monospace; font-size:23px; font-weight:700;
     letter-spacing:-.5px; line-height:1.05; font-variant-numeric:tabular-nums; color:var(--fg); }
   .ind-sell-net.pos { color:var(--green2); } .ind-sell-net.neg { color:var(--red); }
   .ind-sell-net.na { color:var(--dim); }
@@ -1175,29 +1176,23 @@
   .ind-sell-price b { font-family:"IBM Plex Mono",monospace; font-size:12.5px; color:var(--fg);
     font-weight:600; font-variant-numeric:tabular-nums; margin-left:auto; }
   .ind-sell-note { font-size:11px; color:var(--dim2); line-height:1.35; margin-top:6px; }
-  /* Reference rail — the facts you check against the decision, not part of it. */
-  .ind-sell-rail { display:flex; gap:26px; flex-wrap:wrap; padding:9px 16px;
-    background:var(--panel2); border-top:1px solid var(--line2); }
-  .ind-rail-cell { display:inline-flex; align-items:baseline; gap:6px; font-size:11.5px; }
-  .ind-rail-cell i { font-style:normal; font-size:10px; font-weight:700; text-transform:uppercase;
-    letter-spacing:.5px; color:var(--dim); }
-  .ind-rail-cell b { font-family:"IBM Plex Mono",monospace; font-size:13px; color:var(--fg);
-    font-weight:600; font-variant-numeric:tabular-nums; }
-  .ind-rail-cell b.warn { color:var(--gold); }
-  .ind-rail-cell em { font-style:normal; font-size:10.5px; color:var(--dim2); }
-  /* Market strip — can the market take it? A label + a row of value/label cells. */
-  .ind-sell-market { display:flex; align-items:stretch; gap:0; flex-wrap:wrap;
-    padding:2px 16px 3px; background:var(--panel); border-top:1px solid var(--line2); }
-  .ind-mkt-lbl { align-self:center; font-size:10px; font-weight:700; text-transform:uppercase;
-    letter-spacing:.7px; color:var(--cyan); opacity:.75; margin-right:16px; padding:8px 0; }
-  .ind-mkt-cell { display:flex; flex-direction:column; gap:1px; padding:8px 16px 8px 0;
-    min-width:0; }
-  .ind-mkt-cell b { font-family:"IBM Plex Mono",monospace; font-size:14px; font-weight:600;
-    color:var(--fg); font-variant-numeric:tabular-nums; }
+  /* Stats strip — build reference (break-even, cost, time) and market depth
+     (traded/day, offload time, competition, buy depth, liquidity) as ONE quiet
+     row of value/label cells, split by a hairline. */
+  .ind-d-stats { display:flex; flex-wrap:wrap; align-items:stretch; gap:0 22px;
+    padding:8px 16px; background:var(--panel2); border-top:1px solid var(--line2); }
+  .ind-sell-rail, .ind-sell-market { display:flex; flex-wrap:wrap; gap:0 22px; }
+  .ind-sell-rail { padding-right:22px; border-right:1px solid var(--line2); }
+  .ind-rail-cell, .ind-mkt-cell { display:flex; flex-direction:column; gap:1px; min-width:0; }
+  .ind-rail-cell i, .ind-mkt-cell span { order:1; }   /* label under the value, both groups */
+  .ind-rail-cell i, .ind-mkt-cell span { font-style:normal; font-size:10px; color:var(--dim);
+    text-transform:uppercase; letter-spacing:.4px; white-space:nowrap; font-weight:400; }
+  .ind-rail-cell b, .ind-mkt-cell b { font-family:"IBM Plex Mono",monospace; font-size:13.5px;
+    font-weight:600; color:var(--fg); font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .ind-rail-cell em { display:none; }
   .ind-mkt-cell b.pos { color:var(--green2); } .ind-mkt-cell b.warn { color:var(--gold); }
   .ind-mkt-cell b.neg { color:var(--red); } .ind-mkt-cell b.na { color:var(--dim); }
-  .ind-mkt-cell span { font-size:10px; color:var(--dim); text-transform:uppercase;
-    letter-spacing:.4px; white-space:nowrap; }
+  @media(max-width:640px){ .ind-sell-rail { border-right:0; padding-right:0; } }
   /* Body is a single top-to-bottom column now (ledger → note → timer → specs →
      skills → materials): no more left/right split to hunt across. */
   .ind-d-body { display:flex; flex-direction:column; gap:14px; margin-bottom:14px; }
@@ -1209,29 +1204,35 @@
   .ind-spec-col { min-width:0; }
   .ind-spec-col .ind-d-grid { max-width:none; margin-top:4px; }
   .ind-spec-note { color:var(--dim); font-size:11px; margin-left:4px; }
-  /* Note editor — a row within the single body column, autosaves. */
-  .ind-d-note { display:flex; align-items:flex-start; gap:8px; }
-  .ind-d-note-lbl { font-size:11px; font-weight:700; text-transform:uppercase;
-    letter-spacing:.05em; color:var(--dim); padding-top:5px; white-space:nowrap;
+  /* Note callout — directly under the title, so the note is the first thing
+     read before any number. Violet accent (same as the table-row preview); the
+     textarea is borderless and grows to fit, so it reads as text yet edits in
+     place. Hidden when empty; "📝 Add note" in the header opens it. */
+  .ind-d-note { display:flex; align-items:flex-start; gap:12px; margin:-2px 0 12px;
+    padding:8px 12px; border-left:3px solid var(--violet); border-radius:0 6px 6px 0;
+    background:color-mix(in srgb, var(--violet) 9%, var(--panel)); }
+  .ind-d-note[hidden] { display:none; }
+  .ind-d-note-lbl { font-size:10.5px; font-weight:700; text-transform:uppercase;
+    letter-spacing:.06em; color:var(--violet); padding-top:3px; white-space:nowrap;
     display:flex; flex-direction:column; align-items:flex-start; gap:5px; }
-  .ind-d-note-clear { font:inherit; font-size:10.5px; font-weight:700;
+  .ind-d-note-clear { font:inherit; font-size:10px; font-weight:600;
     text-transform:uppercase; letter-spacing:.04em; color:var(--dim);
     background:transparent; border:1px solid var(--line2); border-radius:4px;
-    padding:2px 7px; cursor:pointer; }
+    padding:1px 6px; cursor:pointer; }
   .ind-d-note-clear:hover { color:var(--red); border-color:var(--red); }
   .ind-d-note-clear[hidden] { display:none; }
-  .ind-d-note-box { flex:1 1 auto; resize:vertical; min-height:34px; font:inherit;
-    font-size:12.5px; color:var(--fg); background:var(--panel2);
-    border:1px solid var(--line2); border-radius:5px; padding:5px 8px; }
-  .ind-d-note-box:focus { outline:none; border-color:var(--cyan); }
+  .ind-d-note-box { flex:1 1 auto; resize:none; overflow:hidden; min-height:22px; font:inherit;
+    font-size:13.5px; line-height:1.45; color:var(--fg); background:transparent;
+    border:1px solid transparent; border-radius:4px; padding:1px 6px; }
+  .ind-d-note-box:hover { border-color:color-mix(in srgb, var(--violet) 30%, transparent); }
+  .ind-d-note-box:focus { outline:none; border-color:var(--violet);
+    background:color-mix(in srgb, var(--bg) 40%, transparent); }
+  .ind-d-note-add { color:var(--violet) !important; }
+  .ind-d-note-add[hidden] { display:none; }
   .ind-d-grid {
     display:grid; grid-template-columns:auto auto; gap:3px 18px;
     font-size:12.5px; max-width:560px;
   }
-  /* Timer card — a slim strip in the single body column; the countdown/ETA of
-     any manufacturing job already running for this blueprint. */
-  .ind-d-timer-card { background:var(--panel); border:1px solid var(--line2);
-    border-radius:6px; padding:10px 12px; }
   .ind-d-grid span { color:var(--dim); }
   .ind-d-grid b { text-align:right; color:var(--fg);
     font-family:"IBM Plex Mono",monospace; font-variant-numeric:tabular-nums; }

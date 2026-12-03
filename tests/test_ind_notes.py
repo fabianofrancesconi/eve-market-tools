@@ -69,3 +69,30 @@ def test_note_has_clear_button():
     assert "ind-d-note-clear" in src
     # It clears the textarea and persists the empty note through the same path.
     assert 'noteBox.value=""' in src
+
+
+def test_note_callout_sits_above_the_numbers():
+    # The note is read before deciding, so its callout renders directly under
+    # the panel title — before the batch controls and the sell decision.
+    js = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                           "static", "js", "ind.js")).read()
+    note = js.index('<div class="ind-d-note"')
+    assert note < js.index('<div class="ind-d-controls">')
+    assert note < js.index('<div class="ind-sell">')
+
+
+def test_note_callout_collapses_with_add_button():
+    src = lp_web.FRONTEND_SOURCE
+    # Empty note → callout hidden, "Add note" header action opens it.
+    assert "ind-d-note-add" in src
+    assert "📝 Add note" in src
+    assert "showNote(" in src
+    # The box grows to fit the whole note (no inner scrollbar).
+    assert "fitNote" in src
+
+
+def test_row_shows_note_preview_text():
+    src = lp_web.FRONTEND_SOURCE
+    # The table row shows the note's opening words, not just a tiny icon.
+    assert "ind-note-ico" in src
+    assert ".ind-note-mark { display:block" in src

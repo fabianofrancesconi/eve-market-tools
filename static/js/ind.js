@@ -337,9 +337,15 @@ function indRowHtml(r, idx){
       const rz=IND.research[r.blueprint_id];
       if(rz) txt+=` <span class="ind-busy-note" title="${indResearchTip(rz)}">🔬 ${rz.activity||"researching"}</span>`;
       const nt=indNote(r.blueprint_id);
-      if(nt) txt+=` <span class="ind-note-mark" title="${nt.replace(/"/g,'&quot;')}">📝</span>`;
       txt+=indFlagPills(r.blueprint_id, false);
       txt+=indBpoLevelsHtml(r.blueprint_id);
+      // Notes are read BEFORE deciding to build, so the row shows the note's
+      // opening words on their own line (full text on hover) — a lone 📝 icon
+      // was too easy to miss.
+      if(nt){
+        const esc=t=>t.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+        txt+=`<span class="ind-note-mark" title="${esc(nt)}"><span class="ind-note-ico">📝</span>${esc(nt.replace(/\s+/g," "))}</span>`;
+      }
       if(r.group_name) txt+=`<span class="ind-group-sub">${r.group_name}</span>`;
     }
     let cls=c.cls||"";
@@ -1044,20 +1050,14 @@ function renderIndDetail(d, container){
   const job=(AUTH.loggedIn && AUTH.data && AUTH.data.jobs)
     ? AUTH.data.jobs.find(j=>j.blueprint_type_id===d.blueprint_id && j.activity_id===1) : null;
   const jobRuns=job&&job.runs?` · ${job.runs} run(s)`:"";
-  let timerHtml;
+  // Rendered as a line in the Heads-up list only when a job exists — an empty
+  // "no active job" box was just noise on every panel.
+  let timerHtml="";
   if(tEnd && tEnd>nowMs){
-    timerHtml=`<div class="ind-timer">
-        <span class="ind-timer-remaining ind-live-timer" data-end="${tEnd}">${fmtCountdown(tEnd-nowMs)}</span>
-        <span class="ind-timer-eta">ETA ${new Date(tEnd).toLocaleString([],{hour:'2-digit',minute:'2-digit',day:'2-digit',month:'short'})}${jobRuns}</span>
-      </div>`;
+    timerHtml=`<span class="ind-timer-remaining ind-live-timer" data-end="${tEnd}">${fmtCountdown(tEnd-nowMs)}</span>
+        on your manufacturing job · ETA ${new Date(tEnd).toLocaleString([],{hour:'2-digit',minute:'2-digit',day:'2-digit',month:'short'})}${jobRuns}`;
   } else if(tEnd){
-    timerHtml=`<div class="ind-timer done">
-        <span class="ind-timer-remaining">✓ Ready — finished ${new Date(tEnd).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}</span>
-      </div>`;
-  } else {
-    timerHtml=`<div class="ind-timer-none">${AUTH.loggedIn
-        ? "No active manufacturing job for this blueprint."
-        : "Log in with EVE to see your running industry jobs here."}</div>`;
+    timerHtml=`<b>✓ Job ready</b> — finished ${new Date(tEnd).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}`;
   }
   // Busy-being-researched note: the blueprint is tied up in a ME/TE research or
   // copy job, so it can't be used for manufacturing until that job finishes.
@@ -1072,7 +1072,7 @@ function renderIndDetail(d, container){
         ? ` — frees up in <b>${fmtCountdownShort(rem)}</b>, ETA ${new Date(rz.end).toLocaleString([],{hour:'2-digit',minute:'2-digit',day:'2-digit',month:'short'})}`
         : " — <b>job ready</b> to deliver";
     }
-    researchHtml=`<div class="ind-busy-warn">🔬 This blueprint is busy: <b>${rz.activity||"research"}</b>${who}${when}.</div>`;
+    researchHtml=`🔬 Blueprint busy: <b>${rz.activity||"research"}</b>${who}${when}.`;
   }
   let invHtml="";
   if(d.invention){
@@ -1149,11 +1149,52 @@ function renderIndDetail(d, container){
       : (d.other_owners&&d.other_owners.length
         ? `<span class="ind-alt-owns">✓ Owned by ${d.other_owners.map(o=>`${o.name} (${o.is_bpo?"BPO":"BPC"}${o.is_bpo?"":", "+o.max_runs+" runs"} · ME ${o.me} / TE ${o.te})`).join(", ")}</span>`
         : `<span class="ind-not-yours">✗ Not in your blueprints</span>`);
+  // ── Heads-up ──────────────────────────────────────────────────────────────
+  // Every caveat (job, research, BPC, cargo, instant-sell, list price) lands in
+  // ONE compact list — a small severity marker per line instead of a stack of
+  // full-width amber boxes. The long explanation lives in each line's tooltip.
+  const alerts=[];
+  const addAlert=(kind,cls,html,tip)=>alerts.push(
+    `<li class="ind-d-alert ${kind} ${cls}"${tip?` title="${tip}"`:""}>${html}</li>`);
+  if(timerHtml) addAlert(tEnd>nowMs?"info":"ok", "ind-timer-alert", timerHtml);
+  if(researchHtml) addAlert("warn", "ind-busy-warn", researchHtml);
+  if(esiOwned && !isBpo) addAlert("warn", "ind-bpc-warn",
+    `Only a <b>Blueprint Copy</b> with <b>${bpcRuns} run${bpcRuns===1?"":"s"}</b> left — it will be consumed. `
+    +(d.bp_market
+      ? `<span class="ind-bpc-buy">Permanent BPO: <b>${isk(d.bp_market.price)}</b> at ${d.bp_market.station} (${fmtNum(d.bp_market.orders)} on sale in ${d.bp_market.region})</span>`
+      : `<span class="ind-bpc-buy">No BPO on the market in ${d.region_name}. <button class="ind-bpo-expand" data-bp="${d.blueprint_id}">Search other regions</button></span>`));
+  // Cargo: the batch's inputs (haul in) or outputs (haul out) no longer fit the
+  // Max cargo m³ the user set — you'd need multiple trips.
+  if(cargoCap>0){
+    const over=[];
+    if(inputBatch!=null && inputBatch>cargoCap) over.push(`inputs need <b>${fmtVol(inputBatch)}</b>`);
+    if(outputBatch!=null && outputBatch>cargoCap) over.push(`outputs need <b>${fmtVol(outputBatch)}</b>`);
+    if(over.length) addAlert("warn", "ind-cargo-warn",
+      `Doesn't fit your ${fmtVol(cargoCap)} cargo: ${over.join(" · ")}.`,
+      `This batch won't fit your Max cargo (${fmtVol(cargoCap)}) in one trip — reduce runs or haul in multiple loads.`);
+  }
+  if(profitInstUnits!=null && profitInstUnits<qtyBatchTot){
+    addAlert("warn", "ind-instant-warn", profitInstUnits===0
+      ? `Dumping loses ISK — no reachable buy order clears your break-even${beInstantUnit!=null?` of <b>${isk(beInstantUnit)}</b>/unit`:""}. List &amp; wait, or build fewer.`
+      : `Only <b>${fmtNum(profitInstUnits)}</b> of ${fmtNum(qtyBatchTot)} units dump at a profit${beInstantUnit!=null?` (break-even <b>${isk(beInstantUnit)}</b>/unit)`:""} — sell those instantly and list the rest, or size the batch to ${fmtNum(profitInstUnits)}.`,
+      "Instant profit walks the live buy book: the top bids clear your per-unit break-even, but demand thins out and the tail of the book pays below cost. The batch total mixes both, so only the first slice actually dumps at a profit.");
+  } else if(instBidWarn){
+    addAlert("warn", "ind-instant-warn", effBid==null||fillQty===0
+      ? `No buy order will take ${fmtNum(qtyBatchTot)} units — every bid demands a larger minimum volume, so there's no real instant sale.`
+      : `Instant profit differs from the table: reachable bid is <b>${isk(effBid)}</b>, not the table's <b>${isk(aggBid)}</b> (bigger bids need a minimum volume you can't meet).`,
+      `The table's instant figures use the aggregate top buy price and total buy volume, ignoring each buy order's minimum volume. This panel walks the live buy book for your ${fmtNum(qtyBatchTot)}-unit batch and skips orders whose minimum you can't meet — so the reachable price here is the honest one.`);
+  }
+  if(listOverHigh) addAlert("warn", "ind-list-warn",
+    `Ask <b>${isk(d.ask)}</b> is <b>${fmtPct1(listOverPct)}</b> above the 30-day median high of <b>${isk(histHigh)}</b> — it may not sell at that price.`,
+    `The list price is the current lowest sell order, which can be an aspirational relist. The 30-day median daily high — the most the market actually paid on a typical day — is ${isk(histHigh)} ISK. Listing above what genuinely clears means sitting at the back of the queue; the profit shown is theoretical.`);
+  const alertsHtml=alerts.length?`<ul class="ind-d-alerts">${alerts.join("")}</ul>`:"";
+  const noteTxt=indNote(d.blueprint_id)||"";
   box.innerHTML=`
     <div class="ind-d-head">
       <span class="ind-d-title">${tier?`<span class="ind-d-tier">${tier}</span>`:""}<b>${d.product.name}</b>${indFlagPills(d.blueprint_id, true)}</span>
       <span class="ind-d-acts">
         <button class="ind-fav-btn${IND.favorites.has(d.blueprint_id)?" on":""}" title="${esiOwned?"Owned blueprints appear in My Blueprints automatically":"Add to Watchlist — track blueprints you don't own yet"}">${IND.favorites.has(d.blueprint_id)?"★ Watchlist":"☆ Watchlist"}</button>
+        <button class="ind-d-note-add" title="Attach a note to this blueprint — it's shown at the top of this panel and under the item name in the table"${noteTxt?" hidden":""}>📝 Add note</button>
         <button class="ind-copy" title="Copy item name to clipboard">⧉ Copy name</button>
         <button class="ind-hist-btn" title="Open the price history for ${d.product.name} at ${d.station_name}: trend over days, weeks and months, moving averages, RSI and volume">📈 Price history</button>
         ${(()=>{
@@ -1176,32 +1217,18 @@ function renderIndDetail(d, container){
       </span>
       <span class="ind-d-close" title="Close">✕</span>
     </div>
+    <div class="ind-d-note"${noteTxt?"":" hidden"}>
+      <div class="ind-d-note-lbl">📝 Your note
+        <button class="ind-d-note-clear" title="Clear this blueprint's note"${noteTxt?"":" hidden"}>Clear</button>
+      </div>
+      <textarea class="ind-d-note-box" rows="1" placeholder="Why build (or skip) this blueprint? Autosaves…">${noteTxt.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")}</textarea>
+    </div>
     <div class="ind-d-controls">
       <span class="ind-d-runs-wrap"><span class="ind-d-ctl-lbl">Batch</span><input class="ind-d-runs" type="text" inputmode="numeric" pattern="[0-9]*" value="${n}" style="width:68px"><span class="ind-d-runs-step"><button class="ind-d-runs-inc" title="Increase runs" tabindex="-1">▲</button><button class="ind-d-runs-dec" title="Decrease runs" tabindex="-1">▼</button></span><button class="ind-d-runs-add" data-n="10" title="Add 10 runs">+10</button><button class="ind-d-runs-add" data-n="100" title="Add 100 runs">+100</button><button class="ind-d-runs-add" data-n="1000" title="Add 1000 runs">+1000</button><button class="ind-d-runs-mul" data-m="2" title="Double the runs">×2</button><button class="ind-d-runs-mul" data-m="5" title="5× the runs">×5</button><button class="ind-d-runs-mul" data-m="10" title="10× the runs">×10</button></span>
       <span class="ind-d-maxwrap">${maxIskRuns!=null?`<button class="ind-d-max-isk" title="Set runs to the most this batch's wallet can afford — materials + job install + broker fee + sales tax at the suggested list price (${isk(costPerRun)}/run against ${isk(walletBal)} in ${maxWho}'s wallet)">💰 Max wallet (${fmtNum(maxIskRuns)})</button>`:""}<span class="ind-d-cargo-box" title="Set runs to the most whose input materials fit this cargo hold. Your m³ is saved across sessions."><span class="ind-d-cargo-ico">📦</span><input class="ind-d-cargo-cap" type="text" inputmode="decimal" placeholder="m³" value="${cargoCap!=null?cargoCap:""}"><button class="ind-d-max-cargo"${inVolRun>0?"":" disabled"}>Max cargo${(()=>{const r=maxCargoRuns(cargoCap);return r!=null?` (${fmtNum(r)})`:"";})()}</button></span>${(maxIskRuns!=null&&inVolRun>0)?(()=>{const r=maxBothRuns(cargoCap);return `<button class="ind-d-max-both"${r==null?" hidden":""} title="Set runs to the most that BOTH your wallet can afford and your cargo hold can carry — the lower of Max wallet and Max cargo">⚖ Max both${r!=null?` (${fmtNum(r)})`:""}</button>`;})():""}</span>
       <span class="ind-d-source" title="Trade hub these prices come from">${d.station_name}</span>
     </div>
-    ${(()=>{
-      // Cargo warning: once a batch's inputs (haul in) or outputs (haul out) no
-      // longer fit the Max cargo m³ the user set, flag it — you'd need multiple
-      // trips. Only when a cap is present and something actually overflows.
-      if(!(cargoCap>0)) return "";
-      const over=[];
-      if(inputBatch!=null && inputBatch>cargoCap)
-        over.push(`inputs need <b>${fmtVol(inputBatch)}</b>`);
-      if(outputBatch!=null && outputBatch>cargoCap)
-        over.push(`outputs need <b>${fmtVol(outputBatch)}</b>`);
-      if(!over.length) return "";
-      return `<div class="ind-cargo-warn" title="This batch won't fit your Max cargo (${fmtVol(cargoCap)}) in one trip — reduce runs or haul in multiple loads.">
-        ⚠ Doesn't fit your ${fmtVol(cargoCap)} cargo: ${over.join(" · ")}.</div>`;
-    })()}
-    ${researchHtml}
-    ${esiOwned && !isBpo ? `<div class="ind-bpc-warn">
-      ⚠ You only have a <b>Blueprint Copy</b> with <b>${bpcRuns} run${bpcRuns===1?"":"s"}</b> remaining — it will be consumed.
-      ${d.bp_market
-        ? `<span class="ind-bpc-buy">Buy permanent BPO: ${isk(d.bp_market.price)} at ${d.bp_market.station} (${fmtNum(d.bp_market.orders)} on sale in ${d.bp_market.region})</span>`
-        : `<span class="ind-bpc-buy">No BPO on the market in ${d.region_name}. <button class="ind-bpo-expand" data-bp="${d.blueprint_id}">Search other regions</button></span>`}
-    </div>` : ""}
+    ${alertsHtml}
     <div class="ind-d-body">
     <div class="ind-sell">
       <div class="ind-sell-head">
@@ -1215,27 +1242,13 @@ function renderIndDetail(d, container){
         ${sellPath("instant", "② Instant", "Dump now", effBid, "at bid", batchProfitI, marginI,
           instantDepthNote, instWins)}
       </div>
-      ${(profitInstUnits!=null && profitInstUnits<qtyBatchTot)?`<div class="ind-instant-warn" title="Instant profit walks the live buy book: the top bids clear your per-unit break-even, but demand thins out and the tail of the book pays below cost. The batch total mixes both, so only the first slice actually dumps at a profit.">
-        ⚠ Only <b>${fmtNum(profitInstUnits)}</b> of your ${fmtNum(qtyBatchTot)} units can be instant-sold at a profit${beInstantUnit!=null?` (break-even <b>${isk(beInstantUnit)} ISK</b>/unit)`:""}.
-        ${profitInstUnits===0
-          ? `Every reachable buy order is below your build cost — dumping the whole batch loses ISK. List &amp; wait instead, or build fewer.`
-          : `The buy orders below that only pay under cost, so dumping all ${fmtNum(qtyBatchTot)} loses on the rest. Sell those ${fmtNum(profitInstUnits)} instantly and list the remainder, or size the batch to ${fmtNum(profitInstUnits)}.`}
-      </div>`:(instBidWarn?`<div class="ind-instant-warn" title="The table's instant figures use the aggregate top buy price and total buy volume, ignoring each buy order's minimum volume. This panel walks the live buy book for your ${fmtNum(qtyBatchTot)}-unit batch and skips orders whose minimum you can't meet — so the reachable price here is the honest one.">
-        ⚠ Instant profit here differs from the table.
-        ${effBid==null||fillQty===0
-          ? `No buy order will take your ${fmtNum(qtyBatchTot)} units — every standing bid demands a larger minimum volume, so there's no real instant sale.`
-          : `The table used the top bid of <b>${isk(aggBid)} ISK</b>, but the best you can actually reach for this batch is <b>${isk(effBid)} ISK</b> (bigger bids require a minimum volume you can't meet). The table's instant numbers are optimistic; trust the price shown here.`}
-      </div>`:"")}
-      ${listOverHigh?`<div class="ind-list-warn" title="The list price is the current lowest sell order, which can be an aspirational relist. The 30-day median daily high — the most the market actually paid on a typical day — is ${isk(histHigh)} ISK. Listing above what genuinely clears means sitting at the back of the queue; the profit shown is theoretical.">
-        ⚠ List price <b>${isk(d.ask)} ISK</b> is <b>${fmtPct1(listOverPct)}</b> above the 30-day median high of <b>${isk(histHigh)} ISK</b> — the market rarely pays this much, so it may not sell at that price.
-      </div>`:""}
+      <div class="ind-d-stats">
       <div class="ind-sell-rail">
-        ${minPriceList!=null?`<span class="ind-rail-cell"><i>Break-even</i><b class="warn">${isk(minPriceList)}</b><em>/unit to list</em></span>`:""}
+        ${minPriceList!=null?`<span class="ind-rail-cell"><i>Break-even</i><b>${isk(minPriceList)}</b><em>/unit to list</em></span>`:""}
         <span class="ind-rail-cell"><i>Build cost</i><b>${isk(batchCost)}</b><em>${fmtNum(qtyBatchTot)} units</em></span>
         <span class="ind-rail-cell"><i>Build time</i><b>${fmtDur(batchTime)}</b></span>
       </div>
       <div class="ind-sell-market">
-        <span class="ind-mkt-lbl" title="Whether the market can actually absorb what you'd make — history and the live order book at ${d.station_name}.">Market</span>
         ${mkt(daily==null?"—":fmtNum(daily)+"/d", "traded", "",
           "Units traded per day (~30-day median). The market's daily appetite for this item.")}
         ${mkt(fmtDaysOff(daysToOffload), "to offload batch",
@@ -1248,14 +1261,8 @@ function renderIndDetail(d, container){
         ${mkt(d.tradeability==null?"—":d.tradeability, "liquidity", tradeCls,
           "0–100 liquidity score from daily volume vs your Volume preset, gated on the live book. Higher sells more reliably.")}
       </div>
+      </div>
     </div>
-    <div class="ind-d-note">
-      <label class="ind-d-note-lbl">📝 Note
-        <button class="ind-d-note-clear" title="Clear this blueprint's note"${indNote(d.blueprint_id)?"":" hidden"}>Clear</button>
-      </label>
-      <textarea class="ind-d-note-box" rows="2" placeholder="Add a note for this blueprint…">${(indNote(d.blueprint_id)||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")}</textarea>
-    </div>
-    <div class="ind-d-timer-card">${timerHtml}</div>
     <div class="ind-d-specs">
       <div class="ind-spec-col">
         <div class="ind-d-sub">Blueprint</div>
@@ -1320,10 +1327,21 @@ function renderIndDetail(d, container){
         toastTimer=setTimeout(()=>showToast(emptied?"Note cleared":"Note saved"), 600);
       }
     };
-    noteBox.addEventListener("input", ()=>applyNote(noteBox.value, true));
+    // The note sits at the top of the panel as a callout: grow the box to fit
+    // its text so the whole note reads at a glance (no inner scrollbar).
+    const noteWrap=box.querySelector(".ind-d-note");
+    const noteAdd=box.querySelector(".ind-d-note-add");
+    const fitNote=()=>{ noteBox.style.height="auto"; noteBox.style.height=noteBox.scrollHeight+2+"px"; };
+    // No note → the callout collapses and an "Add note" action shows in the header.
+    const showNote=on=>{ if(noteWrap) noteWrap.hidden=!on; if(noteAdd) noteAdd.hidden=on; };
+    requestAnimationFrame(fitNote);
+    noteBox.addEventListener("input", ()=>{ fitNote(); applyNote(noteBox.value, true); });
+    noteBox.addEventListener("blur", ()=>{ if(!noteBox.value.trim()) showNote(false); });
+    if(noteAdd) noteAdd.addEventListener("click", ()=>{ showNote(true); fitNote(); noteBox.focus(); });
     if(noteClear) noteClear.addEventListener("click", ()=>{
       noteBox.value="";
       applyNote("", true);
+      fitNote();
       noteBox.focus();
     });
   }

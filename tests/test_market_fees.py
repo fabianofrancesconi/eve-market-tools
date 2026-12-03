@@ -111,6 +111,11 @@ def _setup(monkeypatch, tmp_path):
     monkeypatch.setattr(lp_web, "IND_ORDER_ISSUES_PATH", tmp_path / "issues.json")
     monkeypatch.setattr(lp_web, "_account_wallet_tx_expires", lambda a: None)
     monkeypatch.setattr(lp_web, "_wallet_only_sale_pending", lambda a, l: False)
+    # The recorders prune against the REAL clock (now - ts < FEE_KEEP), but the
+    # fixtures are pinned to T0 (2026-08-03). Once T0 aged past the 120-day window
+    # every recorded fee/issue was pruned on write and these tests silently broke
+    # (from 2026-12-01). Widen the window so the fixed fixtures never age out.
+    monkeypatch.setattr(ind_track, "FEE_KEEP", 100 * 365 * DAY)
     return acct
 
 

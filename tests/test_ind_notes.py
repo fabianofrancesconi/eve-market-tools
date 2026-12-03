@@ -71,14 +71,21 @@ def test_note_has_clear_button():
     assert 'noteBox.value=""' in src
 
 
-def test_note_callout_sits_above_the_numbers():
-    # The note is read before deciding, so its callout renders directly under
-    # the panel title — before the batch controls and the sell decision.
+def test_note_callout_heads_the_side_column():
+    # The note is read before deciding: it is the first thing in the side column,
+    # level with the sell decision on wide screens, and ordered first when the
+    # layout stacks on narrow ones.
     js = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                            "static", "js", "ind.js")).read()
-    note = js.index('<div class="ind-d-note"')
-    assert note < js.index('<div class="ind-d-controls">')
-    assert note < js.index('<div class="ind-sell">')
+    side = js.index('<aside class="ind-d-side">')
+    assert side < js.index('<div class="ind-d-note"') < js.index("${alertsHtml}")
+    src = lp_web.FRONTEND_SOURCE
+    assert ".ind-d-layout .ind-d-note { order:1; }" in src
+
+
+def test_row_preview_hidden_while_its_panel_is_open():
+    # The open panel already shows the note; the row line would duplicate it.
+    assert "tr.ind-active .ind-note-mark { display:none; }" in lp_web.FRONTEND_SOURCE
 
 
 def test_note_callout_collapses_with_add_button():

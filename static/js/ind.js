@@ -1207,7 +1207,7 @@ function renderIndDetail(d, container){
       <span class="ind-d-title">${tier?`<span class="ind-d-tier">${tier}</span>`:""}<b>${d.product.name}</b>${indFlagPills(d.blueprint_id, true)}</span>
       <span class="ind-d-acts">
         <button class="ind-fav-btn${IND.favorites.has(d.blueprint_id)?" on":""}" title="${esiOwned?"Owned blueprints appear in My Blueprints automatically":"Add to Watchlist — track blueprints you don't own yet"}">${IND.favorites.has(d.blueprint_id)?"★ Watchlist":"☆ Watchlist"}</button>
-        <button class="ind-d-note-add" title="Attach a note to this blueprint — it's shown at the top of this panel and under the item name in the table"${noteTxt?" hidden":""}>📝 Add note</button>
+        <button class="ind-d-note-add" title="Attach a note to this blueprint — it's shown beside the sell numbers here and under the item name in the table"${noteTxt?" hidden":""}>📝 Add note</button>
         <button class="ind-copy" title="Copy item name to clipboard">⧉ Copy name</button>
         <button class="ind-hist-btn" title="Open the price history for ${d.product.name} at ${d.station_name}: trend over days, weeks and months, moving averages, RSI and volume">📈 Price history</button>
         ${(()=>{
@@ -1230,19 +1230,13 @@ function renderIndDetail(d, container){
       </span>
       <span class="ind-d-close" title="Close">✕</span>
     </div>
-    <div class="ind-d-note"${noteTxt?"":" hidden"}>
-      <div class="ind-d-note-lbl">📝 Your note
-        <button class="ind-d-note-clear" title="Clear this blueprint's note"${noteTxt?"":" hidden"}>Clear</button>
-      </div>
-      <textarea class="ind-d-note-box" rows="1" placeholder="Why build (or skip) this blueprint? Autosaves…">${noteTxt.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")}</textarea>
-    </div>
     <div class="ind-d-controls">
       <span class="ind-d-runs-wrap"><span class="ind-d-ctl-lbl">Batch</span><input class="ind-d-runs" type="text" inputmode="numeric" pattern="[0-9]*" value="${n}" style="width:68px"><span class="ind-d-runs-step"><button class="ind-d-runs-inc" title="Increase runs" tabindex="-1">▲</button><button class="ind-d-runs-dec" title="Decrease runs" tabindex="-1">▼</button></span><button class="ind-d-runs-add" data-n="10" title="Add 10 runs">+10</button><button class="ind-d-runs-add" data-n="100" title="Add 100 runs">+100</button><button class="ind-d-runs-add" data-n="1000" title="Add 1000 runs">+1000</button><button class="ind-d-runs-mul" data-m="2" title="Double the runs">×2</button><button class="ind-d-runs-mul" data-m="5" title="5× the runs">×5</button><button class="ind-d-runs-mul" data-m="10" title="10× the runs">×10</button></span>
       <span class="ind-d-maxwrap">${maxIskRuns!=null?`<button class="ind-d-max-isk" title="Set runs to the most this batch's wallet can afford — materials + job install + broker fee + sales tax at the suggested list price (${isk(costPerRun)}/run against ${isk(walletBal)} in ${maxWho}'s wallet)">💰 Max wallet (${fmtNum(maxIskRuns)})</button>`:""}<span class="ind-d-cargo-box" title="Set runs to the most whose input materials fit this cargo hold. Your m³ is saved across sessions."><span class="ind-d-cargo-ico">📦</span><input class="ind-d-cargo-cap" type="text" inputmode="decimal" placeholder="m³" value="${cargoCap!=null?cargoCap:""}"><button class="ind-d-max-cargo"${inVolRun>0?"":" disabled"}>Max cargo${(()=>{const r=maxCargoRuns(cargoCap);return r!=null?` (${fmtNum(r)})`:"";})()}</button></span>${(maxIskRuns!=null&&inVolRun>0)?(()=>{const r=maxBothRuns(cargoCap);return `<button class="ind-d-max-both"${r==null?" hidden":""} title="Set runs to the most that BOTH your wallet can afford and your cargo hold can carry — the lower of Max wallet and Max cargo">⚖ Max both${r!=null?` (${fmtNum(r)})`:""}</button>`;})():""}</span>
       <span class="ind-d-source" title="Trade hub these prices come from">${d.station_name}</span>
     </div>
-    ${alertsHtml}
-    <div class="ind-d-body">
+    <div class="ind-d-layout">
+    <div class="ind-d-main">
     <div class="ind-sell">
       <div class="ind-sell-head">
         <span class="ind-sell-title">Sell this batch</span>
@@ -1276,6 +1270,22 @@ function renderIndDetail(d, container){
       </div>
       </div>
     </div>
+    <div class="ind-d-matsbox">
+    <div class="ind-d-sub">Materials to buy — ${n.toLocaleString()} run(s)</div>
+    <table class="ind-d-mats"><thead><tr><th>Material</th><th class="num">Qty needed</th>
+      <th class="num">Unit price</th><th class="num">Total cost</th>
+      <th class="num">Cargo m³</th></tr></thead><tbody>${mats}${matTotal}</tbody></table>
+    ${invHtml}
+    </div>
+    </div>
+    <aside class="ind-d-side">
+    <div class="ind-d-note"${noteTxt?"":" hidden"}>
+      <div class="ind-d-note-lbl">📝 Your note
+        <button class="ind-d-note-clear" title="Clear this blueprint's note"${noteTxt?"":" hidden"}>Clear</button>
+      </div>
+      <textarea class="ind-d-note-box" rows="1" placeholder="Why build (or skip) this blueprint? Autosaves…">${noteTxt.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")}</textarea>
+    </div>
+    ${alertsHtml}
     <div class="ind-d-specs">
       <div class="ind-spec-col">
         <div class="ind-d-sub">Blueprint</div>
@@ -1301,12 +1311,8 @@ function renderIndDetail(d, container){
     <table class="ind-d-mats ind-d-skills"><thead><tr><th>Skill</th><th class="num">Have</th><th class="num">Need</th><th class="num">Train time</th></tr></thead><tbody>${d.missing_skills.map(s=>`<tr><td>${s.name}${s.prereq?' <span class="ind-prereq">(prereq)</span>':''}</td><td class="num">${s.current}</td><td class="num">${s.required}</td><td class="num">${s.train_hours<1?(Math.round(s.train_hours*60)+"m"):(s.train_hours<24?s.train_hours.toFixed(1)+"h":(s.train_hours/24).toFixed(1)+"d")}</td></tr>`).join("")}</tbody>
     <tfoot><tr class="ind-d-total"><td>Total training</td><td></td><td></td><td class="num">${(()=>{const h=d.missing_skills.reduce((s,sk)=>s+sk.train_hours,0);return h<1?(Math.round(h*60)+"m"):(h<24?h.toFixed(1)+"h":(h/24).toFixed(1)+"d");})()}</td></tr></tfoot></table>
     </div>`:""}
-    </div>
-    <div class="ind-d-sub">Materials to buy — ${n.toLocaleString()} run(s)</div>
-    <table class="ind-d-mats"><thead><tr><th>Material</th><th class="num">Qty needed</th>
-      <th class="num">Unit price</th><th class="num">Total cost</th>
-      <th class="num">Cargo m³</th></tr></thead><tbody>${mats}${matTotal}</tbody></table>
-    ${invHtml}`;
+    </aside>
+    </div>`;
   // Wire copy + close + ownership via listeners (inline onclick can't see $).
   box.querySelector(".ind-d-close").onclick=closeIndDetail;
   // Clicking the header bar itself (not its buttons) collapses the detail view.

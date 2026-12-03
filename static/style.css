@@ -1059,9 +1059,25 @@
     padding:12px 14px;
   }
   tr.ind-detail-row { cursor:default !important; }
-  /* Cap the panel's content width: on a wide screen full-bleed blocks put each
-     label a screen-width away from its value ("at ask" … "629.8K"). */
-  tr.ind-detail-row>td>* { max-width:1280px; }
+  /* While a row's detail panel is open the note is in the panel itself, so the
+     row's preview line would just repeat it. */
+  tr.ind-active .ind-note-mark { display:none; }
+  /* Two-column body: the decision (sell card + materials) on the left, the
+     context you weigh it against (note, heads-up, blueprint, logistics, skills)
+     on the right — uses the full width instead of one long stacked column. */
+  .ind-d-layout { display:grid; grid-template-columns:minmax(0,3fr) minmax(320px,2fr);
+    gap:14px 18px; align-items:start; }
+  .ind-d-main, .ind-d-side { display:flex; flex-direction:column; gap:14px; min-width:0; }
+  .ind-d-matsbox > .ind-d-sub:first-child { margin-top:0; }
+  /* Narrow: one column, note first (read it before the numbers), then the
+     heads-up, the decision, and the reference material. */
+  @media(max-width:1100px){
+    .ind-d-layout { display:flex; flex-direction:column; align-items:stretch; gap:14px; }
+    .ind-d-main, .ind-d-side { display:contents; }
+    .ind-d-layout .ind-d-note { order:1; } .ind-d-layout .ind-d-alerts { order:2; }
+    .ind-d-layout .ind-sell { order:3; } .ind-d-layout .ind-d-specs { order:4; }
+    .ind-d-layout .ind-d-skillbox { order:5; } .ind-d-layout .ind-d-matsbox { order:6; }
+  }
   tr.ind-active>td { background:var(--panel2) !important; }
   /* ── Detail panel: an instrument readout ─────────────────────────────────
      Redesigned around a single decision: at N runs, build or not, and for how
@@ -1120,7 +1136,7 @@
      sell, list price) as one compact list. Text stays in the body colour; only
      a small marker carries severity, so a panel with three caveats no longer
      reads as a wall of amber. The full explanation is each line's tooltip. */
-  .ind-d-alerts { list-style:none; margin:0 0 12px; padding:6px 12px;
+  .ind-d-alerts { list-style:none; margin:0; padding:6px 12px;
     background:var(--panel); border:1px solid var(--line2); border-radius:7px;
     display:flex; flex-direction:column; gap:3px; }
   .ind-d-alert { position:relative; padding-left:16px; font-size:12.5px; line-height:1.5;
@@ -1187,10 +1203,10 @@
   /* Stats strip — build reference (break-even, cost, time) and market depth
      (traded/day, offload time, competition, buy depth, liquidity) as ONE quiet
      row of value/label cells, split by a hairline. */
-  .ind-d-stats { display:flex; flex-wrap:wrap; align-items:stretch; gap:0 22px;
-    padding:8px 16px; background:var(--panel2); border-top:1px solid var(--line2); }
-  .ind-sell-rail, .ind-sell-market { display:flex; flex-wrap:wrap; gap:0 22px; }
-  .ind-sell-rail { padding-right:22px; border-right:1px solid var(--line2); }
+  .ind-d-stats { display:grid; grid-template-columns:repeat(auto-fill, minmax(96px, 1fr));
+    gap:8px 18px; padding:9px 16px; background:var(--panel2); border-top:1px solid var(--line2); }
+  /* Both groups flow into the one even grid, so a wrap never strands a divider. */
+  .ind-sell-rail, .ind-sell-market { display:contents; }
   .ind-rail-cell, .ind-mkt-cell { display:flex; flex-direction:column; gap:1px; min-width:0; }
   .ind-rail-cell i, .ind-mkt-cell span { order:1; }   /* label under the value, both groups */
   .ind-rail-cell i, .ind-mkt-cell span { font-style:normal; font-size:10px; color:var(--dim);
@@ -1200,15 +1216,10 @@
   .ind-rail-cell em { display:none; }
   .ind-mkt-cell b.pos { color:var(--green2); } .ind-mkt-cell b.warn { color:var(--gold); }
   .ind-mkt-cell b.neg { color:var(--red); } .ind-mkt-cell b.na { color:var(--dim); }
-  @media(max-width:640px){ .ind-sell-rail { border-right:0; padding-right:0; } }
-  /* Body is a single top-to-bottom column now (ledger → note → timer → specs →
-     skills → materials): no more left/right split to hunt across. */
-  .ind-d-body { display:flex; flex-direction:column; gap:14px; margin-bottom:14px; }
   /* Two quiet spec columns — reference facts, deliberately understated so the
      ledger stays the one loud thing. They sit side by side but each is a plain
      key/value list, not a card the eye has to bounce between. */
-  .ind-d-specs { display:grid; grid-template-columns:1fr 1fr; gap:14px 32px; }
-  @media(max-width:640px){ .ind-d-specs { grid-template-columns:1fr; } }
+  .ind-d-specs { display:grid; grid-template-columns:1fr; gap:12px; }
   .ind-spec-col { min-width:0; }
   .ind-spec-col .ind-d-grid { max-width:none; margin-top:4px; }
   .ind-spec-note { color:var(--dim); font-size:11px; margin-left:4px; }
@@ -1216,7 +1227,7 @@
      read before any number. Violet accent (same as the table-row preview); the
      textarea is borderless and grows to fit, so it reads as text yet edits in
      place. Hidden when empty; "📝 Add note" in the header opens it. */
-  .ind-d-note { display:flex; align-items:flex-start; gap:12px; margin:-2px 0 12px;
+  .ind-d-note { display:flex; align-items:flex-start; gap:12px; margin:0;
     padding:8px 12px; border-left:3px solid var(--violet); border-radius:0 6px 6px 0;
     background:color-mix(in srgb, var(--violet) 9%, var(--panel)); }
   .ind-d-note[hidden] { display:none; }

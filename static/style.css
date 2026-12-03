@@ -389,11 +389,16 @@
   /* Note preview under the item name: the note is read before deciding to
      build, so its opening words get their own line (full text on hover),
      marked with the violet note accent used by the detail-panel callout. */
-  .ind-note-mark { display:block; max-width:100%; margin-top:3px; padding:1px 7px 1px 6px;
+  .ind-note-mark { max-width:100%; text-align:left; margin-top:3px; padding:1px 7px 1px 6px;
                    font-size:11.5px; line-height:1.4; color:var(--fg); font-style:italic;
                    background:color-mix(in srgb, var(--violet) 10%, transparent);
                    border-left:2px solid var(--violet); border-radius:0 3px 3px 0;
-                   white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:help; }
+                   white-space:normal; word-break:normal; overflow:hidden; cursor:help;
+                   /* two lines: the Item column is narrow, one line cut most notes
+                      down to a few words */
+                   display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2;
+                   line-clamp:2; }
+  .ind-note-mark[hidden] { display:none; }
   .ind-note-ico { font-style:normal; font-size:10px; margin-right:5px; }
   /* Planner heads-up pills: this blueprint is currently occupied by a build
      ("in use"), or you still hold unsold stock of it ("on sale"). */
@@ -1054,6 +1059,9 @@
     padding:12px 14px;
   }
   tr.ind-detail-row { cursor:default !important; }
+  /* Cap the panel's content width: on a wide screen full-bleed blocks put each
+     label a screen-width away from its value ("at ask" … "629.8K"). */
+  tr.ind-detail-row>td>* { max-width:1280px; }
   tr.ind-active>td { background:var(--panel2) !important; }
   /* ── Detail panel: an instrument readout ─────────────────────────────────
      Redesigned around a single decision: at N runs, build or not, and for how

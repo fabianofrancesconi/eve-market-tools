@@ -39,7 +39,7 @@ def _bpo_js(body):
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
-    names = ("indBpoLevelsHtml", "_indEsc", "indRowHtml",
+    names = ("indBpoLevelsHtml", "_indEsc", "indRowHtml", "indNoteMarkHtml",
              "_buildTileHtml", "_buildCardHtml")
     source = "\n".join("f" + _sim_fn(name) for name in names)
     script = """

@@ -342,10 +342,9 @@ function indRowHtml(r, idx){
       // Notes are read BEFORE deciding to build, so the row shows the note's
       // opening words on their own line (full text on hover) — a lone 📝 icon
       // was too easy to miss.
-      if(nt){
-        const esc=t=>t.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
-        txt+=`<span class="ind-note-mark" title="${esc(nt)}"><span class="ind-note-ico">📝</span>${esc(nt.replace(/\s+/g," "))}</span>`;
-      }
+      // Always emitted (hidden when empty) so an edit in the detail panel can
+      // update it in place — see indRefreshNoteMarks.
+      txt+=indNoteMarkHtml(r.blueprint_id, nt);
       if(r.group_name) txt+=`<span class="ind-group-sub">${r.group_name}</span>`;
     }
     let cls=c.cls||"";
@@ -576,6 +575,20 @@ function toggleHidden(bp){
 // Per-blueprint notes live in one blob pref (ind.notes = {bp_id: text}), mirroring
 // ind.hidden_bps. Empty/blank notes are dropped so the marker and blob stay clean.
 function indNote(bp){ return IND.notes[bp]||""; }
+// The note preview line under an item name in the planner table.
+function indNoteMarkHtml(bp, nt){
+  const esc=t=>t.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+  return `<span class="ind-note-mark" data-bp="${bp}"${nt?` title="${esc(nt)}"`:" hidden"}>`
+    +(nt?`<span class="ind-note-ico">📝</span>${esc(nt.replace(/\s+/g," "))}`:"")+`</span>`;
+}
+// Patch the table's note previews for one blueprint WITHOUT re-rendering the
+// table: renderIndTable() also rebuilds the open detail panel, which would
+// replace the note textarea mid-typing (focus lost after the first keystroke).
+function indRefreshNoteMarks(bp){
+  const nt=indNote(bp);
+  document.querySelectorAll(`#ind-tbl .ind-note-mark[data-bp="${bp}"]`)
+    .forEach(el=>{ el.outerHTML=indNoteMarkHtml(bp, nt); });
+}
 function setIndNote(bp, text){
   bp=+bp;
   const t=(text||"").trim();
@@ -1302,8 +1315,9 @@ function renderIndDetail(d, container){
   head.onmousedown=ev=>{ headDownInInteractive=!!ev.target.closest("button,input,.ind-d-runs-wrap,.ind-d-cargo-box"); };
   head.onclick=ev=>{ if(!ev.target.closest("button,input,.ind-d-runs-wrap,.ind-d-cargo-box") && !headDownInInteractive) closeIndDetail(); };
   box.querySelector(".ind-fav-btn").onclick=()=>toggleFavorite(d.blueprint_id);
-  // Note editor — autosaves as you type (debounced by setPref). Re-render the
-  // table on blur so the 📝 marker appears/disappears without disrupting typing.
+  // Note editor — autosaves as you type (debounced by setPref) and patches the
+  // table's note preview in place (never a table re-render: that would rebuild
+  // this panel and steal focus from the textarea).
   const noteBox=box.querySelector(".ind-d-note-box");
   const noteClear=box.querySelector(".ind-d-note-clear");
   if(noteBox){
@@ -1319,7 +1333,7 @@ function renderIndDetail(d, container){
       const now=indNote(d.blueprint_id);
       if(now===last) return;
       const emptied=!now;
-      if((!!now)!==(!!last)) renderIndTable();       // marker appeared/disappeared
+      indRefreshNoteMarks(d.blueprint_id);           // row preview follows the text live
       if(noteClear) noteClear.hidden=!now;           // Clear button only when non-empty
       last=now;
       if(announce && typeof showToast==="function"){

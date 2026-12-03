@@ -95,4 +95,8 @@ def test_row_shows_note_preview_text():
     src = lp_web.FRONTEND_SOURCE
     # The table row shows the note's opening words, not just a tiny icon.
     assert "ind-note-ico" in src
-    assert ".ind-note-mark { display:block" in src
+    assert "-webkit-line-clamp:2" in src       # up to two lines, not a lone icon
+    # Edits patch the preview in place — never renderIndTable(), which rebuilds
+    # the open panel and steals focus from the note box after one keystroke.
+    assert "function indRefreshNoteMarks(" in src
+    assert "indRefreshNoteMarks(d.blueprint_id)" in src

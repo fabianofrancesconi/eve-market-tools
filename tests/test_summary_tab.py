@@ -81,14 +81,31 @@ def test_track_guards_against_duplicate_builds():
 
 def test_track_button_shows_persistent_already_tracking_state():
     src = lp_web.FRONTEND_SOURCE
-    # An active build of the open blueprint flips the action button to a
-    # persistent "✓ Tracking" state (survives reopening the panel), instead of a
-    # fresh "＋ Track this build" every time.
-    assert "✓ Tracking" in src
-    assert '.ind-track-btn.on' in src          # filled-green status styling
+    # An active build of the open blueprint shows a persistent "✓ Tracking"
+    # status (survives reopening the panel) with a secondary "Track another".
+    assert "✓ Tracking ${status}" in src
+    assert "＋ Track another ${runsLbl}" in src
+    assert '.ind-d-track-status' in src
     # After a successful track the detail re-renders so the button reflects it.
     assert ("IND.openDetail && IND.openDetail.blueprint_id===d.blueprint_id) "
             "renderIndDetail(d)") in src
+
+
+def test_track_button_sits_in_batch_row_with_run_count():
+    src = lp_web.FRONTEND_SOURCE
+    detail = src[src.index('box.innerHTML=`\n    <div class="ind-d-head">'):]
+    head = detail[:detail.index('<div class="ind-d-controls">')]
+    controls = detail[detail.index('<div class="ind-d-controls">'):
+                      detail.index('<div class="ind-d-layout">')]
+    # Track is the final step of the batch row (pick runs → track), not a
+    # header action far from the dial where it was easy to forget.
+    assert "ind-track-btn" not in head
+    assert "ind-track-btn" in controls
+    assert controls.index("ind-d-maxwrap") < controls.index("ind-d-track")
+    assert controls.index("ind-d-track") < controls.index("ind-d-source")
+    # The label names exactly what gets frozen: the current run count.
+    assert "＋ Track ${runsLbl}" in controls
+    assert '.ind-track-btn.primary' in src     # filled-green primary action
 
 
 def test_automatic_sale_rendering_wired():

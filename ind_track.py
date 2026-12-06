@@ -412,7 +412,9 @@ def allocate_fifo(lots, fills, events=None):
     fill's slice landing on one lot) is appended as ``{lot_id, ts, units, net,
     cost}`` (``net``/``cost`` None on an uncostable lot). This is the *when* of
     each sale that the per-lot totals sum away — the statistics view buckets it
-    over time. Purely additive: the return value is identical either way.
+    over time — plus ``tax``, the sales tax that slice paid (``price × units ×
+    rate``, the gap between gross and ``net``). Purely additive: the return
+    value is identical either way.
     """
     ordered = [l for l in _ordered_delivered(lots) if (l.get("units") or 0) > 0]
     per_lot = {l["id"]: {"sold": 0, "net": 0.0, "cost": 0.0, "profit": 0.0,
@@ -457,7 +459,8 @@ def allocate_fifo(lots, fills, events=None):
                 events.append({
                     "lot_id": lot["id"], "ts": fts, "units": take,
                     "net": None if cpu is None else take * price * (1 - tax),
-                    "cost": None if cpu is None else take * cpu})
+                    "cost": None if cpu is None else take * cpu,
+                    "tax": None if cpu is None else take * price * tax})
         if remaining > 0:
             unallocated += remaining
     net = cost = profit = 0.0
@@ -777,8 +780,14 @@ def match_fees(fees, issues, window=120):
     fee rate is the cluster's total fee ÷ total issue value, and each fee (largest
     first) takes the unclaimed issue whose ``rate × value`` is closest to it, so a
     bulk relist of several items in the same second still pairs sensibly. One fee
-    per issue. Returns ``({str(type_id): [{id, ts, amount}]}, unattributed)`` —
-    ``unattributed`` is the ISK of fees with no matching issue."""
+    per issue. Returns ``({str(type_id): [{id, ts, amount, relist}]},
+    unattributed)`` — ``unattributed`` is the ISK of fees with no matching issue.
+
+    ``relist`` is True when the matched issue is NOT the first one seen for its
+    order (``key`` = ``"<order_id>:<issued>"``, per character): a price
+    adjustment of a live order rather than the fee for putting it up. An order
+    already open when tracking began reads its first-seen issue as the listing,
+    so the relist count is a floor."""
     items = sorted([(f["ts"], 0, f) for f in fees] + [(i["ts"], 1, i) for i in issues],
                    key=lambda t: (t[0], t[1]))
     clusters, cur, last = [], [], None
@@ -790,6 +799,11 @@ def match_fees(fees, issues, window=120):
         last = ts
     if cur:
         clusters.append(cur)
+    first_issue = {}
+    for i in issues:
+        ok = (i.get("cid"), str(i.get("key", "")).split(":")[0])
+        if ok not in first_issue or i["ts"] < first_issue[ok]:
+            first_issue[ok] = i["ts"]
     by_type, unattributed = {}, 0.0
     for cl in clusters:
         cf = sorted([o for k, o in cl if k == 0], key=lambda f: -f["amount"])
@@ -803,12 +817,14 @@ def match_fees(fees, issues, window=120):
                 continue
             best = min(free, key=lambda i: abs(f["amount"] - rate * i["value"]))
             free.remove(best)
+            ok = (best.get("cid"), str(best.get("key", "")).split(":")[0])
             by_type.setdefault(str(best["type_id"]), []).append(
-                {"id": f["id"], "ts": f["ts"], "amount": f["amount"]})
+                {"id": f["id"], "ts": f["ts"], "amount": f["amount"],
+                 "relist": best["ts"] > first_issue[ok]})
     return by_type, unattributed
 
 
-def allocate_fees(lots, fees, events=None):
+def allocate_fees(lots, fees, events=None, shares=None):
     """Spread one product's attributed fees across its live lots.
 
     ``lots`` — the :func:`money_lots` view (``id``, ``units`` capacity, ``done_at``).
@@ -818,6 +834,12 @@ def allocate_fees(lots, fees, events=None):
     across the lots delivered by then, weighted by units still unsold at the fee's
     time (falling back to capacity when everything had already sold). A fee before
     any lot existed — stock this tracker never produced — is unallocated.
+
+    ``shares`` — optional list; when given, every piece of a fee that lands on a
+    lot is appended as ``{lot_id, ts, amount, frac, relist}`` where ``frac`` is
+    that lot's fraction of the fee (so summing ``frac`` counts listings/relists
+    per lot, and a fee split across lots still counts once overall). Purely
+    additive: the return value is identical either way.
     Returns ``({lot_id: fees}, unallocated)``."""
     out = {l["id"]: 0.0 for l in lots}
     unallocated = 0.0
@@ -840,6 +862,9 @@ def allocate_fees(lots, fees, events=None):
         tot = sum(held.values())
         for lid, w in held.items():
             out[lid] += f["amount"] * w / tot
+            if shares is not None and w:
+                shares.append({"lot_id": lid, "ts": ts, "amount": f["amount"] * w / tot,
+                               "frac": w / tot, "relist": bool(f.get("relist"))})
     return out, unallocated
 
 
@@ -925,20 +950,26 @@ def scale_to_frozen(events, frozen, fallback_ts):
     figure (no slices, or zero of it) the whole frozen amount lands as one slice
     at ``fallback_ts`` (the replay's last sale, else delivery) — never lost.
 
-    ``events`` — ``[{ts, units, net, cost}, ...]`` (net/cost may be None).
+    Sales tax isn't frozen, but it is a fixed fraction of the gross, so each
+    slice's replayed ``tax`` is scaled by the same factor as its ``net``.
+
+    ``events`` — ``[{ts, units, net, cost, tax}, ...]`` (net/cost/tax may be None).
     ``frozen`` — ``{units, net, cost_of_sold, ...}`` from the build.
-    Returns a new list of ``{ts, units, net, cost}``."""
+    Returns a new list of ``{ts, units, net, cost, tax}``."""
     fz = frozen or {}
     want = {"units": fz.get("units") or 0, "net": fz.get("net") or 0.0,
             "cost": fz.get("cost_of_sold")}
     if not want["units"] and not want["net"]:
         return []
     have = {k: sum((e.get(k) or 0) for e in events) for k in want}
+    have_tax = sum((e.get("tax") or 0) for e in events)
+    # Tax per ISK of net, from the replay (0 when it has no net to read it off).
+    tax_per_net = (have_tax / have["net"]) if have["net"] else 0.0
     usable = [e for e in events if (e.get("units") or 0) > 0]
     if not usable or not have["units"]:
         last = fallback_ts
         return [{"ts": last, "units": want["units"], "net": want["net"],
-                 "cost": want["cost"]}]
+                 "cost": want["cost"], "tax": want["net"] * tax_per_net}]
     out = []
     for e in usable:
         r = {"ts": e.get("ts")}
@@ -951,6 +982,7 @@ def scale_to_frozen(events, frozen, fallback_ts):
                 # Replay has none of this figure (e.g. net 0 on an uncostable
                 # lot) → spread it by units instead, so it still lands in time.
                 r[k] = (e.get("units") or 0) * want[k] / have["units"]
+        r["tax"] = r["net"] * tax_per_net
         out.append(r)
     return out
 
@@ -984,28 +1016,38 @@ def _margin(profit, cost):
     return (profit / cost * 100.0) if cost and cost > 0 else None
 
 
+def _empty_bucket(start):
+    return {"start": start, "units": 0.0, "revenue": 0.0, "gross": 0.0, "tax": 0.0,
+            "fees": 0.0, "relists": 0.0, "profit": 0.0, "_p": {}}
+
+
 def sales_stats(events, since=None, periods=("day", "week", "month")):
     """Aggregate per-sale slices into the Statistics view's three answers.
 
     ``events`` — one dict per sale slice (or write-off):
-    ``{build_id, type_id, name, ts, done_at, units, net, cost, writeoff}``.
+    ``{build_id, type_id, name, ts, done_at, units, net, cost, writeoff}`` plus
+    optional ``tax`` (sales tax the slice paid, already out of ``net``), ``fee``
+    (broker/relist ISK) and ``listings`` / ``relists`` (how many broker-fee
+    charges — fractional when a fee was split across batches).
     ``net``/``cost`` are None for an uncostable lot (old snapshot): its units
     count, its money doesn't (same as the tracker). ``writeoff`` is the frozen
     cost of an abandoned remainder — a realized loss with no units.
     ``since`` — drop slices before this epoch (the range filter); None = all.
 
-    Profit = net − cost − writeoff, so the totals equal the tracker's realized
-    profit over the same builds. Margin = profit ÷ (cost + writeoff): the return
-    on everything that batch's sold-or-written-off units cost to make.
+    Profit = net − cost − writeoff − fees, so the totals equal the tracker's
+    realized profit over the same builds. Margin = profit ÷ (cost + writeoff):
+    the return on everything that batch's sold-or-written-off units cost to make.
 
     Returns ``{totals, products, timeline}``:
       * ``totals``  — blueprints (distinct products sold), batches, units, revenue
-        (net of sales tax), cost, writeoff, profit, margin.
+        (net of sales tax), gross (revenue + tax: what buyers paid), tax, fees
+        (broker + relist), listings, relists, cost, writeoff, profit, margin.
       * ``products`` — one row per product, sorted by profit desc: the totals'
         fields plus ``profit_per_unit``, ``avg_days_to_sell`` (unit-weighted
         delivery → sale), ``first_sale`` / ``last_sale``.
-      * ``timeline`` — ``{period: [{start, blueprints, units, revenue, profit,
-        products:[{type_id, name, units, profit}]}]}`` for each period, gap-
+      * ``timeline`` — ``{period: [{start, blueprints, units, revenue, gross,
+        tax, fees, relists, profit, products:[{type_id, name, units, profit}]}]}``
+        for each period, gap-
         filled with empty buckets so the time axis is continuous.
     """
     evs = [e for e in (events or []) if e.get("ts") is not None
@@ -1014,16 +1056,20 @@ def sales_stats(events, since=None, periods=("day", "week", "month")):
     for e in evs:
         p = prods.setdefault(e["type_id"], {
             "type_id": e["type_id"], "name": e.get("name") or "?",
-            "units": 0.0, "revenue": 0.0, "cost": 0.0, "writeoff": 0.0,
-            "fees": 0.0, "_builds": set(), "_wait": 0.0, "_wait_units": 0.0,
+            "units": 0.0, "revenue": 0.0, "tax": 0.0, "cost": 0.0, "writeoff": 0.0,
+            "fees": 0.0, "listings": 0.0, "relists": 0.0,
+            "_builds": set(), "_wait": 0.0, "_wait_units": 0.0,
             "first_sale": None, "last_sale": None})
         u = e.get("units") or 0
         p["units"] += u
         if e.get("net") is not None and e.get("cost") is not None:
             p["revenue"] += e["net"]
+            p["tax"] += e.get("tax") or 0.0
             p["cost"] += e["cost"]
         p["writeoff"] += e.get("writeoff") or 0.0
         p["fees"] += e.get("fee") or 0.0
+        p["listings"] += e.get("listings") or 0.0
+        p["relists"] += e.get("relists") or 0.0
         if u > 0:
             p["_builds"].add(e.get("build_id"))
             p["first_sale"] = e["ts"] if p["first_sale"] is None else min(p["first_sale"], e["ts"])
@@ -1034,6 +1080,11 @@ def sales_stats(events, since=None, periods=("day", "week", "month")):
     products = []
     for p in prods.values():
         p["profit"] = p["revenue"] - p["cost"] - p["writeoff"] - p["fees"]
+        p["gross"] = p["revenue"] + p["tax"]
+        # Fractional fee shares sum back to whole charges per product; round
+        # away the float dust so the UI can show plain counts.
+        p["listings"] = round(p["listings"], 6)
+        p["relists"] = round(p["relists"], 6)
         p["margin"] = _margin(p["profit"], p["cost"] + p["writeoff"])
         p["batches"] = len(p.pop("_builds"))
         p["profit_per_unit"] = p["profit"] / p["units"] if p["units"] else None
@@ -1045,7 +1096,8 @@ def sales_stats(events, since=None, periods=("day", "week", "month")):
 
     sold = [p for p in products if p["units"] > 0]
     tot = {k: sum(p[k] for p in products)
-           for k in ("units", "revenue", "cost", "writeoff", "fees", "profit")}
+           for k in ("units", "revenue", "gross", "tax", "cost", "writeoff", "fees",
+                     "listings", "relists", "profit")}
     tot["blueprints"] = len(sold)
     tot["batches"] = sum(p["batches"] for p in products)
     tot["margin"] = _margin(tot["profit"], tot["cost"] + tot["writeoff"])
@@ -1055,8 +1107,7 @@ def sales_stats(events, since=None, periods=("day", "week", "month")):
         buckets = {}
         for e in evs:
             k = _bucket_start(e["ts"], period)
-            bk = buckets.setdefault(k, {"start": k, "units": 0.0, "revenue": 0.0,
-                                        "profit": 0.0, "_p": {}})
+            bk = buckets.setdefault(k, _empty_bucket(k))
             u = e.get("units") or 0
             money = (e.get("net") is not None and e.get("cost") is not None)
             prof = (((e["net"] - e["cost"]) if money else 0.0)
@@ -1064,6 +1115,10 @@ def sales_stats(events, since=None, periods=("day", "week", "month")):
             bk["units"] += u
             if money:
                 bk["revenue"] += e["net"]
+                bk["tax"] += e.get("tax") or 0.0
+                bk["gross"] += e["net"] + (e.get("tax") or 0.0)
+            bk["fees"] += e.get("fee") or 0.0
+            bk["relists"] += e.get("relists") or 0.0
             bk["profit"] += prof
             bp = bk["_p"].setdefault(e["type_id"], {
                 "type_id": e["type_id"], "name": e.get("name") or "?",
@@ -1074,11 +1129,11 @@ def sales_stats(events, since=None, periods=("day", "week", "month")):
         if buckets:
             cur, last = min(buckets), max(buckets)
             while cur <= last:
-                bk = buckets.get(cur) or {"start": cur, "units": 0.0, "revenue": 0.0,
-                                          "profit": 0.0, "_p": {}}
+                bk = buckets.get(cur) or _empty_bucket(cur)
                 plist = sorted(bk.pop("_p").values(), key=lambda x: x["profit"],
                                reverse=True)
                 bk["products"] = plist
+                bk["relists"] = round(bk["relists"], 6)
                 bk["blueprints"] = sum(1 for x in plist if x["units"] > 0)
                 rows.append(bk)
                 cur = _next_bucket(cur, period)

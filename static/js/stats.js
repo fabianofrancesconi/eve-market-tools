@@ -7,6 +7,10 @@
 // Layout: a range filter (30d · 90d · 1y · All) that drives everything, a KPI
 // strip, a sales-over-time bar chart (metric × period toggles), a margin-by-
 // blueprint ranking, and the per-blueprint table that backs both charts.
+//
+// Money reads as Sales (gross, what buyers paid) − Cost − Fees = Profit, where
+// Fees = sales tax + broker fees for listing + broker fees for every relist /
+// price adjustment (wallet journal). "Relists" counts those price adjustments.
 
 let STATS = { data:null, loading:false, range:"all", period:"week",
               metric:"blueprints", marginView:"pct", sort:"profit", dir:-1, seq:0, sig:null };
@@ -41,7 +45,7 @@ const _STATS_PERIODS=[["day","Day"],["week","Week"],["month","Month"]];
 const _STATS_MARGIN_VIEWS={
   pct:{label:"%", title:"Margin by blueprint", note:"profit ÷ what the sold units cost to build",
        val:p=>p.margin, fmt:v=>_statsPct(v), axis:v=>`${Math.round(v)}%`},
-  isk:{label:"ISK", title:"Profit by blueprint", note:"realized profit, after sales tax and build cost",
+  isk:{label:"ISK", title:"Profit by blueprint", note:"realized profit, after build cost, sales tax and broker fees",
        val:p=>p.profit, fmt:v=>`${v>0?"+":""}${fmtISK(v)}`, axis:v=>fmtISK(v)},
 };
 // Each over-time metric: label, how to read it off a bucket, and its formatter.
@@ -49,9 +53,26 @@ const _STATS_METRICS={
   blueprints:{label:"Blueprints", title:"Different blueprints sold",
               val:b=>b.blueprints, fmt:v=>Math.round(v).toLocaleString()},
   profit:{label:"Profit", title:"Realized profit", val:b=>b.profit, fmt:v=>fmtISK(v)+" ISK"},
-  revenue:{label:"Revenue", title:"Revenue (after sales tax)", val:b=>b.revenue, fmt:v=>fmtISK(v)+" ISK"},
+  // Key stays "revenue" so a saved view keeps working; it now reads gross.
+  revenue:{label:"Sales", title:"Sales (what buyers paid, before tax & fees)", val:b=>b.gross, fmt:v=>fmtISK(v)+" ISK"},
+  fees:{label:"Fees", title:"Fees paid (sales tax + broker + relist)", val:b=>_statsFeesOf(b), fmt:v=>fmtISK(v)+" ISK"},
+  relists:{label:"Relists", title:"Price adjustments (relists)", val:b=>b.relists, fmt:v=>_statsCount(v)},
   units:{label:"Units", title:"Units sold", val:b=>b.units, fmt:v=>Math.round(v).toLocaleString()},
 };
+const _STATS_COUNT_METRICS=new Set(["blueprints","units","relists"]);
+// Everything the market took out of a sale: sales tax + broker/relist fees.
+function _statsFeesOf(x){ return (x.tax||0)+(x.fees||0); }
+// Fee charges split across batches are fractional per batch but whole per
+// product; show them as plain counts.
+function _statsCount(n){ return Math.round(n||0).toLocaleString(); }
+function _statsFeePct(x){ return x.gross ? `${(_statsFeesOf(x)/x.gross*100).toFixed(1)}%` : "—"; }
+// "2 listings · 5 relists · 2.5 per order" — the price-adjustment story.
+function _statsRelistNote(x){
+  const l=Math.round(x.listings||0), r=Math.round(x.relists||0);
+  if(!l && !r) return "no broker fees matched to these sales yet";
+  const per=l ? ` · ${(r/l).toFixed(1)} per order` : "";
+  return `${l.toLocaleString()} listing${l===1?"":"s"} · ${r.toLocaleString()} relist${r===1?"":"s"}${per}`;
+}
 // Chart ink, mirrored from the :root tokens (ApexCharts needs literal colours).
 const _STATS_INK={bar:"#4fc3f7", pos:"#66bb6a", neg:"#e05555",
                   axis:"#5a7a95", grid:"#1f3044", fg:"#c8d8e8"};
@@ -109,7 +130,7 @@ function renderStats(){
       : "No tracked builds yet. Track a blueprint in the <b>Planner</b>; once it sells, its history shows up here."}</div>`;
     return;
   }
-  const read=(label,val,cls,note)=>`<div class="sum-read">
+  const read=(label,val,cls,note,title)=>`<div class="sum-read"${title?` title="${authEsc(title)}"`:""}>
     <div class="sum-read-label">${label}</div>
     <div class="sum-read-val ${cls||""}">${val}</div>
     ${note?`<div class="sum-read-note">${note}</div>`:""}</div>`;
@@ -117,7 +138,12 @@ function renderStats(){
   body.innerHTML=head+`<div class="sum-strip stats-strip">
       ${read("Blueprints sold", t.blueprints.toLocaleString(), "", `${(t.batches||0).toLocaleString()} batch${t.batches===1?"":"es"}`)}
       ${read("Units sold", fmtNum(t.units))}
-      ${read("Revenue", fmtISK(t.revenue), "dim", "after sales tax")}
+      ${read("Sales", fmtISK(t.gross), "dim", "what buyers paid")}
+      ${read("Fees paid", fmtISK(_statsFeesOf(t)), "",
+             `tax ${fmtISK(t.tax||0)} · broker ${fmtISK(t.fees||0)}`,
+             `${_statsFeePct(t)} of sales went to sales tax and broker fees (listing + every relist)`)}
+      ${read("Relists", (t.listings||t.relists)?_statsCount(t.relists):"—", "",
+             _statsRelistNote(t), "Price adjustments: each relist / modify of a sell order costs another broker fee")}
       ${read("Profit", fmtISK(t.profit), _statsPn(t.profit))}
       ${read("Margin", _statsPct(t.margin), _statsPn(t.margin), "profit ÷ build cost")}
     </div>
@@ -185,14 +211,14 @@ function _statsDrawTimeChart(el){
       toolbar:{show:false}, zoom:{enabled:false}, animations:{enabled:false}},
     theme:{mode:"dark"},
     series:[{name:m.label, data:rows.map(b=>[b.start*1000, m.val(b)||0])}],
-    colors:[signed?_STATS_INK.pos:_STATS_INK.bar],
+    colors:[signed?_STATS_INK.pos:(STATS.metric==="fees"?_STATS_INK.neg:_STATS_INK.bar)],
     plotOptions:{bar:{columnWidth:rows.length>40?"85%":"60%", borderRadius:3,
       borderRadiusApplication:"end",
       colors:{ranges:signed?[{from:-1e18, to:-1e-9, color:_STATS_INK.neg}]:[]}}},
     xaxis:{type:"datetime", labels:{datetimeUTC:true, style:{colors:_STATS_INK.axis, fontSize:"10px"}},
       axisBorder:{color:_STATS_INK.grid}, axisTicks:{color:_STATS_INK.grid}},
     yaxis:{forceNiceScale:true, labels:{style:{colors:_STATS_INK.axis, fontSize:"10px"},
-      formatter:v=>STATS.metric==="blueprints"||STATS.metric==="units"
+      formatter:v=>_STATS_COUNT_METRICS.has(STATS.metric)
         ? Math.round(v).toLocaleString() : fmtISK(v)}},
     grid:{borderColor:_STATS_INK.grid, strokeDashArray:3},
     dataLabels:{enabled:false}, legend:{show:false},
@@ -245,8 +271,11 @@ function _statsDrawMarginChart(el){
         <table>
           <tr><td>Margin</td><td class="num ${_statsPn(p.margin)}">${_statsPct(p.margin)}</td></tr>
           <tr><td>Profit</td><td class="num ${_statsPn(p.profit)}">${fmtISK(p.profit)}</td></tr>
-          <tr><td>Revenue</td><td class="num">${fmtISK(p.revenue)}</td></tr>
+          <tr><td>Sales</td><td class="num">${fmtISK(p.gross)}</td></tr>
           <tr><td>Build cost</td><td class="num">${fmtISK(p.cost+(p.writeoff||0))}</td></tr>
+          <tr><td>Sales tax</td><td class="num">${fmtISK(p.tax||0)}</td></tr>
+          <tr><td>Broker fees</td><td class="num">${fmtISK(p.fees||0)}</td></tr>
+          <tr><td>Relists</td><td class="num">${(p.listings||p.relists)?_statsCount(p.relists):"—"}</td></tr>
           <tr><td>Units · batches</td><td class="num">${fmtNum(p.units)} · ${p.batches}</td></tr>
         </table></div>`;
     }},
@@ -259,7 +288,8 @@ function _statsDrawMarginChart(el){
 function _statsTableHtml(products){
   const key={
     name:p=>p.name.toLowerCase(), batches:p=>p.batches, units:p=>p.units,
-    revenue:p=>p.revenue, cost:p=>p.cost+(p.writeoff||0), profit:p=>p.profit,
+    revenue:p=>p.gross, cost:p=>p.cost+(p.writeoff||0), fees:p=>_statsFeesOf(p),
+    relists:p=>(p.listings||p.relists)?p.relists:-Infinity, profit:p=>p.profit,
     margin:p=>p.margin==null?-Infinity:p.margin,
     ppu:p=>p.profit_per_unit==null?-Infinity:p.profit_per_unit,
     wait:p=>p.avg_days_to_sell==null?Infinity:p.avg_days_to_sell,
@@ -277,18 +307,21 @@ function _statsTableHtml(products){
   return `<table class="ledger-table stats-table">
     <thead><tr>
       ${th("name","Blueprint","lg-item")}${th("batches","Batches","num")}${th("units","Sold","num")}
-      ${th("revenue","Revenue","num")}${th("cost","Cost","num")}${th("profit","Profit","num")}
-      ${th("margin","Margin","num")}${th("ppu","Profit / unit","num")}
+      ${th("revenue","Sales","num")}${th("cost","Cost","num")}${th("fees","Fees","num")}
+      ${th("profit","Profit","num")}${th("margin","Margin","num")}${th("relists","Relists","num")}
+      ${th("ppu","Profit / unit","num")}
       ${th("wait","Avg sell time","num")}${th("last","Last sale","num")}
     </tr></thead>
     <tbody>${rows.map(p=>`<tr>
       <td class="lg-item">${authEsc(p.name)}</td>
       <td class="num">${p.batches}</td>
       <td class="num">${fmtNum(p.units)}</td>
-      <td class="num">${fmtISK(p.revenue)}</td>
+      <td class="num">${fmtISK(p.gross)}</td>
       <td class="num lg-dimval">${fmtISK(p.cost+(p.writeoff||0))}</td>
+      <td class="num lg-dimval" title="${authEsc(`Sales tax ${fmtISK(p.tax||0)} + broker ${fmtISK(p.fees||0)} — ${_statsFeePct(p)} of sales`)}">${fmtISK(_statsFeesOf(p))}</td>
       <td class="num lg-prof ${_statsPn(p.profit)}">${sign(p.profit)}${fmtISK(p.profit)}</td>
       <td class="num lg-prof ${_statsPn(p.margin)}">${_statsPct(p.margin)}</td>
+      <td class="num" title="${authEsc(_statsRelistNote(p))}">${(p.listings||p.relists)?_statsCount(p.relists):"—"}</td>
       <td class="num">${p.profit_per_unit==null?"—":fmtISK(p.profit_per_unit)}</td>
       <td class="num" title="Unit-weighted time from delivery to sale">${_statsDays(p.avg_days_to_sell)}</td>
       <td class="num lg-when">${p.last_sale?fmtTs(p.last_sale):"—"}</td>

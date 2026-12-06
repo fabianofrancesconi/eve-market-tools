@@ -3118,8 +3118,15 @@
   .stats-tip td.pos { color:var(--green2); }
   .stats-tip td.neg { color:var(--red); }
   .stats-tip-none { color:var(--dim); font-style:italic; }
+  .stats-strip .sum-read { padding:10px 12px; }
+  .stats-strip .sum-read-note { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  /* Seven readouts: wrap into rows of three or four on narrower screens. */
+  @media (max-width:1180px){
+    .stats-strip { flex-wrap:wrap; }
+    .stats-strip .sum-read { flex:1 1 22%; border-bottom:1px solid var(--line2); }
+  }
   @media (max-width:820px){
-    .stats-strip .sum-read:nth-child(5) { flex-basis:100%; border-left:none; }
+    .stats-strip .sum-read { flex-basis:30%; }
   }
 
   /* ── Industry → Research (research.js) ── reuses the Statistics shell

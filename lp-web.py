@@ -1806,6 +1806,24 @@ def _build_lot(b):
     }
 
 
+def _product_fee_shares(group, fills, pfees):
+    """Split one product's attributed broker/relist fees across ALL its builds'
+    lots — dead (archived/stopped) ones included — as :func:`ind_track.
+    allocate_fees` ``shares``. A fee charged while a now-dead build still held
+    stock belongs partly to that build, and its share is already in the build's
+    frozen snapshot; allocating over the live lots alone would hand that share
+    to the survivors a second time (a 40 ISK fee once booked as 60 after an
+    archive). Callers keep the live lots' pieces and drop the dead ones'."""
+    if not pfees:
+        return []
+    mlots = ind_track.money_lots([_build_lot(b) for b in group])
+    ev = []
+    ind_track.allocate_fifo(mlots, fills, events=ev)
+    shares = []
+    ind_track.allocate_fees(mlots, pfees, ev, shares=shares)
+    return shares
+
+
 def _reconcile_products(builds, ledger, listed, observed=None, fees=None):
     """Reconcile every product's *live* builds against the wallet ledger + open-
     order volume through the single :func:`ind_track.reconcile` authority — so
@@ -1833,6 +1851,9 @@ def _reconcile_products(builds, ledger, listed, observed=None, fees=None):
     groups = {}
     for b in _live_builds(builds):
         groups.setdefault(str(b.get("product_type_id")), []).append(b)
+    everyone = {}
+    for b in builds:
+        everyone.setdefault(str(b.get("product_type_id")), []).append(b)
     by_build = {}
     by_product = {}
     observed = observed or {}
@@ -1843,19 +1864,18 @@ def _reconcile_products(builds, ledger, listed, observed=None, fees=None):
         recs = r["lots"]
         for rec in recs.values():
             rec["fees"] = 0.0
-        pfees = (fees or {}).get(pid)
-        if pfees:
-            mlots = ind_track.money_lots(lots)
-            ev = []
-            ind_track.allocate_fifo(mlots, ledger.get(pid, []), events=ev)
-            alloc, _un = ind_track.allocate_fees(mlots, pfees, ev)
-            for lid, amt in alloc.items():
-                rec = recs.get(lid)
-                if rec is None or not amt:
-                    continue
-                rec["fees"] = amt
-                if rec.get("profit") is not None:
-                    rec["profit"] -= amt
+            rec["listings"] = 0.0
+            rec["relists"] = 0.0
+        for sh in _product_fee_shares(everyone[pid], ledger.get(pid, []),
+                                      (fees or {}).get(pid)):
+            rec = recs.get(sh["lot_id"])
+            if rec is None:
+                continue        # a dead build's share — already frozen with it
+            rec["fees"] += sh["amount"]
+            rec["relists" if sh["relist"] else "listings"] += sh["frac"]
+        for rec in recs.values():
+            if rec["fees"] and rec.get("profit") is not None:
+                rec["profit"] -= rec["fees"]
         by_build.update(recs)
         by_product[pid] = {"summary": r["summary"], "flow": r["flow"],
                            "listed_anchor": r["listed_anchor"]}
@@ -2008,7 +2028,8 @@ def _freeze_from_record(b, rec):
             profit -= writeoff
     return {"units": units, "net": a.get("net", 0.0),
             "cost_of_sold": a.get("cost"), "writeoff": writeoff,
-            "fees": a.get("fees", 0.0), "profit": profit}
+            "fees": a.get("fees", 0.0), "listings": a.get("listings", 0.0),
+            "relists": a.get("relists", 0.0), "profit": profit}
 
 
 def _reconcile_sell_ledger(acct, transactions):
@@ -2457,6 +2478,11 @@ def _ind_sale_events(builds, ledger, fees=None):
         if any(_is_dead(b) for b in group):
             ind_track.allocate_fifo(ind_track.money_lots(list(lots.values())),
                                     fills, events=hist_ev)
+        # Same split reconcile uses (see _product_fee_shares): live builds book
+        # their pieces; a dead build's ISK is its frozen figure, and these pieces
+        # only stand in for its listing/relist counts if it froze before those
+        # were snapshotted.
+        shares = _product_fee_shares(group, fills, (fees or {}).get(pid))
         for b in group:
             bid = b.get("id")
             lot = lots[bid]
@@ -2475,39 +2501,43 @@ def _ind_sale_events(builds, ledger, fees=None):
             for e in slices:
                 out.append(dict(base, ts=e.get("ts") if e.get("ts") is not None else fallback,
                                 units=e.get("units") or 0, net=e.get("net"),
-                                cost=e.get("cost"), writeoff=0.0))
+                                cost=e.get("cost"), tax=e.get("tax"), writeoff=0.0))
             if _is_dead(b):
                 # Frozen fees carry no timestamps — book them with the last sale.
-                fz_fees = (b.get("frozen") or {}).get("fees") or 0.0
-                if fz_fees:
+                fz = b.get("frozen") or {}
+                fz_fees = fz.get("fees") or 0.0
+                if "relists" in fz:
+                    n_list, n_rel = fz.get("listings") or 0.0, fz.get("relists") or 0.0
+                else:   # frozen before counts were kept → best-effort replay
+                    mine_sh = [x for x in shares if x["lot_id"] == bid]
+                    n_list = sum(x["frac"] for x in mine_sh if not x["relist"])
+                    n_rel = sum(x["frac"] for x in mine_sh if x["relist"])
+                if fz_fees or n_list or n_rel:
                     last = max((e["ts"] for e in slices if e.get("ts") is not None),
                                default=fallback)
                     out.append(dict(base, ts=last, units=0, net=None, cost=None,
-                                    writeoff=0.0, fee=fz_fees))
+                                    writeoff=0.0, fee=fz_fees,
+                                    listings=n_list, relists=n_rel))
             if writeoff:
                 last = max((e["ts"] for e in slices if e.get("ts") is not None),
                            default=fallback)
                 out.append(dict(base, ts=last, units=0, net=None, cost=None,
                                 writeoff=writeoff))
-        # Live builds' fees land when they were charged, allocated across the
-        # product's live lots exactly as reconcile does.
-        pfees = (fees or {}).get(pid)
-        if pfees:
-            live_lots = ind_track.money_lots(
-                [lots[b.get("id")] for b in group if not _is_dead(b)])
-            alloc_ev = []
-            ind_track.allocate_fifo(live_lots, fills, events=alloc_ev)
-            for f in pfees:
-                share, _un = ind_track.allocate_fees(live_lots, [f], alloc_ev)
-                for lid, amt in share.items():
-                    if not amt:
-                        continue
-                    b = next(x for x in group if x.get("id") == lid)
-                    out.append({"build_id": lid, "type_id": b.get("product_type_id"),
-                                "name": b.get("product_name", "?"),
-                                "done_at": lots[lid]["done_at"], "ts": f["ts"],
-                                "units": 0, "net": None, "cost": None,
-                                "writeoff": 0.0, "fee": amt})
+        # Live builds' fees land when they were charged. Each piece also counts
+        # as (a share of) one listing or one relist — a price adjustment.
+        by_id = {b.get("id"): b for b in group}
+        for sh in shares:
+            lid = sh["lot_id"]
+            b = by_id[lid]
+            if _is_dead(b):
+                continue
+            out.append({"build_id": lid, "type_id": b.get("product_type_id"),
+                        "name": b.get("product_name", "?"),
+                        "done_at": lots[lid]["done_at"], "ts": sh["ts"],
+                        "units": 0, "net": None, "cost": None,
+                        "writeoff": 0.0, "fee": sh["amount"],
+                        "listings": 0.0 if sh["relist"] else sh["frac"],
+                        "relists": sh["frac"] if sh["relist"] else 0.0})
     return out
 
 

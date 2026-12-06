@@ -85,7 +85,7 @@ def test_scale_to_frozen_pins_amounts_and_keeps_timing():
 
 def test_scale_to_frozen_falls_back_to_one_slice():
     out = ind_track.scale_to_frozen([], {"units": 4, "net": 40.0, "cost_of_sold": 10.0}, 555)
-    assert out == [{"ts": 555, "units": 4, "net": 40.0, "cost": 10.0}]
+    assert out == [{"ts": 555, "units": 4, "net": 40.0, "cost": 10.0, "tax": 0.0}]
     assert ind_track.scale_to_frozen([], {"units": 0, "net": 0.0}, 1) == []
 
 

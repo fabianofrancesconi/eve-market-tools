@@ -252,3 +252,100 @@ def test_detail_reports_effective_and_base_broker_rate():
     assert d["relists"] == 1.0
     assert d["broker_fee_base"] == pytest.approx(0.02)
     assert d["broker_fee"] == pytest.approx(0.04)
+
+
+# ── statistics: fees, sales tax and price adjustments (relists) ──────────────
+
+def test_match_fees_flags_relists_after_first_issue_of_an_order():
+    issues = [{"key": "9:100", "ts": T0, "type_id": 34, "value": 1000.0, "cid": 1},
+              {"key": "9:200", "ts": T0 + 3600, "type_id": 34, "value": 1000.0, "cid": 1},
+              {"key": "7:100", "ts": T0 + 7200, "type_id": 35, "value": 1000.0, "cid": 1}]
+    fees = [{"id": 1, "ts": T0, "amount": 30.0},
+            {"id": 2, "ts": T0 + 3600, "amount": 30.0},
+            {"id": 3, "ts": T0 + 7200, "amount": 30.0}]
+    by, _ = ind_track.match_fees(fees, issues)
+    assert [f["relist"] for f in by["34"]] == [False, True]
+    assert by["35"][0]["relist"] is False
+
+
+def test_allocate_fees_shares_sum_to_one_charge_per_fee():
+    lots = [{"id": "a", "units": 10, "done_at": T0}, {"id": "b", "units": 10, "done_at": T0}]
+    shares = []
+    out, _ = ind_track.allocate_fees(
+        lots, [{"ts": T0 + 5, "amount": 100.0, "relist": True}], [], shares=shares)
+    assert out == {"a": 50.0, "b": 50.0}
+    assert sum(s["frac"] for s in shares) == 1.0 and all(s["relist"] for s in shares)
+    assert sum(s["amount"] for s in shares) == 100.0
+
+
+def test_allocate_fifo_events_carry_sales_tax():
+    lots = [{"id": "a", "units": 5, "cost_per_unit": 10.0, "sales_tax": 0.1, "done_at": 0}]
+    ev = []
+    ind_track.allocate_fifo(lots, [_fill(1, 10, 2, 100.0)], events=ev)
+    assert ev[0]["tax"] == pytest.approx(20.0) and ev[0]["net"] == pytest.approx(180.0)
+
+
+def test_scale_to_frozen_scales_tax_with_net():
+    ev = [{"ts": 1, "units": 1, "net": 90.0, "cost": 5.0, "tax": 10.0}]
+    out = ind_track.scale_to_frozen(ev, {"units": 2, "net": 180.0, "cost_of_sold": 10.0}, 9)
+    assert out[0]["tax"] == pytest.approx(20.0)
+
+
+def test_sales_stats_reports_gross_tax_fees_and_relists():
+    base = {"build_id": "b", "type_id": 1, "name": "X", "done_at": T0 - DAY, "writeoff": 0.0}
+    evs = [dict(base, ts=T0, units=2, net=900.0, cost=200.0, tax=100.0),
+           dict(base, ts=T0, units=0, net=None, cost=None, fee=30.0, listings=1.0),
+           dict(base, ts=T0 + DAY, units=0, net=None, cost=None, fee=10.0, relists=0.5),
+           dict(base, ts=T0 + DAY, units=0, net=None, cost=None, fee=10.0, relists=0.5)]
+    st = ind_track.sales_stats(evs)
+    t = st["totals"]
+    assert t["gross"] == 1000.0 and t["tax"] == 100.0 and t["fees"] == 50.0
+    assert t["listings"] == 1.0 and t["relists"] == 1.0
+    # Sales − cost − tax − fees = profit
+    assert t["profit"] == pytest.approx(1000.0 - 200.0 - 100.0 - 50.0)
+    days = st["timeline"]["day"]
+    assert days[0]["gross"] == 1000.0 and days[0]["tax"] == 100.0 and days[0]["fees"] == 30.0
+    assert days[1]["relists"] == 1.0 and days[1]["fees"] == 20.0
+
+
+def test_stats_count_listings_and_relists(monkeypatch, tmp_path):
+    acct = _setup(monkeypatch, tmp_path)
+    _store(acct, [_build("b1", 34, "Trit", 1, T0, cost=100.0, tax=0.05)],
+           {"34": [_fill(1, T0 + 100, 1, 1000.0)]})
+    for dt in (10, 50, 80):                          # listed, then two price changes
+        lp_web._record_order_issues(acct, 1, [_order(9, 34, T0 + dt)])
+    lp_web._record_broker_fees(acct, 1, [_jrow(1, T0 + 10, -30.0), _jrow(2, T0 + 50, -5.0),
+                                         _jrow(3, T0 + 80, -5.0)])
+    st = lp_web.do_ind_stats({})
+    t = st["totals"]
+    assert t["listings"] == 1.0 and t["relists"] == 2.0 and t["fees"] == 40.0
+    assert t["gross"] == pytest.approx(1000.0) and t["tax"] == pytest.approx(50.0)
+    assert t["profit"] == pytest.approx(1000.0 - 50.0 - 100.0 - 40.0)
+    assert st["products"][0]["relists"] == 2.0
+
+
+def test_archiving_does_not_double_count_a_shared_fee(monkeypatch, tmp_path):
+    """A fee charged while two batches were held is split between them. Once one
+    is archived its half is frozen with it — the survivor must not get the whole
+    fee again (it used to: a 40 ISK fee booked as 60)."""
+    acct = _setup(monkeypatch, tmp_path)
+    _store(acct, [_build("a", 34, "Trit", 1, T0, cost=100.0),
+                  _build("b", 34, "Trit", 1, T0 + 10, cost=100.0)],
+           {"34": [_fill(1, T0 + 100, 1, 1000.0)]})
+    lp_web._record_order_issues(acct, 1, [_order(9, 34, T0 + 50)])
+    lp_web._record_broker_fees(acct, 1, [_jrow(1, T0 + 50, -40.0)])
+    assert lp_web.do_ind_builds_archive({"id": ["a"]}).get("ok")
+    summ = lp_web.do_ind_summary({})
+    assert summ["totals"]["realized_fees"] == pytest.approx(40.0)
+    st = lp_web.do_ind_stats({})
+    assert st["totals"]["fees"] == pytest.approx(40.0)
+    assert st["totals"]["listings"] == pytest.approx(1.0)
+    assert st["totals"]["profit"] == pytest.approx(summ["totals"]["realized_profit"])
+
+
+def test_stats_ui_shows_fees_and_relists():
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "static", "js", "stats.js")).read()
+    assert 'read("Fees paid"' in src and 'read("Relists"' in src
+    assert 'th("fees","Fees","num")' in src and 'th("relists","Relists","num")' in src
+    assert "fees:{label:\"Fees\"" in src and "relists:{label:\"Relists\"" in src

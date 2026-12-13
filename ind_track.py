@@ -386,7 +386,16 @@ def money_lots(lots):
 # How long after a dead lot's last wallet-claimed sale an order-diff (observed)
 # fill can still be that same sale: the sweep that notices a volume drop runs
 # after the sale itself, sometimes much later if the app wasn't open.
-DEAD_OBSERVED_GRACE = 86400
+#
+# The server sweeps every account's orders every few minutes (plus ESI's orders
+# cache), so a twin normally trails its wallet sale by well under an hour. 6h
+# tolerates a multi-hour outage. The trade-off runs both ways: an outage longer
+# than this, right at a dead batch's final sale, lets that twin land on a live
+# lot (a lasting +1, since sold is the max of the two streams); and a live
+# batch's own listed sale inside the window can be taken by a dead lot with
+# spare observed capacity (sold via instant-sells), which only delays that
+# sale's real-time lead until the wallet reports it.
+DEAD_OBSERVED_GRACE = 6 * 3600
 
 
 def allocate_fifo(lots, fills, events=None):
@@ -395,9 +404,9 @@ def allocate_fifo(lots, fills, events=None):
     ``lots`` — delivered lots for one product, each
     ``{id, units, cost_per_unit, sales_tax, done_at}`` where ``units`` is the
     *allocatable capacity* (produced output, minus any abandoned write-off).
-    Allocated oldest-produced first (see :func:`_ordered_delivered`). Archived
-    lots are NOT passed here — reconcile drops them from every pass (their profit
-    is frozen at archive time), so only live and abandoned lots compete for fills.
+    Allocated oldest-produced first (see :func:`_ordered_delivered`). Dead
+    (archived/stopped) lots come in with ``units`` = their frozen sold count, so
+    they re-claim exactly the fills they already booked and never a fresh one.
     ``fills`` — sale fills for the same product, each
     ``{units, price, ts, transaction_id}``. Consumed oldest-sold first (by
     ``ts``); a fill spills across as many lots as needed.
@@ -678,8 +687,8 @@ def reconcile(lots, fills, listed_units, observed_fills=None):
     #    the instant the units leave, not when the wallet feed catches up.
     #    Abandoned lots are closed positions holding nothing, so the order (and
     #    the 🔗 badge it drives) must NOT land on them or the badge would point at
-    #    a written-off lot while the visible one reads Built. (Archived lots never
-    #    reach here.)
+    #    a written-off lot while the visible one reads Built. Dead lots were
+    #    already dropped from ``lots`` after the FIFO passes.
     sold_view = {lid: {"sold": n} for lid, n in sold_units.items()}
     listable = [{"id": l["id"], "units": l.get("produced") or 0,
                  "done_at": l.get("done_at")}

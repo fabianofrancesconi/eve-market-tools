@@ -1500,8 +1500,9 @@ def do_ind_builds_edit(q):
 def do_ind_builds_archive(q):
     """Toggle a build's archived flag. Archiving files a *fully-sold* build away:
     it vanishes from the board's lanes, its realized profit is **frozen** at that
-    instant, and reconcile never looks at it again (so a later sale of the same
-    item can't disturb it, and its old lot can't soak up that sale). Because it's
+    instant, and reconcile only keeps its frozen claim on the fills it already
+    booked (so a later sale of the same item can't disturb it, its old lot can't
+    soak up that sale, and its booked sales can't land on a live build). Because it's
     a done deal, archiving is refused unless the build holds no unsold stock — a
     build you're done with but haven't sold out is a "stop tracking" case, not an
     archive. Pass archived=0 to unarchive (drops the frozen snapshot; reconcile
@@ -1565,9 +1566,9 @@ def do_ind_builds_stop(q):
     following: what already sold keeps its real profit (frozen, like archive),
     and the still-held units are **orphaned** — recorded on the build as
     ``stopped_held`` and flagged, NOT written off, because they may still sit on
-    the market untracked. A stopped build is dead: reconcile never touches it
-    again, so a later sale of the same item flows to your live builds instead of
-    landing on this one. Pass stopped=0 to resume tracking (reconcile picks its
+    the market untracked. A stopped build is dead: reconcile only keeps its
+    frozen claim on the sales it already booked, so a later sale of the same item
+    flows to your live builds instead of landing on this one. Pass stopped=0 to resume tracking (reconcile picks its
     lots back up live). A fully-sold build has nothing to orphan — archive it."""
     acct = current_account()
     if not acct:
@@ -1902,9 +1903,10 @@ def _reconcile_products(builds, ledger, listed, observed=None, fees=None):
 
 def _is_dead(b):
     """A *dead* build is one the app has closed out — its realized profit is
-    frozen and it is dropped from reconcile forever after, so its old lots can't
-    soak up new sales of the same item nor win the listing anchor. Two ways a
-    build dies, both frozen and both excluded here:
+    frozen and reconcile sees it only as a ``dead`` lot capped at that frozen
+    count (:func:`_reconcile_lots`), so its old lots can't soak up new sales of
+    the same item nor win the listing anchor, while the sales it already booked
+    stay off the live builds. Two ways a build dies, both frozen:
       * ``archived`` — filed away *fully sold* (a clean done deal), and
       * ``stopped``  — the user stopped tracking it with stock still unsold; what
         had sold is frozen, the held remainder is orphaned (flagged, not written
@@ -1991,8 +1993,8 @@ _IND_ARCHIVED_FROZEN = "ind_archived_frozen"
 
 def _migrate_freeze_archived(acct):
     """One-time, idempotent: give every already-archived build a ``frozen``
-    realized snapshot so it can be dropped from reconcile without losing history
-    or letting its old lots soak up new fills. Runs after :func:`_migrate_sell_state`
+    realized snapshot so reconcile can treat it as a capped ``dead`` lot without
+    losing history or letting its old lots soak up new fills. Runs after :func:`_migrate_sell_state`
     (needs the pooled ledger in place). Freezes at the archived-INCLUDED value —
     the number the user has been seeing — so the portfolio total doesn't jump."""
     if _acct_kv_load(acct, _IND_ARCHIVED_FROZEN, IND_ARCHIVED_FROZEN_PATH, False):
@@ -2164,8 +2166,8 @@ def _build_realized(b, rec):
     frozen cost of its never-sold units as a realized loss, so profit and the
     portfolio totals stay honest.
 
-    A **dead** build (archived or stopped) is a done deal: reconcile never sees
-    it, so it has no live ``rec``. Its realized totals are the snapshot frozen at
+    A **dead** build (archived or stopped) is a done deal: reconcile keeps only
+    its frozen claim on fills and returns no live ``rec`` for it. Its realized totals are the snapshot frozen at
     close-out (``b["frozen"]``) — read verbatim, never re-derived, so a later sale
     of the same fungible item can't disturb closed history."""
     if _is_dead(b):

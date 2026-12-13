@@ -434,6 +434,97 @@ def losses_by_system(region_losses, now, adj):
     return here, near, npc
 
 
+# ── what it takes to mine it ─────────────────────────────────────────────────
+# Fitting rules from the game's own dogma (canFitShipGroup on each module, read
+# from ESI in Dec 2026): mining lasers fit anything; strip miners, ice
+# harvesters and gas harvesters only fit mining barges and exhumers; the ice
+# mining laser only fits expedition frigates (Prospect, Endurance).
+MINING_HULLS = {
+    32880: "Venture", 33697: "Prospect", 37135: "Endurance",
+    17480: "Procurer", 17478: "Retriever", 17476: "Covetor",
+    22546: "Skiff", 22548: "Mackinaw", 22544: "Hulk",
+    42244: "Porpoise", 28606: "Orca", 28352: "Rorqual",
+}
+HOW_TO = {
+    "ore": {"label": "Ore", "skill": "Mining",
+            "modules": "a mining laser (fits any ship: Venture, Prospect, Endurance) or a "
+                       "strip miner (mining barges: Procurer, Retriever, Covetor; exhumers: "
+                       "Skiff, Mackinaw, Hulk)",
+            "short": "mining laser or strip miner"},
+    "mercoxit": {"label": "Mercoxit", "skill": "Deep Core Mining",
+                 "modules": "a deep core mining laser (any ship) or a modulated deep core "
+                            "strip miner (barges, exhumers). Ordinary lasers can't touch it",
+                 "short": "deep core miner only"},
+    "ice": {"label": "Ice", "skill": "Ice Harvesting",
+            "modules": "an ice harvester (mining barges, exhumers) or an ice mining laser "
+                       "(expedition frigates only: Prospect, Endurance). A Venture can't mine ice",
+            "short": "ice harvester or ice mining laser"},
+    "gas": {"label": "Gas", "skill": "Gas Cloud Harvesting",
+            "modules": "a gas cloud scoop (any ship: Venture, Prospect) or a gas cloud "
+                       "harvester (barges, exhumers)",
+            "short": "gas scoop or gas harvester"},
+}
+WHERE = {
+    "belt": "Asteroid belts: always in the system. Warp to them from the Overview or the "
+            "system's belt list in People & Places; they refill after downtime.",
+    "anomaly": "An ore site (cosmic anomaly) that spawns in systems like this. Find a live one "
+               "in the Agency (Alt+A) or the probe scanner; no probes needed.",
+    "rare": "A rare ore site: often not up. Check the Agency or the probe scanner.",
+    "ice": "An ice field (cosmic anomaly) in this system. It shows in the probe scanner and "
+           "the Agency; no probes needed. Respawns 6 hours after it's mined out.",
+    "mined": "You mined it here (your mining ledger), though the spawn rules don't predict it.",
+}
+
+
+def need_of(name, kind):
+    """Which kind of mining module a resource needs: ore, mercoxit, ice or gas."""
+    if name == "Mercoxit":
+        return "mercoxit"
+    return {"ice": "ice", "gas": "gas"}.get(kind, "ore")
+
+
+def module_mines(info):
+    """What a fitted module can mine ({"ore","mercoxit","ice","gas"}), from its
+    group and name; empty for anything that isn't a mining module."""
+    group = (info or {}).get("group_name") or ""
+    name = (info or {}).get("name") or ""
+    if group in ("Gas Cloud Scoops", "Gas Cloud Harvesters"):
+        return {"gas"}
+    if group not in ("Mining Laser", "Strip Miner", "Frequency Mining Laser"):
+        return set()
+    if "Ice" in name:
+        return {"ice"}
+    if "Deep Core" in name:
+        return {"ore", "mercoxit"}
+    return {"ore"}
+
+
+def fleet_from_assets(assets, cid):
+    """Your mining hulls in one character's assets: [{cid, item_id, type_id,
+    loc_id, loc_kind, modules {type_id: count}}]. loc_kind is station,
+    structure, space (being flown / undocked) or other. Modules are what's
+    fitted in high slots."""
+    by_id = {a.get("item_id"): a for a in assets or [] if a.get("item_id") is not None}
+    ships = []
+    for a in assets or []:
+        if a.get("type_id") not in MINING_HULLS:
+            continue
+        loc, hops = a, 0
+        while loc.get("location_type") == "item" and loc.get("location_id") in by_id and hops < 12:
+            loc, hops = by_id[loc["location_id"]], hops + 1
+        lt = loc.get("location_type")
+        kind = {"station": "station", "solar_system": "space"}.get(
+            lt, "structure" if lt == "item" else "other")
+        mods = {}
+        for m in assets:
+            if m.get("location_id") == a.get("item_id") and \
+                    str(m.get("location_flag") or "").startswith("HiSlot"):
+                mods[m["type_id"]] = mods.get(m["type_id"], 0) + (m.get("quantity") or 1)
+        ships.append({"cid": cid, "item_id": a.get("item_id"), "type_id": a["type_id"],
+                      "loc_id": loc.get("location_id"), "loc_kind": kind, "modules": mods})
+    return ships
+
+
 # ── map data (Fuzzwork SDE dump) ─────────────────────────────────────────────
 MAP_NAME = "mining_map.json"
 MAP_TTL = 30 * 24 * 3600
@@ -540,6 +631,7 @@ def find_sites(world, origin, max_jumps, spaces, resource=None, evidence=None,
             if not res_hit:
                 continue
         for r in res:
+            r["need"] = need_of(r["name"], r["kind"])
             v = isk_m3.get(r["name"])
             p = pace.get(r["kind"])
             r["isk_m3"] = v

@@ -381,3 +381,119 @@ def test_danger_quick_filter_wiring():
     assert "msite-dg-all" in js and '"danger"' in js                # reset + saved
     assert "msite-maxdanger" not in js                              # old dropdown gone
     assert "v.maxDanger" in js                                      # old pref migrated
+
+
+# ── what it takes / your fleet ──────────────────────────────────────────────
+class TestRequirements:
+    def test_need_of(self):
+        assert ms.need_of("Kernite", "ore") == "ore"
+        assert ms.need_of("Mercoxit", "ore") == "mercoxit"
+        assert ms.need_of("White Glaze", "ice") == "ice"
+        assert ms.need_of("Fullerite-C50", "gas") == "gas"
+        assert ms.need_of("Zeolites", "moon") == "ore"
+
+    @pytest.mark.parametrize("name,group,kinds", [
+        ("Miner II", "Mining Laser", {"ore"}),
+        ("Modulated Strip Miner II", "Frequency Mining Laser", {"ore"}),
+        ("Strip Miner I", "Strip Miner", {"ore"}),
+        ("Ice Harvester II", "Strip Miner", {"ice"}),
+        ("Ice Mining Laser I", "Mining Laser", {"ice"}),
+        ("Deep Core Mining Laser I", "Mining Laser", {"ore", "mercoxit"}),
+        ("Modulated Deep Core Strip Miner II", "Frequency Mining Laser", {"ore", "mercoxit"}),
+        ("Gas Cloud Scoop I", "Gas Cloud Scoops", {"gas"}),
+        ("Gas Cloud Harvester I", "Gas Cloud Harvesters", {"gas"}),
+        ("Mining Laser Upgrade II", "Mining Upgrade", set()),
+    ])
+    def test_module_mines(self, name, group, kinds):
+        assert ms.module_mines({"name": name, "group_name": group}) == kinds
+
+    def test_every_kind_has_guidance(self):
+        assert set(ms.HOW_TO) == {"ore", "mercoxit", "ice", "gas"}
+        assert "Venture can't mine ice" in ms.HOW_TO["ice"]["modules"]
+        assert set(ms.WHERE) == {"belt", "anomaly", "rare", "ice", "mined"}
+
+    def test_find_sites_tags_need(self):
+        rows, _ = ms.find_sites(WORLD, JITA, 1, ALL, resource="White Glaze")
+        wg = next(x for x in rows[0]["resources"] if x["name"] == "White Glaze")
+        assert wg["need"] == "ice"
+
+
+STATION, STRUCT = 60003760, 1035466617946
+FLEET_ASSETS = [
+    # A Retriever docked in Jita with two ice harvesters and a drone
+    {"item_id": 1, "type_id": 17478, "location_id": STATION, "location_type": "station",
+     "location_flag": "Hangar", "quantity": 1},
+    {"item_id": 2, "type_id": 16278, "location_id": 1, "location_type": "item",
+     "location_flag": "HiSlot0", "quantity": 1},
+    {"item_id": 3, "type_id": 16278, "location_id": 1, "location_type": "item",
+     "location_flag": "HiSlot1", "quantity": 1},
+    {"item_id": 4, "type_id": 2488, "location_id": 1, "location_type": "item",
+     "location_flag": "DroneBay", "quantity": 1},
+    # A Venture being flown in space, two miners
+    {"item_id": 10, "type_id": 32880, "location_id": 30000144, "location_type": "solar_system",
+     "location_flag": "Hangar", "quantity": 1},
+    {"item_id": 11, "type_id": 483, "location_id": 10, "location_type": "item",
+     "location_flag": "HiSlot0", "quantity": 1},
+    {"item_id": 12, "type_id": 483, "location_id": 10, "location_type": "item",
+     "location_flag": "HiSlot1", "quantity": 1},
+    # A packaged Procurer in a container in a structure: nothing fitted
+    {"item_id": 20, "type_id": 3465, "location_id": STRUCT, "location_type": "item",
+     "location_flag": "Hangar", "quantity": 1},
+    {"item_id": 21, "type_id": 17480, "location_id": 20, "location_type": "item",
+     "location_flag": "Unlocked", "quantity": 1},
+    # Not a mining hull
+    {"item_id": 30, "type_id": 587, "location_id": STATION, "location_type": "station",
+     "location_flag": "Hangar", "quantity": 1},
+]
+
+
+class TestFleet:
+    def test_fleet_from_assets(self):
+        ships = {s["type_id"]: s for s in ms.fleet_from_assets(FLEET_ASSETS, 7)}
+        assert set(ships) == {17478, 32880, 17480}
+        assert ships[17478]["modules"] == {16278: 2}                 # drone bay ignored
+        assert ships[17478]["loc_kind"] == "station" and ships[17478]["loc_id"] == STATION
+        assert ships[32880]["loc_kind"] == "space" and ships[32880]["loc_id"] == 30000144
+        assert ships[17480]["loc_kind"] == "structure" and ships[17480]["loc_id"] == STRUCT
+        assert ships[17480]["modules"] == {}
+
+    def test_fleet_glue(self, monkeypatch):
+        acct = type("A", (), {"lock": __import__("threading").Lock(),
+                              "characters": {7: {"character_id": 7, "name": "Ore Hauler"}}})()
+        monkeypatch.setattr(lp_web, "_mining_assets", lambda a, cid: {"assets": FLEET_ASSETS})
+        monkeypatch.setattr(lp_web, "_access_token", lambda a, cid: "tok")
+        monkeypatch.setattr(lp_web.mining, "resolve_type_info", lambda ids, *a: {
+            16278: {"name": "Ice Harvester I", "group_name": "Strip Miner"},
+            483: {"name": "Miner I", "group_name": "Mining Laser"}})
+        monkeypatch.setattr(lp_web, "resolve_station_names",
+                            lambda ids, *a, **k: {STATION: "Jita IV - Moon 4"})
+        world = {"systems": {30000144: {"n": "Perimeter"}}}
+        fleet, ok = lp_web._mining_fleet(acct, world)
+        assert ok
+        by = {s["hull"]: s for s in fleet}
+        assert by["Retriever"]["can"] == ["ice"] and by["Retriever"]["place"] == "Jita IV - Moon 4"
+        assert by["Retriever"]["modules"] == [{"name": "Ice Harvester I", "count": 2}]
+        assert by["Venture"]["can"] == ["ore"] and by["Venture"]["undocked"] is True
+        assert by["Venture"]["place"] == "Perimeter"
+        assert by["Procurer"]["can"] == [] and by["Procurer"]["place"] == "a structure"
+        assert fleet[-1]["hull"] == "Procurer"                       # unfitted last
+
+    def test_fleet_without_assets(self, monkeypatch):
+        acct = type("A", (), {"lock": __import__("threading").Lock(),
+                              "characters": {7: {"character_id": 7, "name": "X"}}})()
+        monkeypatch.setattr(lp_web, "_mining_assets", lambda a, cid: None)
+        assert lp_web._mining_fleet(acct, {"systems": {}}) == ([], False)
+
+
+def test_sites_endpoint_sends_guidance(glue, monkeypatch):
+    monkeypatch.setattr(lp_web, "_zkill_losses", lambda rids: ({}, []))
+    out = lp_web.do_mining_sites({"jumps": ["1"]})
+    assert out["how"] is ms.HOW_TO and out["where"] is ms.WHERE
+    assert out["fleet"] == [] and out["fleet_known"] is False
+
+
+def test_frontend_shows_where_and_needs():
+    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
+    for needle in ("function _msiteNeedHtml", "function _msiteFleetHtml", "Your mining ships",
+                   "What you need to mine each resource", "none of your ships is fitted for it"):
+        assert needle in js

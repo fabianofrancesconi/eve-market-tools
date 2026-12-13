@@ -12,15 +12,13 @@ let MSITE = { data:null, loading:false, seq:0, err:null, resource:"", jumps:5,
 const _MSITE_KIND={ore:"ore", ice:"ice", gas:"gas", moon:"moon ore"};
 const _MSITE_SAVED=["resource","jumps","spaces","danger","sort","dir"];
 const _MSITE_LEVELS=["afk","low","alert","danger","extreme"];
-const _MSITE_SOURCE={belt:"belts", anomaly:"ore site", rare:"rare site", ice:"ice field",
-                     mined:"you mined here"};
-const _MSITE_SOURCE_TIP={
-  belt:"Asteroid belts in this system should hold it (EVE University spawn rules by security and empire)",
-  anomaly:"An Agency ore site that spawns in this kind of system: check the Agency for a live one",
-  rare:"A rare Agency site: it may or may not be up. Check the Agency",
-  ice:"This system has an ice field (EVE University's list of empire ice systems)",
-  mined:"Not predicted by the rules, but your mining ledger shows you mined it here",
-};
+// Where in the system you find it, in plain words (the server's WHERE text is
+// the longer tooltip).
+const _MSITE_WHERE={belt:"in the asteroid belts", anomaly:"in Agency ore sites, when one is up",
+  rare:"in a rare Agency ore site (often not up)", ice:"in the ice field (an Agency anomaly)",
+  mined:"where you mined it before"};
+const _MSITE_GROUP={belt:"belts", anomaly:"ore sites", rare:"rare sites", ice:"ice field", mined:"you mined"};
+const _MSITE_KIND_NAME={ore:"Ore", ice:"Ice", gas:"Gas", moon:"Moon ore"};
 // EVE's own security colours, so the numbers read like the in-game map.
 const _MSITE_SEC_COLOR={"1.0":"#2fefef","0.9":"#48f0c0","0.8":"#00ef47","0.7":"#00f000",
   "0.6":"#8fef2f","0.5":"#efef00","0.4":"#d77700","0.3":"#f06000","0.2":"#f04800","0.1":"#d73000"};
@@ -72,7 +70,26 @@ function _msiteDanger(d){
   return `<span class="msite-dg msite-dg-${d.level}" data-tip="Danger score ${d.score}/100">${authEsc(d.label)} <b>${d.score}</b></span>`;
 }
 function _msiteResName(r){
-  return `${_mineKindDot(r.kind)}${authEsc(r.name)}`;
+  const kind=r.need==="mercoxit"?"Ore (needs deep core)":(_MSITE_KIND_NAME[r.kind]||r.kind);
+  return `${_mineKindDot(r.kind)}<b>${authEsc(r.name)}</b> <span class="msite-kind">${authEsc(kind)}</span>`;
+}
+// Which of your ships, as fitted, can mine a resource needing `need`.
+function _msiteShipsFor(need){
+  const d=MSITE.data||{};
+  return (d.fleet||[]).filter(s=>(s.can||[]).includes(need));
+}
+function _msiteNeedHtml(r){
+  const d=MSITE.data||{}, how=(d.how||{})[r.need]||{};
+  const ships=_msiteShipsFor(r.need);
+  let mine="";
+  if(ships.length){
+    const hulls=[...new Set(ships.map(s=>s.hull))];
+    const tip=ships.map(s=>`${s.hull} (${s.character_name}, ${s.place})`).join("; ");
+    mine=` · <span class="msite-have" data-tip="${authEsc(tip)}">✓ your ${authEsc(hulls.join(", "))}</span>`;
+  } else if(d.fleet_known){
+    mine=` · <span class="msite-warn">none of your ships is fitted for it</span>`;
+  }
+  return `<div class="lg-dimval mine-sub" data-tip="${authEsc((how.modules?`Mine it with ${how.modules}. Skill: ${how.skill}.`:""))}">Needs: ${authEsc(how.short||"mining laser")}${mine}</div>`;
 }
 function _msiteSort(rows){
   const key={
@@ -118,10 +135,15 @@ function _msiteRow(r, chosen){
   const res=r.resources||[];
   const main=chosen ? res.find(x=>x.name===chosen) : res.find(x=>x.name===r.best);
   const others=res.filter(x=>x!==main);
-  const mainHtml=main?`<div>${_msiteResName(main)} <span class="msite-src msite-src-${main.source}" data-tip="${authEsc(_MSITE_SOURCE_TIP[main.source]||"")}">${_MSITE_SOURCE[main.source]||main.source}</span>
-      ${main.mined?`<span class="msite-mined" data-tip="You mined ${fmtNum(main.mined.units)} units here (last ${authEsc(main.mined.last)})">✓ mined ${authEsc(main.mined.last.slice(5))}</span>`:""}</div>`:"—";
-  const otherHtml=others.length?`<div class="lg-dimval mine-sub">also ${others.map(x=>
-      `<span data-tip="${authEsc(_MSITE_SOURCE_TIP[x.source]||"")}">${authEsc(x.name)}${x.source==="rare"?"*":""}${x.mined?" ✓":""}</span>`).join(", ")}</div>`:"";
+  const where=((MSITE.data||{}).where)||{};
+  const mainHtml=main?`<div>${_msiteResName(main)}
+      ${main.mined?`<span class="msite-mined" data-tip="You mined ${fmtNum(main.mined.units)} units here (last ${authEsc(main.mined.last)})">✓ you mined it here ${authEsc(main.mined.last.slice(5))}</span>`:""}</div>
+      <div class="mine-sub msite-where" data-tip="${authEsc(where[main.source]||"")}">Found ${_MSITE_WHERE[main.source]||authEsc(main.source)}</div>
+      ${_msiteNeedHtml(main)}`:"—";
+  const groups={};
+  others.forEach(x=>(groups[x.source]=groups[x.source]||[]).push(x));
+  const otherHtml=others.length?`<div class="lg-dimval mine-sub msite-also">Also here: ${["belt","ice","anomaly","rare","mined"].filter(k=>groups[k]).map(k=>
+      `<span data-tip="${authEsc(where[k]||"")}"><i>${_MSITE_GROUP[k]}</i> ${groups[k].map(x=>authEsc(x.name)+(x.mined?" ✓":"")).join(", ")}</span>`).join(" · ")}</div>`:"";
   const route=r.space==="high" && r.hs_jumps==null ? `<div class="lg-dimval mine-sub msite-warn" data-tip="No all-high-sec route within the jump limit">via low-sec</div>`
     : (r.hs_jumps!=null && r.hs_jumps!==r.jumps ? `<div class="lg-dimval mine-sub" data-tip="Jumps on the shortest all-high-sec route">${r.hs_jumps} safe</div>` : "");
   const act=[];
@@ -140,6 +162,29 @@ function _msiteRow(r, chosen){
     <td>${_msiteDanger(r.danger)}</td>
     <td class="lg-item mine-why">${authEsc(r.danger.reasons.join("; "))}${act.length?`<div class="lg-dimval mine-sub">${act.join(" · ")}</div>`:""}</td>
   </tr>`;
+}
+
+function _msiteFleetHtml(d){
+  const how=d.how||{};
+  const guide=`<details class="msite-guide"><summary>What you need to mine each resource</summary>
+      <table class="ledger-table msite-guide-t"><tbody>${["ore","mercoxit","ice","gas"].filter(k=>how[k]).map(k=>
+        `<tr><td class="lg-item"><b>${authEsc(how[k].label)}</b></td><td class="lg-item">${authEsc(how[k].modules)}</td>
+         <td class="lg-item lg-dimval">skill: ${authEsc(how[k].skill)}</td></tr>`).join("")}</tbody></table>
+      <div class="lg-dimval mine-sub">From the game's fitting rules. Moon ore mines like ore.</div></details>`;
+  const fleet=d.fleet||[];
+  let list;
+  if(!d.fleet_known) list=`<div class="lg-dimval mine-sub">Your hangars aren't readable yet (the characters need the assets permission), so ships aren't matched.</div>`;
+  else if(!fleet.length) list=`<div class="lg-dimval mine-sub">No mining ship in your hangars (Venture, Prospect, Endurance, a mining barge or an exhumer).</div>`;
+  else list=`<table class="ledger-table mine-table msite-fleet"><thead><tr>
+      <th class="lg-item">Ship</th><th class="lg-item">Pilot</th><th class="lg-item">Where</th>
+      <th class="lg-item">Fitted</th><th class="lg-item">Can mine</th></tr></thead><tbody>${fleet.map(s=>`<tr>
+      <td class="lg-item"><b>${authEsc(s.hull)}</b></td>
+      <td class="lg-item">${authEsc(s.character_name||"")}</td>
+      <td class="lg-item">${authEsc(s.place)}${s.undocked?` <span class="msite-warn">undocked</span>`:""}</td>
+      <td class="lg-item lg-dimval">${s.modules.length?s.modules.map(m=>`${m.count}× ${authEsc(m.name)}`).join(", "):"no mining modules fitted"}</td>
+      <td class="lg-item">${s.can.length?s.can.map(k=>`<span class="msite-src">${authEsc((how[k]||{}).label||k)}</span>`).join(" "):`<span class="msite-warn">nothing as fitted</span>`}</td>
+    </tr>`).join("")}</tbody></table>`;
+  return `<section class="stats-card msite-fleet-card"><div class="stats-card-head"><span class="stats-card-title">Your mining ships</span></div>${list}${guide}</section>`;
 }
 
 function renderMineSites(){
@@ -172,7 +217,7 @@ function renderMineSites(){
         ${th("name","System","lg-item")}
         ${th("sec","Sec","num")}
         ${th("jumps","Jumps","num","Gate jumps from Jita on the shortest route")}
-        <th class="lg-item">${chosen?authEsc(chosen):"Best resource"}</th>
+        <th class="lg-item" data-tip="What to mine, where in the system it is, and what it takes">${chosen?authEsc(chosen):"Best resource"} · where · what you need</th>
         ${th("iskm3","ISK/m³","num","Jita sell price ÷ volume, for the resource shown")}
         ${th("isk","Your ISK/h","num","Your measured m³/hour for this kind of resource × its ISK/m³. Measured from your own mining, so it reflects your ships and skills")}
         ${th("danger","Danger","","0–100, from security, recent mining-ship losses, kills and traffic")}
@@ -182,8 +227,8 @@ function renderMineSites(){
     : `<div class="sum-empty-note">No system within ${d.jumps} jumps matches${chosen?` for ${authEsc(chosen)}`:""}. Try more jumps, another security band${sel.length?" or more danger levels":""}.</div>`;
   const note=`<div class="lg-dimval msite-note">What each system holds is predicted from EVE University's spawn rules
       (belts by security and empire, the empire ice-field list, Agency ore sites); the Agency itself has no API, so check it in game
-      for live sites. * = rare site. ✓ = you've mined it there. Gas and moon ore show only where your ledger has them.</div>`;
-  body.innerHTML=head+ctrls+_msiteStatus(d)+legend+
+      for live sites. ✓ = you've mined it there. Gas and moon ore show only where your ledger has them.</div>`;
+  body.innerHTML=head+ctrls+_msiteStatus(d)+_msiteFleetHtml(d)+legend+
     `<section class="stats-card"><div class="stats-card-head"><span class="stats-card-title">${rows.length} system${rows.length===1?"":"s"} within ${d.jumps} jump${d.jumps===1?"":"s"} of ${authEsc(d.origin.name)}</span></div>${table}</section>`+note;
 }
 

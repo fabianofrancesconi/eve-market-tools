@@ -3352,4 +3352,12 @@
   .msite-dgf.on { background:rgba(255,255,255,.07); box-shadow:inset 0 0 0 1px currentColor; }
   .msite-dg-all { padding:2px 8px; font-size:11px; }
   .msite-how { text-decoration:underline dotted; cursor:help; }
+  .msite-kind { font-size:11px; color:var(--dim); margin-left:4px; }
+  .msite-where { color:var(--fg, #c8d8e8); }
+  .msite-have { color:var(--green2); }
+  .msite-also i { font-style:normal; color:var(--dim); text-transform:uppercase; font-size:10px; letter-spacing:.03em; margin-right:3px; }
+  .msite-guide { margin:8px 14px 10px; font-size:12px; }
+  .msite-guide summary { cursor:pointer; color:var(--cyan); }
+  .ledger-table.msite-guide-t td { white-space:normal; padding:4px 8px; }
+  .msite-fleet-card { margin-bottom:12px; }
   .msite-note { font-size:11px; margin:8px 2px 0; max-width:900px; }

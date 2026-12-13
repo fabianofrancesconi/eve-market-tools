@@ -3939,6 +3939,60 @@ def _zkill_losses(region_ids):
     return have, [r for r in pending if r in queued]
 
 
+def _mining_fleet(acct, world):
+    """(ships, assets_ok): your mining hulls across characters, with what each
+    can mine as fitted and where it is. assets_ok is False when no character
+    shares its assets, so the page can say why the list is empty."""
+    with acct.lock:
+        chars = [dict(c) for c in acct.characters.values()]
+    ships, tokens, ok = [], {}, False
+    for c in chars:
+        entry = _mining_assets(acct, c["character_id"])
+        if not entry or entry.get("assets") is None:
+            continue
+        ok = True
+        for sh in mining_sites.fleet_from_assets(entry["assets"], c["character_id"]):
+            sh["character_name"] = c.get("name")
+            ships.append(sh)
+        try:
+            tokens[c["character_id"]] = _access_token(acct, c["character_id"])
+        except (LPError, requests.RequestException):
+            pass
+    mod_ids = {t for sh in ships for t in sh["modules"]}
+    mod_info = mining.resolve_type_info(mod_ids, SESSION, CACHE_DIR) if mod_ids else {}
+    loc_names = {}
+    for cid in {sh["cid"] for sh in ships}:
+        ids = sorted({sh["loc_id"] for sh in ships if sh["cid"] == cid and
+                      sh["loc_kind"] in ("station", "structure") and sh["loc_id"]})
+        if not ids:
+            continue
+        try:
+            loc_names.update(resolve_station_names(ids, SESSION, CACHE_DIR, token=tokens.get(cid)))
+        except requests.RequestException:
+            pass
+    out = []
+    for sh in ships:
+        can = set()
+        mods = []
+        for tid, n in sorted(sh["modules"].items()):
+            info = mod_info.get(tid) or {}
+            kinds = mining_sites.module_mines(info)
+            if kinds:
+                can |= kinds
+                mods.append({"name": info.get("name") or str(tid), "count": n})
+        if sh["loc_kind"] == "space":
+            place = (world["systems"].get(sh["loc_id"]) or {}).get("n") or str(sh["loc_id"])
+        else:
+            place = loc_names.get(sh["loc_id"]) or (
+                "a structure" if sh["loc_kind"] == "structure" else "unknown")
+        out.append({"character_name": sh["character_name"], "type_id": sh["type_id"],
+                    "hull": mining_sites.MINING_HULLS[sh["type_id"]], "place": place,
+                    "undocked": sh["loc_kind"] == "space", "modules": mods,
+                    "can": sorted(can)})
+    out.sort(key=lambda x: (not x["can"], x["hull"], x["character_name"] or ""))
+    return out, ok
+
+
 def do_mining_sites(q):
     """Where to mine near Jita: systems within N jumps that should hold a
     resource, with your ISK/hour there and a danger rating."""
@@ -3984,6 +4038,11 @@ def do_mining_sites(q):
     store = _sites_stats_store()
     with _SITES_LOCK:
         stats, hours = mining_sites.system_stats(store, time.time())
+    try:
+        fleet, fleet_ok = _mining_fleet(acct, world) if acct else ([], False)
+    except Exception as e:  # noqa: BLE001 — the finder works without it
+        print(f"[mining-sites] fleet failed: {type(e).__name__}: {e}", file=sys.stderr)
+        fleet, fleet_ok = [], False
     found, _ = mining_sites.find_sites(
         world, origin, jumps, spaces, resource, evidence, _sites_fw_systems(), losses,
         stats, hours, isk_m3, pace)
@@ -3997,6 +4056,8 @@ def do_mining_sites(q):
                        "isk_m3": isk_m3.get(n), "mined": any(n in e for e in evidence.values())}
                       for n in names],
         "pace": pace,
+        "fleet": fleet, "fleet_known": fleet_ok,
+        "how": mining_sites.HOW_TO, "where": mining_sites.WHERE,
         "zkill": {"regions": len(region_ids), "pending": len(zk_pending)},
         "stats_hours": hours,
         "levels": [{"key": k, "label": lbl, "max": b} for b, k, lbl in mining_sites.DANGER_LEVELS],

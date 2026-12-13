@@ -107,31 +107,33 @@ account-scoped blob is a row in the `mono_kv` table keyed `"<name>:<account_id>"
 `mono_user_settings`, …).
 
 Connect **without exposing the password on the command line** (the auto-mode
-classifier blocks inline prod credentials). The Postgres service's own
-`DATABASE_URL` uses the internal host `postgres.railway.internal` (unreachable from
-outside), so use `DATABASE_PUBLIC_URL`, which points at the public TCP proxy. Let
-the `railway` CLI inject it:
-
-```
-railway run --service Postgres bash -c 'psql "$DATABASE_PUBLIC_URL" -c "\conninfo"'
-```
-
-The CLI must be linked to the project/prod environment first (`railway status` to
-check; it authenticates via the user's own login — `railway connect Postgres` needs
-a TTY so it doesn't work from here, but `railway run` does). Handy reads:
+classifier blocks inline prod credentials). The Postgres service has **no public
+TCP proxy** any more (so no `DATABASE_PUBLIC_URL`; its `DATABASE_URL` points at
+the internal `postgres.railway.internal`, unreachable from outside). Use
+`railway connect Postgres`, which opens an SSH tunnel to the service and runs
+`psql` through it. With CLI ≥ 5.71 it no longer needs a TTY: pipe the SQL in on
+stdin. The CLI must be linked to the project/prod environment first (`railway
+status` to check; it authenticates via the user's own login). Handy reads:
 
 ```
 # what account-scoped blobs exist + when each last changed
-railway run --service Postgres bash -c 'psql "$DATABASE_PUBLIC_URL" -c \
-  "SELECT key, pg_column_size(value) AS bytes, updated_at FROM mono_kv WHERE key LIKE '"'"'ind_%'"'"' ORDER BY key;"'
+echo "SELECT key, pg_column_size(value) AS bytes, updated_at FROM mono_kv \
+  WHERE key LIKE 'ind_%' ORDER BY key;" | railway connect Postgres
 
-# dump one blob to inspect locally
-railway run --service Postgres bash -c 'psql "$DATABASE_PUBLIC_URL" -t -A -c \
-  "SELECT value FROM mono_kv WHERE key='"'"'ind_sell_ledger:<account_id>'"'"';"' > /tmp/ledger.json
+# dump one blob to inspect locally (\pset keeps psql's chrome out of the file)
+printf '%s\n' '\pset format unaligned' '\pset tuples_only on' \
+  "SELECT value FROM mono_kv WHERE key='ind_sell_ledger:<account_id>';" \
+  | railway connect Postgres > /tmp/ledger.json
 ```
 
-Key blobs: `ind_tracked_builds:<aid>` (build snapshots), `ind_sell_ledger:<aid>`
-(per-product wallet sell fills — `{str(type_id): [{transaction_id, ts, units,
-price}]}`), `ind_listed_units:<aid>` (`{str(char_id): {str(type_id): volume}}`).
+For anything longer, write the SQL to a file and redirect it in
+(`railway connect Postgres < query.sql`). The CLI prints a couple of SSH/tunnel
+lines and a deprecation warning around the output; filter them out if you parse it.
+
+Key blobs: `ind_tracked_builds:<aid>` (build snapshots, a JSON array),
+`ind_sell_ledger:<aid>` (per-product wallet sell fills — `{str(type_id):
+[{transaction_id, ts, units, price}]}`), `ind_observed_ledger:<aid>` (order-diff
+partial fills — `{str(type_id): [{event_id, ts, units}]}`),
+`ind_listed_units:<aid>` (`{str(char_id): {str(type_id): volume}}`).
 The MCP `railway` tools (list_projects/services/variables, get_logs, tcp proxies)
 work too; `railway logs --service eve-market-tools` tails the app.

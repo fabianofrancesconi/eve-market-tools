@@ -106,11 +106,19 @@ REMAINING SHARP EDGES (still true after the split — check before blaming the p
    predates the only live lot is still stranded by design (older inventory belongs
    to now-archived builds whose sales are frozen).
 
-4. **Archived/frozen builds are excluded from the FIFO, by design — double-edged.**
-   Dropping dead builds (:func:`~lp-web._live_builds`) killed the old LINKED-vs-built
-   drift, but a fungible sale that "should" have hit an archived batch instead flows
-   to the oldest *live* lot (or to unallocated). Archiving freezes realized profit;
-   later sales of the same type can't retro-adjust it.
+4. **Dead (archived/stopped) builds keep their claim, nothing more.** They never
+   list, never anchor, never get a record — their money is frozen at close-out. But
+   they DO stay in both FIFO passes as ``dead`` lots whose capacity is exactly the
+   units their frozen snapshot already booked. Dropping them outright (the old
+   behaviour) handed the fills they had consumed back to the pool, and any such
+   fill dated after a live batch's delivery — the "craft more while the old batch
+   is still selling, then relist them as one order" overlap — landed on the live
+   batch too: ONE sale counted twice (frozen in the archived build AND sold on the
+   live one; prod 2026-12, Capital Command Processor read 12/13 sold for 11/13).
+   Capped at the frozen count, a dead lot can't soak up a fresh sale either. In
+   the price-free observed stream a dead lot only accepts fills up to a grace
+   period past its last wallet-claimed sale, so a dead lot whose sales the order-
+   diff never saw can't swallow the live batch's real-time lead.
 
 5. **The observed ledger is append-only.** Like the wallet ledger, it only grows
    (deduped by event id). Rows are tiny; if it ever needs bounding, prune only fills
@@ -346,8 +354,8 @@ def _open(lot):
     tracker board never shows it in a lane). Only open lots can carry a live sell
     order / the 🔗 badge; closed lots keep their already-realized sales but hold
     nothing the app treats as on the market, so an order never lands on them."""
-    return (lot.get("done_at") is not None
-            and not lot.get("abandoned") and not lot.get("archived"))
+    return (lot.get("done_at") is not None and not lot.get("abandoned")
+            and not lot.get("archived") and not lot.get("dead"))
 
 
 def _ordered_delivered(lots):
@@ -375,6 +383,12 @@ def money_lots(lots):
             for l in lots if l.get("done_at") is not None]
 
 
+# How long after a dead lot's last wallet-claimed sale an order-diff (observed)
+# fill can still be that same sale: the sweep that notices a volume drop runs
+# after the sale itself, sometimes much later if the app wasn't open.
+DEAD_OBSERVED_GRACE = 86400
+
+
 def allocate_fifo(lots, fills, events=None):
     """FIFO-allocate a product's sold units across its produced lots.
 
@@ -395,6 +409,8 @@ def allocate_fifo(lots, fills, events=None):
     freshly-delivered lot and flip it straight to sold while the goods sit in the
     hangar. Such pre-delivery sales stay ``unallocated``. A fill with no ``ts``
     (legacy/migration) is treated as newest, so it can still land anywhere.
+    A lot may also carry ``until``: fills dated after it (or undated) skip it
+    — the observed-stream cutoff for a dead lot (see :func:`reconcile`).
 
     Returns ``(per_lot, summary)``:
       * ``per_lot`` — ``{lot_id: {sold, net, cost, profit}}`` for every lot
@@ -443,6 +459,9 @@ def allocate_fifo(lots, fills, events=None):
             done_at = lot.get("done_at")
             if fts is not None and done_at is not None and done_at > fts:
                 continue    # lot not yet produced when this sale happened
+            until = lot.get("until")
+            if until is not None and (fts is None or fts > until):
+                continue    # lot closed out before this sale (dead-lot cutoff)
             take = min(remaining, cap)
             cap_entry[1] -= take
             remaining -= take
@@ -579,10 +598,12 @@ def reconcile(lots, fills, listed_units, observed_fills=None):
       * ``abandoned``     — the unsold remainder was written off; the lot is
                             closed, holds nothing, and can never be listed.
 
-    Archived builds are *dead* and are never passed to reconcile — the caller
-    (:func:`~lp-web._reconcile_products`) drops them first and reads their frozen
-    realized snapshot instead, so their old lots can't absorb a fresh fill or
-    win the listing anchor from a live build (the old LINKED-vs-Built bug).
+    Dead builds (archived / stopped) come in as lots flagged ``dead`` with
+    ``cap`` = the units their frozen snapshot booked. They take part in the FIFO
+    ONLY to keep the fills they already claimed (so one sale can't be frozen in
+    a dead build and sold again on a live one — KNOWN FAILURE MODES flaw 4); they
+    never list, never anchor, never count in flow/summary, and get no record in
+    ``lots`` (the caller reads their frozen snapshot instead).
     ``fills`` — the product's wallet sell fills (``{units, price, ts,
     transaction_id}``).
     ``listed_units`` — total ``volume_remain`` on the product's open sell orders.
@@ -614,7 +635,18 @@ def reconcile(lots, fills, listed_units, observed_fills=None):
     # 1. Money: FIFO sold across delivered lots (capacity = cap). WALLET stream —
     #    the only source of net/cost/profit, but it lags the real sale.
     alloc_lots = money_lots(lots)
-    per_lot, summary = allocate_fifo(alloc_lots, fills)
+    dead_ids = {l["id"] for l in lots if l.get("dead")}
+    events = [] if dead_ids else None
+    per_lot, summary = allocate_fifo(alloc_lots, fills, events=events)
+    lots = [l for l in lots if l["id"] not in dead_ids]
+    if dead_ids:
+        # Product money covers the live lots only (dead money is frozen).
+        live_recs = [per_lot[l["id"]] for l in lots if l["id"] in per_lot]
+        summary = dict(summary,
+                       sold=sum(r["sold"] for r in live_recs),
+                       net=sum(r["net"] for r in live_recs),
+                       cost=sum(r["cost"] for r in live_recs),
+                       profit=sum(r["profit"] or 0.0 for r in live_recs))
 
     # 1b. Units: the same FIFO over the PHYSICALLY-OBSERVED order-diff stream
     #     (price-free — money never comes from here). Real-time, so it's what the
@@ -623,7 +655,19 @@ def reconcile(lots, fills, listed_units, observed_fills=None):
     #     streams: a wallet-only instant-sell and an observed-only fresh listing
     #     sale both count, and because the streams are never concatenated the same
     #     unit can't book twice. No observed data → collapses to the wallet count.
-    obs_per_lot, _obs_summary = allocate_fifo(alloc_lots, observed_fills or [])
+    #     A dead lot competes here too, but only for fills up to a grace past its
+    #     last wallet-claimed sale: past that, a sale can't be its stock.
+    obs_lots = alloc_lots
+    if dead_ids:
+        last = {}
+        for e in events:
+            if e["lot_id"] in dead_ids and e.get("ts") is not None:
+                last[e["lot_id"]] = max(last.get(e["lot_id"], e["ts"]), e["ts"])
+        obs_lots = [dict(l, units=0) if l["id"] in dead_ids and l["id"] not in last
+                    else dict(l, until=last[l["id"]] + DEAD_OBSERVED_GRACE)
+                    if l["id"] in dead_ids else l
+                    for l in alloc_lots]
+    obs_per_lot, _obs_summary = allocate_fifo(obs_lots, observed_fills or [])
     sold_units = {l["id"]: max(per_lot.get(l["id"], {}).get("sold", 0),
                                obs_per_lot.get(l["id"], {}).get("sold", 0))
                   for l in lots}

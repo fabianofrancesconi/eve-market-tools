@@ -1806,6 +1806,27 @@ def _build_lot(b):
     }
 
 
+def _reconcile_lots(group):
+    """One product's builds as the lots :func:`ind_track.reconcile` takes: every
+    live build, plus each *dead* (archived/stopped) build as a ``dead`` lot whose
+    capacity is the units its frozen snapshot booked. The dead lot only keeps
+    those already-claimed fills out of the live FIFO — without it, a sale frozen
+    into an archived batch could land on a live batch as well (one unit counted
+    twice when a new batch was delivered while the old one was still selling).
+    A dead build with no frozen snapshot (pre-migration) is left out, as before."""
+    lots = []
+    for b in group:
+        lot = _build_lot(b)
+        if _is_dead(b):
+            frozen = b.get("frozen")
+            if not frozen or lot["done_at"] is None:
+                continue
+            lot["dead"] = True
+            lot["cap"] = max(0, min(lot["produced"], int(frozen.get("units") or 0)))
+        lots.append(lot)
+    return lots
+
+
 def _product_fee_shares(group, fills, pfees):
     """Split one product's attributed broker/relist fees across ALL its builds'
     lots — dead (archived/stopped) ones included — as :func:`ind_track.
@@ -1832,13 +1853,12 @@ def _reconcile_products(builds, ledger, listed, observed=None, fees=None):
     ``listed`` is the per-product open sell-order volume ``{str(pid): units}``.
 
     **Archived builds are dead** — a done deal the board no longer looks into.
-    They are dropped before reconcile ever sees them (see :func:`_live_builds`),
-    so their old lots can never absorb a fresh wallet fill or steal the listing
-    anchor from the build you're actually holding. Each archived build carries a
-    ``frozen`` realized snapshot (taken when it was archived — every archive is
-    gated to a fully-sold build); the caller reads that instead of a live record.
-    Because archived fills are excluded here, the remaining live fills flow to
-    live lots exactly as they would have when those archived builds were sold.
+    They enter reconcile only as ``dead`` lots capped at the units their frozen
+    snapshot booked (see :func:`_reconcile_lots`): enough to keep the fills they
+    already claimed, never enough to absorb a fresh one, and never listed or
+    anchored. Each dead build carries a ``frozen`` realized snapshot (taken when
+    it was archived/stopped); the caller reads that instead of a live record, and
+    no record for it is returned here.
 
     Returns ``(by_build, by_product)`` over the LIVE builds only:
       * ``by_build``   — build id → its per-lot record ``{sold, held, listed,
@@ -1848,17 +1868,15 @@ def _reconcile_products(builds, ledger, listed, observed=None, fees=None):
       * ``by_product`` — str(product_type_id) → ``{summary, flow,
         listed_anchor}`` (the money roll-up, the unit-flow pipeline, and the id
         of the one lot a market order's 🔗 links to, or None)."""
-    groups = {}
-    for b in _live_builds(builds):
-        groups.setdefault(str(b.get("product_type_id")), []).append(b)
     everyone = {}
     for b in builds:
         everyone.setdefault(str(b.get("product_type_id")), []).append(b)
+    live_pids = {str(b.get("product_type_id")) for b in _live_builds(builds)}
     by_build = {}
     by_product = {}
     observed = observed or {}
-    for pid, group in groups.items():
-        lots = [_build_lot(b) for b in group]
+    for pid in live_pids:
+        lots = _reconcile_lots(everyone[pid])
         r = ind_track.reconcile(lots, ledger.get(pid, []), listed.get(pid, 0),
                                 observed_fills=observed.get(pid, []))
         recs = r["lots"]
@@ -1899,8 +1917,9 @@ def _is_dead(b):
 def _live_builds(builds):
     """The tracked builds reconcile should look at: everything not :func:`_is_dead`
     (archived or stopped). A dead build's realized profit is frozen at close-out
-    time — the app never re-derives it, so it must not enter the wallet-fill FIFO
-    nor the listing/anchor election."""
+    time — the app never re-derives it, so it never gets a live record nor enters
+    the listing/anchor election (reconcile sees it only as a capped ``dead`` lot,
+    see :func:`_reconcile_lots`)."""
     return [b for b in builds if not _is_dead(b)]
 
 
@@ -2470,10 +2489,11 @@ def _ind_sale_events(builds, ledger, fees=None):
     for pid, group in groups.items():
         fills = ledger.get(pid, [])
         lots = {b.get("id"): _build_lot(b) for b in group}
+        # Same lots reconcile allocates over (dead ones keep their frozen claim),
+        # so live slices match the tracker's realized figures to the ISK.
         live_ev = []
-        ind_track.allocate_fifo(
-            ind_track.money_lots([lots[b.get("id")] for b in group if not _is_dead(b)]),
-            fills, events=live_ev)
+        ind_track.allocate_fifo(ind_track.money_lots(_reconcile_lots(group)),
+                                fills, events=live_ev)
         hist_ev = []
         if any(_is_dead(b) for b in group):
             ind_track.allocate_fifo(ind_track.money_lots(list(lots.values())),

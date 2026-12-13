@@ -506,6 +506,33 @@ class TestArchive:
         assert _summary_build(res, old["id"])["realized"]["units"] == 10
         assert _summary_build(res, new["id"])["realized"]["units"] == 6
 
+    def test_archived_sale_after_new_delivery_not_double_counted(self, monkeypatch, tmp_path):
+        # Craft more while the old batch is still selling, cancel + relist both
+        # as one order, archive the old batch once it's sold out: the old batch's
+        # last sale (dated after the new delivery) is frozen into the archived
+        # build and must NOT also count as sold on the new build.
+        acct = _acct()
+        _bind(monkeypatch, tmp_path, acct)
+        t_old = lp_web._parse_iso_ts("2026-07-20T00:00:00Z")
+        t_new = lp_web._parse_iso_ts("2026-07-24T00:00:00Z")
+        old = _built(runs=10, done_at=t_old)
+        _reconcile(acct, [_txn(1, qty=9, date="2026-07-21T00:00:00Z")])
+        new = _built(runs=5, done_at=t_new)
+        _reconcile(acct, [_txn(2, qty=1, date="2026-07-25T00:00:00Z")])  # old's last
+        assert lp_web.do_ind_builds_archive({"id": [old["id"]]}).get("ok")
+        lp_web._record_listed_units(acct, 1, [
+            {"is_buy_order": False, "type_id": 587, "volume_remain": 5}])
+        res = lp_web.do_ind_summary({})
+        assert _summary_build(res, old["id"])["realized"]["units"] == 10
+        nb = _summary_build(res, new["id"])
+        assert nb["realized"]["units"] == 0
+        assert nb["held_units"] == 5 and nb["listed_units"] == 5
+        # A genuinely new sale after archiving still lands on the live build.
+        _reconcile(acct, [_txn(3, qty=2, date="2026-07-26T00:00:00Z")])
+        res = lp_web.do_ind_summary({})
+        assert _summary_build(res, new["id"])["realized"]["units"] == 2
+        assert _summary_build(res, old["id"])["realized"]["units"] == 10
+
     def test_frozen_survives_later_same_item_sale(self, monkeypatch, tmp_path):
         acct = _acct()
         _bind(monkeypatch, tmp_path, acct)

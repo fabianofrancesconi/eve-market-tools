@@ -464,6 +464,78 @@ class TestReconcile:
         assert r["summary"]["sold"] == 6
         assert r["listed_anchor"] is None            # still never listed
 
+    # ── dead (archived/stopped) lots keep their frozen claim, nothing more ──
+    @staticmethod
+    def _dead(lid, done_at, produced, frozen_units, **kw):
+        lot = _lot(lid, done_at, produced, cap=frozen_units, **kw)
+        lot["dead"] = True
+        return lot
+
+    def test_dead_lot_keeps_its_fill_off_the_live_lot(self):
+        # THE PROD BUG (Capital Command Processor, 2026-12): OLD (18) was still
+        # selling when NEW (13) was delivered; OLD's last unit sold after NEW's
+        # delivery, then OLD was archived with 18 frozen. Dropping OLD handed
+        # that sale to NEW as well — one unit counted twice (12/13 for 11/13).
+        lots = [self._dead("OLD", 1000, 18, 18), _lot("NEW", 2000, 13)]
+        fills = [{"transaction_id": 1, "units": 17, "price": 1.0, "ts": 1500},
+                 {"transaction_id": 2, "units": 2, "price": 1.0, "ts": 2500},
+                 {"transaction_id": 3, "units": 10, "price": 1.0, "ts": 3000}]
+        r = ind_track.reconcile(lots, fills, 2)
+        assert set(r["lots"]) == {"NEW"}             # no record for a dead lot
+        assert r["lots"]["NEW"]["sold"] == 11
+        assert r["lots"]["NEW"]["held"] == 2
+        assert r["summary"]["sold"] == 11
+        assert r["summary"]["unallocated"] == 0
+        assert r["flow"]["produced"] == 13 and r["flow"]["listed"] == 2
+        assert r["listed_anchor"] == "NEW"
+
+    def test_dead_lot_never_absorbs_a_fresh_sale(self):
+        # Capped at its frozen units: a later sale goes to the live lot.
+        lots = [self._dead("OLD", 1000, 10, 10), _lot("NEW", 2000, 10)]
+        fills = [{"transaction_id": 1, "units": 10, "price": 1.0, "ts": 1500},
+                 {"transaction_id": 2, "units": 3, "price": 1.0, "ts": 2500}]
+        r = ind_track.reconcile(lots, fills, 0)
+        assert r["lots"]["NEW"]["sold"] == 3
+
+    def test_stopped_dead_lot_claims_only_its_frozen_sold(self):
+        # A stopped lot froze 4 of 10 sold: only those 4 stay off the live lot.
+        lots = [self._dead("STOP", 1000, 10, 4), _lot("NEW", 2000, 10)]
+        fills = [{"transaction_id": 1, "units": 4, "price": 1.0, "ts": 1500},
+                 {"transaction_id": 2, "units": 5, "price": 1.0, "ts": 2500}]
+        r = ind_track.reconcile(lots, fills, 0)
+        assert r["lots"]["NEW"]["sold"] == 5
+
+    def test_dead_lot_money_stays_out_of_live_summary(self):
+        lots = [self._dead("OLD", 1000, 10, 10, cpu=50.0),
+                _lot("NEW", 2000, 10, cpu=100.0)]
+        fills = [{"transaction_id": 1, "units": 10, "price": 80.0, "ts": 1500},
+                 {"transaction_id": 2, "units": 2, "price": 150.0, "ts": 2500}]
+        r = ind_track.reconcile(lots, fills, 0)
+        assert r["summary"]["sold"] == 2
+        assert r["summary"]["net"] == 300.0
+        assert r["summary"]["profit"] == 2 * (150.0 - 100.0)
+
+    def test_observed_twin_of_a_dead_sale_stays_dead(self):
+        # The order-diff saw OLD's last sale a few minutes after the wallet did:
+        # it must not lead NEW's sold count past the wallet's.
+        lots = [self._dead("OLD", 1000, 10, 10), _lot("NEW", 2000, 10)]
+        fills = [{"transaction_id": 1, "units": 9, "price": 1.0, "ts": 1500},
+                 {"transaction_id": 2, "units": 1, "price": 1.0, "ts": 2500}]
+        observed = [{"event_id": "e1", "units": 1, "ts": 2800}]
+        r = ind_track.reconcile(lots, fills, 0, observed_fills=observed)
+        assert r["lots"]["NEW"]["sold"] == 0
+
+    def test_dead_lot_cannot_swallow_the_live_lots_realtime_lead(self):
+        # OLD sold out via the wallet only (order-diff never saw it), long ago.
+        # A fresh observed sale on NEW still leads its sold count right away.
+        lots = [self._dead("OLD", 1000, 10, 10), _lot("NEW", 2000, 10)]
+        fills = [{"transaction_id": 1, "units": 10, "price": 1.0, "ts": 1500}]
+        late = 1500 + ind_track.DEAD_OBSERVED_GRACE + 1000
+        observed = [{"event_id": "e1", "units": 3, "ts": late}]
+        r = ind_track.reconcile(lots, fills, 0, observed_fills=observed)
+        assert r["lots"]["NEW"]["sold"] == 3
+        assert r["lots"]["NEW"]["sold_paid"] == 0
+
     def test_profit_flows_from_fills(self):
         lots = [_lot("A", 1000, 10, cpu=100.0, tax=0.05)]
         fills = [{"transaction_id": 1, "units": 4, "price": 200.0, "ts": 1500}]

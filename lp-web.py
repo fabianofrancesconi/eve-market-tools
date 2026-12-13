@@ -3939,6 +3939,24 @@ def _zkill_losses(region_ids):
     return have, [r for r in pending if r in queued]
 
 
+def _mining_ship_names(entry, cid, token, item_ids):
+    """{item_id: custom name} for your ships, kept on the assets cache entry so
+    ESI is only asked again when the set of ships changes."""
+    want = frozenset(item_ids)
+    if not want or not token:
+        return entry.get("ship_names") or {}
+    if entry.get("ship_name_ids") == want:
+        return entry.get("ship_names") or {}
+    try:
+        names = sso_core.fetch_asset_names(token, cid, want, SESSION)
+    except requests.RequestException as e:
+        print(f"[mining-sites] ship names for {cid} failed: {type(e).__name__}: {e}",
+              file=sys.stderr)
+        return entry.get("ship_names") or {}
+    entry["ship_names"], entry["ship_name_ids"] = names, want
+    return names
+
+
 def _mining_fleet(acct, world):
     """(ships, assets_ok): your mining hulls across characters, with what each
     can mine as fitted and where it is. assets_ok is False when no character
@@ -3951,13 +3969,17 @@ def _mining_fleet(acct, world):
         if not entry or entry.get("assets") is None:
             continue
         ok = True
-        for sh in mining_sites.fleet_from_assets(entry["assets"], c["character_id"]):
-            sh["character_name"] = c.get("name")
-            ships.append(sh)
+        mine = mining_sites.fleet_from_assets(entry["assets"], c["character_id"])
         try:
             tokens[c["character_id"]] = _access_token(acct, c["character_id"])
         except (LPError, requests.RequestException):
             pass
+        names = _mining_ship_names(entry, c["character_id"], tokens.get(c["character_id"]),
+                                   [sh["item_id"] for sh in mine if sh["assembled"]])
+        for sh in mine:
+            sh["character_name"] = c.get("name")
+            sh["name"] = names.get(sh["item_id"])
+            ships.append(sh)
     mod_ids = {t for sh in ships for t in sh["modules"]}
     mod_info = mining.resolve_type_info(mod_ids, SESSION, CACHE_DIR) if mod_ids else {}
     loc_names = {}
@@ -3986,6 +4008,7 @@ def _mining_fleet(acct, world):
             place = loc_names.get(sh["loc_id"]) or (
                 "a structure" if sh["loc_kind"] == "structure" else "unknown")
         out.append({"character_name": sh["character_name"], "type_id": sh["type_id"],
+                    "name": sh.get("name"),
                     "hull": mining_sites.MINING_HULLS[sh["type_id"]], "place": place,
                     "undocked": sh["loc_kind"] == "space", "modules": mods,
                     "can": sorted(can)})

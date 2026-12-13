@@ -345,6 +345,23 @@ def fetch_assets(token, character_id, session):
     return out, last_modified, expires
 
 
+def fetch_asset_names(token, character_id, item_ids, session):
+    """{item_id: name} for assembled items the character owns: the custom names
+    given to ships and containers. Requires esi-assets.read_assets.v1. ESI takes
+    up to 1000 ids per call; packaged items have no name and are left out."""
+    ids = sorted({int(i) for i in item_ids})
+    out = {}
+    for start in range(0, len(ids), 1000):
+        r = session.post(f"{ESI}/characters/{character_id}/assets/names/",
+                         json=ids[start:start + 1000],
+                         headers=_auth_headers(token), timeout=30)
+        r.raise_for_status()
+        for row in r.json() or []:
+            if row.get("item_id") is not None and row.get("name") not in (None, "", "None"):
+                out[row["item_id"]] = row["name"]
+    return out
+
+
 def fetch_mining_ledger(token, character_id, session):
     """([{date, solar_system_id, type_id, quantity}, …], last_modified, expires).
 

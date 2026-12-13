@@ -521,6 +521,7 @@ def fleet_from_assets(assets, cid):
                     str(m.get("location_flag") or "").startswith("HiSlot"):
                 mods[m["type_id"]] = mods.get(m["type_id"], 0) + (m.get("quantity") or 1)
         ships.append({"cid": cid, "item_id": a.get("item_id"), "type_id": a["type_id"],
+                      "assembled": bool(a.get("is_singleton")),
                       "loc_id": loc.get("location_id"), "loc_kind": kind, "modules": mods})
     return ships
 

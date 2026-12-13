@@ -422,7 +422,7 @@ STATION, STRUCT = 60003760, 1035466617946
 FLEET_ASSETS = [
     # A Retriever docked in Jita with two ice harvesters and a drone
     {"item_id": 1, "type_id": 17478, "location_id": STATION, "location_type": "station",
-     "location_flag": "Hangar", "quantity": 1},
+     "location_flag": "Hangar", "quantity": 1, "is_singleton": True},
     {"item_id": 2, "type_id": 16278, "location_id": 1, "location_type": "item",
      "location_flag": "HiSlot0", "quantity": 1},
     {"item_id": 3, "type_id": 16278, "location_id": 1, "location_type": "item",
@@ -431,7 +431,7 @@ FLEET_ASSETS = [
      "location_flag": "DroneBay", "quantity": 1},
     # A Venture being flown in space, two miners
     {"item_id": 10, "type_id": 32880, "location_id": 30000144, "location_type": "solar_system",
-     "location_flag": "Hangar", "quantity": 1},
+     "location_flag": "Hangar", "quantity": 1, "is_singleton": True},
     {"item_id": 11, "type_id": 483, "location_id": 10, "location_type": "item",
      "location_flag": "HiSlot0", "quantity": 1},
     {"item_id": 12, "type_id": 483, "location_id": 10, "location_type": "item",
@@ -456,12 +456,19 @@ class TestFleet:
         assert ships[32880]["loc_kind"] == "space" and ships[32880]["loc_id"] == 30000144
         assert ships[17480]["loc_kind"] == "structure" and ships[17480]["loc_id"] == STRUCT
         assert ships[17480]["modules"] == {}
+        assert ships[17478]["assembled"] and not ships[17480]["assembled"]    # packaged
 
     def test_fleet_glue(self, monkeypatch):
         acct = type("A", (), {"lock": __import__("threading").Lock(),
                               "characters": {7: {"character_id": 7, "name": "Ore Hauler"}}})()
         monkeypatch.setattr(lp_web, "_mining_assets", lambda a, cid: {"assets": FLEET_ASSETS})
         monkeypatch.setattr(lp_web, "_access_token", lambda a, cid: "tok")
+        asked = []
+
+        def names(token, cid, ids, session):
+            asked.append(set(ids))
+            return {1: "Ice Queen"}
+        monkeypatch.setattr(lp_web.sso_core, "fetch_asset_names", names)
         monkeypatch.setattr(lp_web.mining, "resolve_type_info", lambda ids, *a: {
             16278: {"name": "Ice Harvester I", "group_name": "Strip Miner"},
             483: {"name": "Miner I", "group_name": "Mining Laser"}})
@@ -477,6 +484,8 @@ class TestFleet:
         assert by["Venture"]["place"] == "Perimeter"
         assert by["Procurer"]["can"] == [] and by["Procurer"]["place"] == "a structure"
         assert fleet[-1]["hull"] == "Procurer"                       # unfitted last
+        assert by["Retriever"]["name"] == "Ice Queen" and by["Venture"]["name"] is None
+        assert asked == [{1, 10}]                                    # packaged Procurer not asked
 
     def test_fleet_without_assets(self, monkeypatch):
         acct = type("A", (), {"lock": __import__("threading").Lock(),
@@ -497,3 +506,43 @@ def test_frontend_shows_where_and_needs():
     for needle in ("function _msiteNeedHtml", "function _msiteFleetHtml", "Your mining ships",
                    "What you need to mine each resource", "none of your ships is fitted for it"):
         assert needle in js
+
+
+class TestShipNames:
+    def test_cached_until_the_ships_change(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(lp_web.sso_core, "fetch_asset_names",
+                            lambda tok, cid, ids, s: calls.append(set(ids)) or {i: f"S{i}" for i in ids})
+        entry = {}
+        assert lp_web._mining_ship_names(entry, 7, "tok", [1, 2]) == {1: "S1", 2: "S2"}
+        assert lp_web._mining_ship_names(entry, 7, "tok", [2, 1]) == {1: "S1", 2: "S2"}
+        assert len(calls) == 1
+        lp_web._mining_ship_names(entry, 7, "tok", [1, 2, 3])
+        assert len(calls) == 2
+
+    def test_failure_keeps_last_names(self, monkeypatch):
+        import requests
+
+        def boom(*a):
+            raise requests.ConnectionError("down")
+        monkeypatch.setattr(lp_web.sso_core, "fetch_asset_names", boom)
+        entry = {"ship_names": {1: "Old"}, "ship_name_ids": frozenset({1})}
+        assert lp_web._mining_ship_names(entry, 7, "tok", [1, 2]) == {1: "Old"}
+        assert lp_web._mining_ship_names({}, 7, None, [1]) == {}        # no token: no call
+
+    def test_fetch_asset_names(self):
+        import sso_core
+
+        class S:
+            def __init__(self):
+                self.posts = []
+
+            def post(self, url, json=None, headers=None, timeout=None):
+                self.posts.append((url, json))
+                rows = [{"item_id": i, "name": "None" if i == 3 else f"N{i}"} for i in json]
+                return type("R", (), {"raise_for_status": lambda self: None,
+                                      "json": lambda self: rows})()
+        s = S()
+        out = sso_core.fetch_asset_names("tok", 7, [3, 1, 1, 2], s)
+        assert out == {1: "N1", 2: "N2"}                               # "None" = unnamed
+        assert s.posts == [(f"{sso_core.ESI}/characters/7/assets/names/", [1, 2, 3])]

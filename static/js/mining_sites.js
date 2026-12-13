@@ -83,8 +83,8 @@ function _msiteNeedHtml(r){
   const ships=_msiteShipsFor(r.need);
   let mine="";
   if(ships.length){
-    const hulls=[...new Set(ships.map(s=>s.hull))];
-    const tip=ships.map(s=>`${s.hull} (${s.character_name}, ${s.place})`).join("; ");
+    const hulls=[...new Set(ships.map(s=>s.name||s.hull))];
+    const tip=ships.map(s=>`${s.name?`${s.name} (${s.hull})`:s.hull}: ${s.character_name}, ${s.place}`).join("; ");
     mine=` · <span class="msite-have" data-tip="${authEsc(tip)}">✓ your ${authEsc(hulls.join(", "))}</span>`;
   } else if(d.fleet_known){
     mine=` · <span class="msite-warn">none of your ships is fitted for it</span>`;
@@ -178,7 +178,7 @@ function _msiteFleetHtml(d){
   else list=`<table class="ledger-table mine-table msite-fleet"><thead><tr>
       <th class="lg-item">Ship</th><th class="lg-item">Pilot</th><th class="lg-item">Where</th>
       <th class="lg-item">Fitted</th><th class="lg-item">Can mine</th></tr></thead><tbody>${fleet.map(s=>`<tr>
-      <td class="lg-item"><b>${authEsc(s.hull)}</b></td>
+      <td class="lg-item">${s.name?`<b>${authEsc(s.name)}</b><div class="lg-dimval mine-sub">${authEsc(s.hull)}</div>`:`<b>${authEsc(s.hull)}</b>`}</td>
       <td class="lg-item">${authEsc(s.character_name||"")}</td>
       <td class="lg-item">${authEsc(s.place)}${s.undocked?` <span class="msite-warn">undocked</span>`:""}</td>
       <td class="lg-item lg-dimval">${s.modules.length?s.modules.map(m=>`${m.count}× ${authEsc(m.name)}`).join(", "):"no mining modules fitted"}</td>

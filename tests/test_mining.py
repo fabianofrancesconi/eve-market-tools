@@ -305,8 +305,92 @@ class TestPipeline:
 
     def test_empty(self):
         out = mining.pipeline(mining.empty_ledger(), {}, {}, None, None)
-        assert out == {"since": None, "totals": {"mined_isk": 0, "sold_isk": 0,
-                       "listed_isk": 0, "unsold_isk": 0}, "types": []}
+        assert out["since"] is None and out["types"] == []
+        assert all(v == 0 for v in out["totals"].values())
+        assert out["holdings_known"] is False
+
+    def test_unsold_split_into_transit_stored_other(self):
+        day = mining._day_start("2026-12-01")
+        sales = {str(VELD): [{"ts": day + 1, "units": 100, "price": 10.0}]}
+        out = mining.pipeline(self._led(), TYPES, PRICES, sales, {str(VELD): 200},
+                              {VELD: {"transit": 300, "stored": 250}})
+        r = out["types"][0]
+        assert (r["sold_units"], r["listed_units"], r["transit_units"],
+                r["stored_units"], r["other_units"]) == (100, 200, 300, 250, 150)
+        assert r["unsold_units"] == 700
+        assert r["transit_isk"] == pytest.approx(3000)
+        assert out["totals"]["stored_isk"] == pytest.approx(2500)
+        assert out["holdings_known"] is True
+
+    def test_holdings_capped_transit_before_stored(self):
+        out = mining.pipeline(self._led(), TYPES, PRICES, {}, {str(VELD): 900},
+                              {VELD: {"transit": 300, "stored": 500}})
+        r = out["types"][0]
+        assert (r["listed_units"], r["transit_units"], r["stored_units"],
+                r["other_units"]) == (900, 100, 0, 0)
+        assert r["extra_units"] == 700
+
+
+# ── assets: in transit vs stored, and where ─────────────────────────────────
+
+STATION, STRUCT, SHIP_T = 60003760, 1_035_466_617_946, 17480   # Jita 4-4, an Upwell, Procurer
+
+def _assets():
+    return [
+        # docked Procurer in Jita with ore in its ore hold
+        {"item_id": 1, "type_id": SHIP_T, "quantity": 1, "location_id": STATION,
+         "location_type": "station", "location_flag": "Hangar"},
+        {"item_id": 2, "type_id": VELD, "quantity": 500, "location_id": 1,
+         "location_type": "item", "location_flag": "SpecializedOreHold"},
+        # undocked Procurer in space with Scordite in cargo
+        {"item_id": 3, "type_id": SHIP_T, "quantity": 1, "location_id": SYS_A,
+         "location_type": "solar_system", "location_flag": "Hangar"},
+        {"item_id": 4, "type_id": SCORD, "quantity": 80, "location_id": 3,
+         "location_type": "item", "location_flag": "Cargo"},
+        # Veldspar in a container in a structure hangar
+        {"item_id": 5, "type_id": 3297, "quantity": 1, "location_id": STRUCT,
+         "location_type": "item", "location_flag": "Hangar"},
+        {"item_id": 6, "type_id": VELD, "quantity": 1000, "location_id": 5,
+         "location_type": "item", "location_flag": "Unlocked"},
+        # loose in the Jita hangar
+        {"item_id": 7, "type_id": VELD, "quantity": 40, "location_id": STATION,
+         "location_type": "station", "location_flag": "Hangar"},
+        # not a mined type
+        {"item_id": 8, "type_id": 34, "quantity": 9, "location_id": STATION,
+         "location_type": "station", "location_flag": "Hangar"},
+    ]
+
+
+class TestHoldings:
+    def test_classification(self):
+        hs = {h["units"]: h for h in mining.holdings_from_assets(_assets(), {VELD, SCORD}, 7)}
+        assert set(hs) == {500, 80, 1000, 40}
+        assert hs[500]["in_ship"] and not hs[500]["undocked"] and hs[500]["loc_kind"] == "station"
+        assert hs[500]["ship_item_id"] == 1 and hs[500]["ship_type_id"] == SHIP_T
+        assert hs[80]["in_ship"] and hs[80]["undocked"] and hs[80]["loc_id"] == SYS_A
+        assert not hs[1000]["in_ship"] and hs[1000]["loc_kind"] == "structure"
+        assert hs[1000]["loc_id"] == STRUCT
+        assert not hs[40]["in_ship"] and hs[40]["loc_kind"] == "station"
+
+    def test_by_type(self):
+        by = mining.holdings_by_type(mining.holdings_from_assets(_assets(), {VELD, SCORD}, 7))
+        assert by[VELD] == {"transit": 500, "stored": 1040}
+        assert by[SCORD] == {"transit": 80, "stored": 0}
+
+    def test_locations_order_and_grouping(self):
+        items = mining.holdings_from_assets(_assets(), {VELD, SCORD}, 7)
+        rows = mining.locations(items, TYPES, PRICES)
+        assert [r["key"] for r in rows] == ["ship:3", "ship:1", f"structure:{STRUCT}",
+                                            f"station:{STATION}"]
+        assert rows[0]["undocked"] and rows[0]["isk"] == pytest.approx(80 * 20.0)
+        assert rows[3]["units"] == 40 and rows[3]["cids"] == [7]
+
+    def test_cyclic_assets_do_not_hang(self):
+        loop = [{"item_id": 1, "type_id": VELD, "quantity": 5, "location_id": 2,
+                 "location_flag": "Cargo"},
+                {"item_id": 2, "type_id": SHIP_T, "quantity": 1, "location_id": 1,
+                 "location_flag": "Cargo"}]
+        assert len(mining.holdings_from_assets(loop, {VELD}, 1)) == 1
 
 
 # ── ESI fetch ─────────────────────────────────────────────────────────────────
@@ -432,6 +516,13 @@ def test_summary_endpoint(host, monkeypatch):
     monkeypatch.setattr(lp_web, "_load_sell_ledger", lambda a: {
         str(VELD): [{"transaction_id": 1, "ts": T0 * 2, "units": 40, "price": 11.0}]})
     monkeypatch.setattr(lp_web, "_load_listed_units", lambda a: {str(VELD): 25})
+    monkeypatch.setattr(lp_web, "_MINING_ASSETS", {})
+    monkeypatch.setattr(lp_web, "resolve_station_names",
+                        lambda ids, *a, **k: {i: "Jita IV - Moon 4" for i in ids})
+    monkeypatch.setattr(lp_web, "resolve_names", lambda ids, *a, **k: {i: "Procurer" for i in ids})
+    monkeypatch.setattr(lp_web.sso_core, "fetch_assets", lambda tok, cid, s: (
+        [a for a in _assets() if a["type_id"] != SCORD], T0, None))
+    acct.characters[1]["scopes"] = [sso_core.MINING_SCOPE, "esi-assets.read_assets.v1"]
     monkeypatch.setattr(lp_web.arb_core, "resolve_system",
                         lambda sid, cache, s: {"name": "Jita"})
     import datetime as _dt
@@ -440,11 +531,44 @@ def test_summary_endpoint(host, monkeypatch):
     out = lp_web.do_mining_summary({"days": ["7"]})
     assert out["days"] == "7"
     flow = out["pipeline"]["types"][0]
-    assert (flow["sold_units"], flow["listed_units"], flow["unsold_units"]) == (40, 25, 35)
+    # 100 mined: 40 sold, 25 listed, the remaining 35 found in the ore hold.
+    assert (flow["sold_units"], flow["listed_units"], flow["transit_units"],
+            flow["stored_units"], flow["other_units"]) == (40, 25, 35, 0, 0)
+    assert flow["extra_units"] == 40 + 25 + 500 + 1040 - 100
+    places = {r["key"]: r for r in out["locations"]}
+    assert places["ship:1"]["place"] == "Jita IV - Moon 4"
+    assert places["ship:1"]["ship_name"] == "Procurer"
+    assert places["ship:1"]["character_names"] == ["Miner"]
+    st = {s["character_id"]: s for s in out["status"]}
+    assert st[1]["assets"]["has_scope"] and st[2]["assets"] == {"has_scope": False}
     assert out["totals"]["isk"] == pytest.approx(1000)
     assert out["systems"][0]["name"] == "Jita"
     st = {s["character_id"]: s for s in out["status"]}
     assert st[1]["has_scope"] and not st[2]["has_scope"]
+
+
+def test_assets_cached_until_expiry_and_failure_keeps_last_copy(host, monkeypatch):
+    acct, _ = host
+    import time, requests
+    acct.characters[1]["scopes"].append("esi-assets.read_assets.v1")
+    monkeypatch.setattr(lp_web, "_MINING_ASSETS", {})
+    calls = []
+
+    def ok(tok, cid, s):
+        calls.append(cid)
+        return _assets(), T0, time.time() + 3600
+    monkeypatch.setattr(lp_web.sso_core, "fetch_assets", ok)
+    lp_web._mining_assets(acct, 1)
+    lp_web._mining_assets(acct, 1)
+    assert calls == [1]
+    lp_web._MINING_ASSETS[1]["expires"] = 0
+
+    def boom(*a):
+        raise requests.ConnectionError("down")
+    monkeypatch.setattr(lp_web.sso_core, "fetch_assets", boom)
+    e = lp_web._mining_assets(acct, 1)
+    assert e["err"] == "ConnectionError" and len(e["assets"]) == len(_assets())
+    assert lp_web._mining_assets(acct, 2) is None          # no assets scope
 
 
 def test_since_date():

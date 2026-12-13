@@ -3488,6 +3488,8 @@ _MINING_HEALTH: dict = {}        # cid -> {ok_at, err_at, err, last_modified, ex
 _MINING_PRICES: dict = {}        # station_id -> (fetched_at, {type_id: entry})
 _MINING_PRICES_LOCK = threading.Lock()
 _MINING_DAYS = {"7": 7, "30": 30, "90": 90, "365": 365, "all": None}
+_ASSETS_SCOPE = "esi-assets.read_assets.v1"
+_MINING_ASSETS: dict = {}        # cid -> {expires, last_modified, assets, err}
 
 
 def _mining_lock(acct):
@@ -3624,6 +3626,94 @@ def _mining_prices(type_ids, station_id=JITA_STATION_ID):
     return out
 
 
+def _mining_assets(acct, cid):
+    """One character's assets, cached until ESI's own cache expires (~1h). Only
+    the Mining tab asks, and only when opened, so this stays cheap. Returns the
+    cache entry ({assets, last_modified, err}) or None without the scope."""
+    with acct.lock:
+        char = acct.characters.get(cid)
+    if _ASSETS_SCOPE not in ((char or {}).get("scopes") or []):
+        return None
+    now = time.time()
+    entry = _MINING_ASSETS.get(cid)
+    if entry and now < entry.get("expires", 0):
+        return entry
+    try:
+        assets, last_modified, expires = sso_core.fetch_assets(
+            _access_token(acct, cid), cid, SESSION)
+        entry = {"assets": assets, "last_modified": last_modified, "err": None,
+                 "expires": expires if expires and expires > now else now + 600}
+    except (LPError, requests.RequestException) as e:
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        print(f"[mining] assets fetch failed for {cid}: status={status} "
+              f"{type(e).__name__}: {e}", file=sys.stderr)
+        # Keep serving the last good copy; retry in a few minutes.
+        entry = {**(entry or {"assets": None, "last_modified": None}),
+                 "err": str(status or type(e).__name__), "expires": now + 300}
+    _MINING_ASSETS[cid] = entry
+    return entry
+
+
+def _mining_holdings(acct, chars, type_ids, types, prices, system_names):
+    """(holdings_by_type or None, locations rows, per-char asset status). None
+    when no character's assets could be read, so the breakdown can say the
+    unsold part isn't split rather than claim it's all "other"."""
+    items, status, tokens, known = [], {}, {}, False
+    for c in chars:
+        cid = c["character_id"]
+        entry = _mining_assets(acct, cid)
+        if entry is None:
+            status[cid] = {"has_scope": False}
+            continue
+        status[cid] = {"has_scope": True, "as_of": entry.get("last_modified"),
+                       "err": entry.get("err")}
+        if entry.get("assets") is None:
+            continue
+        known = True
+        items.extend(mining.holdings_from_assets(entry["assets"], type_ids, cid))
+        try:
+            tokens[cid] = _access_token(acct, cid)
+        except (LPError, requests.RequestException):
+            pass
+    rows = mining.locations(items, types, prices)
+    # Names: stations/structures (structures need a token with docking access,
+    # so try each row's own character), systems for undocked ships, ship types.
+    by_cid = {}
+    for r in rows:
+        if r["loc_kind"] in ("station", "structure") and r["loc_id"]:
+            by_cid.setdefault(r["cid"], set()).add(r["loc_id"])
+    loc_names = {}
+    for cid, ids in by_cid.items():
+        try:
+            loc_names.update(resolve_station_names(sorted(ids), SESSION, CACHE_DIR,
+                                                   token=tokens.get(cid)))
+        except requests.RequestException:
+            pass
+    ship_ids = {r["ship_type_id"] for r in rows if r.get("ship_type_id")}
+    try:
+        ship_names = resolve_names(sorted(ship_ids), SESSION, CACHE_DIR) if ship_ids else {}
+    except requests.RequestException:
+        ship_names = {}
+    names = {c["character_id"]: c["name"] for c in chars}
+    for r in rows:
+        if r["loc_kind"] == "space":
+            sid = r["loc_id"]
+            if sid not in system_names:
+                try:
+                    info = arb_core.resolve_system(sid, _TRACK_SYSTEM_CACHE, SESSION)
+                except requests.RequestException:
+                    info = None
+                system_names[sid] = (info or {}).get("name") or str(sid)
+            r["place"] = system_names[sid]
+        else:
+            r["place"] = loc_names.get(r["loc_id"]) or (
+                "Unknown structure" if r["loc_kind"] == "structure" else str(r["loc_id"]))
+        r["ship_name"] = ship_names.get(r.get("ship_type_id")) if r.get("ship_type_id") else None
+        r["character_names"] = [names.get(x, str(x)) for x in r.pop("cids")]
+        r.pop("cid", None)
+    return (mining.holdings_by_type(items) if known else None), rows, status
+
+
 def _mining_since_date(days, now=None):
     """First UTC date (YYYY-MM-DD) inside a trailing ``days``-day range."""
     if days is None:
@@ -3670,7 +3760,9 @@ def do_mining_summary(q):
     except Exception as e:  # noqa: BLE001
         print(f"[mining] couldn't load sales/listings: {type(e).__name__}: {e}", file=sys.stderr)
         sales, listed = {}, {}
-    flow = mining.pipeline(ledger, types, prices, sales, listed)
+    holdings, where, asset_status = _mining_holdings(
+        acct, chars, set(type_ids), types, prices, system_names)
+    flow = mining.pipeline(ledger, types, prices, sales, listed, holdings)
     status = []
     for c in chars:
         cid = c["character_id"]
@@ -3679,8 +3771,10 @@ def do_mining_summary(q):
             "has_scope": _char_has_mining_scope(c),
             "last_obs": (ledger["chars"].get(str(cid)) or {}).get("last_obs"),
             "health": _MINING_HEALTH.get(cid),
+            "assets": asset_status.get(cid),
         })
-    return {**summary, "pipeline": flow, "status": status, "days": days_key,
+    return {**summary, "pipeline": flow, "locations": where, "status": status,
+            "days": days_key,
             "kind_labels": mining.KIND_LABELS}
 
 

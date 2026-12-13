@@ -3310,3 +3310,4 @@
   .mine-dot { display:inline-block; margin-right:8px; vertical-align:middle; }
   .mine-extra { color:var(--yellow); font-size:11px; }
   .mine-more { margin:8px 0 6px; padding:4px 10px; font-size:12px; }
+  .mine-risk { color:#e8904a; font-weight:600; }

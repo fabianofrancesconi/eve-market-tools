@@ -19,8 +19,18 @@ const _MINE_KIND_ORDER=["ore","moon","ice","gas"];
 const _MINE_KIND_COLOR={ore:"#2fa4dc", moon:"#b88f2c", ice:"#9d72e8", gas:"#4ea656"};
 const _MINE_INK={axis:"#5a7a95", grid:"#1f3044", fg:"#c8d8e8", surface:"#162130"};
 // Where the mining went — the app's stage colours (sold green, listed violet),
-// with a neutral gray for the unsold remainder.
-const _MINE_FLOW=[["sold","Sold","#4ea656"],["listed","On market","#9d72e8"],["unsold","Unsold","#6b8399"]];
+// orange for cargo at risk in a ship's hold, blue for stock resting in a hangar,
+// and a neutral gray for the remainder (validated for CVD on the dark panel).
+const _MINE_FLOW=[["sold","Sold","#4ea656"],["listed","On market","#9d72e8"],
+                  ["transit","In transit","#d0742c"],["stored","Stored","#2fa4dc"],
+                  ["other","Other","#6b8399"]];
+const _MINE_FLOW_TIP={
+  sold:"Sold since you first mined it, at what buyers actually paid",
+  listed:"In your open sell orders right now",
+  transit:"In a ship's hold (cargo, ore hold, fleet hangar), at risk while undocked",
+  stored:"Resting in a station or structure hangar (including containers)",
+  other:"Not sold, listed or found in your assets: reprocessed, compressed, used in a build, moved to a corp hangar, lost, or not visible yet (assets lag up to an hour)",
+};
 
 // View settings survive a reload (server pref ``mine_view``).
 const _MINE_SAVED_KEYS=["days","sort","dir"];
@@ -153,8 +163,8 @@ function renderMining(){
              multi?`${_mineRate(t.isk_per_char_hour)} per character`:"measured sessions only",
              "Value of the timed mining divided by the time it took.")}
       ${read("Sold", fmtISK(flow.sold_isk||0), "",
-             `${fmtISK(flow.listed_isk||0)} on market · ${fmtISK(flow.unsold_isk||0)} unsold`,
-             "All time, since mining tracking started: what buyers actually paid for your mined resources (before tax and broker fees), what's listed now and what's left, both at Jita sell.")}
+             `${fmtISK(flow.listed_isk||0)} on market`+((flow.transit_isk||0)>0?` · <span class="mine-risk">${fmtISK(flow.transit_isk)} in transit</span>`:""),
+             "All time, since mining tracking started: what buyers actually paid for your mined resources (before tax and broker fees). On market and in transit are valued at Jita sell.")}
     </div>`;
 
   const kindsPresent=_MINE_KIND_ORDER.filter(k=>(d.daily||[]).some(x=>(x.by_kind||{})[k]>0));
@@ -241,23 +251,29 @@ function _mineFlowHtml(p){
   const t=p.totals||{};
   const since=p.since?new Date(p.since+"T00:00:00Z").toLocaleDateString(undefined,{timeZone:"UTC", day:"numeric", month:"short", year:"numeric"}):"";
   // Value view (ISK) for the headline bar: sold at what buyers paid, the rest at Jita sell.
-  const legend=_MINE_FLOW.map(([k,l,c])=>`<span class="mine-flow-key"><span class="mine-swatch" style="background:${c}"></span>${l}
+  const known=p.holdings_known!==false;
+  const flowKeys=known?_MINE_FLOW:_MINE_FLOW.filter(([k])=>k!=="transit"&&k!=="stored");
+  const legend=flowKeys.map(([k,l,c])=>`<span class="mine-flow-key" data-tip="${authEsc(_MINE_FLOW_TIP[k])}"><span class="mine-swatch" style="background:${c}"></span>${known||k!=="other"?l:"Unsold"}
       <b>${fmtISK(t[k+"_isk"]||0)}</b></span>`).join("");
+  const parts=r=>({sold:r.sold_isk, listed:r.listed_isk, transit:r.transit_isk, stored:r.stored_isk, other:r.other_isk});
   const rows=(p.types||[]).slice();
   const shown=MINE.flowAll?rows:rows.slice(0,10);
   return `<section class="stats-card" id="mine-flow">
     <div class="stats-card-head"><h3>Where it went</h3>
-      <span class="stats-card-note">all time, since ${since}: sold at what buyers paid; on market and unsold at Jita sell</span></div>
-    ${_mineFlowBar({sold:t.sold_isk, listed:t.listed_isk, unsold:t.unsold_isk},
-                   (t.sold_isk||0)+(t.listed_isk||0)+(t.unsold_isk||0), true)}
+      <span class="stats-card-note">all time, since ${since}: sold at what buyers paid, everything else at Jita sell</span></div>
+    ${_mineFlowBar(parts(t), (t.sold_isk||0)+(t.listed_isk||0)+(t.unsold_isk||0), true)}
     <div class="mine-flow-legend">${legend}</div>
+    ${known?"":`<div class="sum-none">Couldn't read your assets, so what's unsold isn't split into in transit and stored.</div>`}
     <div class="stats-table-wrap"><table class="ledger-table stats-table">
       <thead><tr><th class="lg-item">Resource</th><th class="num">Mined</th>
         <th class="num" data-tip="Units sold since you first mined it, capped at what you mined">Sold</th>
         <th class="num" data-tip="What buyers paid, before sales tax and broker fees">Received</th>
         <th class="num" data-tip="Your average sale price vs. the current Jita sell price">Avg sale</th>
-        <th class="num">On market</th><th class="num">Unsold</th>
-        <th class="num" data-tip="Current Jita sell value of what's on the market plus what's unsold">Still to sell</th>
+        <th class="num" data-tip="${authEsc(_MINE_FLOW_TIP.listed)}">On market</th>
+        ${known?`<th class="num" data-tip="${authEsc(_MINE_FLOW_TIP.transit)}">In transit</th>
+        <th class="num" data-tip="${authEsc(_MINE_FLOW_TIP.stored)}">Stored</th>`:""}
+        <th class="num" data-tip="${authEsc(known?_MINE_FLOW_TIP.other:"Mined, not sold and not listed")}">${known?"Other":"Unsold"}</th>
+        <th class="num" data-tip="Current Jita sell value of everything not sold yet">Still to sell</th>
         <th class="mine-flow-col">Split (units)</th></tr></thead>
       <tbody>${shown.map(r=>{
         const vs=(r.avg_sale_price&&r.price)?(r.avg_sale_price/r.price-1):null;
@@ -270,12 +286,45 @@ function _mineFlowHtml(p){
         <td class="num">${r.avg_sale_price==null?"—":fmtISK(r.avg_sale_price)}${vs==null?"":
           `<span class="lg-dimval"> (${vs>=0?"+":""}${Math.round(vs*100)}%)</span>`}</td>
         <td class="num">${r.listed_units?fmtNum(r.listed_units):"—"}</td>
-        <td class="num">${r.unsold_units?fmtNum(r.unsold_units):"—"}</td>
+        ${known?`<td class="num ${r.transit_units?"mine-risk":""}">${r.transit_units?fmtNum(r.transit_units):"—"}</td>
+        <td class="num">${r.stored_units?fmtNum(r.stored_units):"—"}</td>`:""}
+        <td class="num lg-dimval">${(known?r.other_units:r.unsold_units)?fmtNum(known?r.other_units:r.unsold_units):"—"}</td>
         <td class="num lg-dimval">${fmtISK((r.listed_isk||0)+(r.unsold_isk||0))}</td>
-        <td class="mine-flow-col">${_mineFlowBar({sold:r.sold_units, listed:r.listed_units, unsold:r.unsold_units}, r.mined_units)}</td>
+        <td class="mine-flow-col">${_mineFlowBar({sold:r.sold_units, listed:r.listed_units,
+          transit:r.transit_units, stored:r.stored_units, other:r.other_units}, r.mined_units)}</td>
       </tr>`;}).join("")}</tbody>
     </table></div>
     ${rows.length>10?`<button class="secondary mine-more" id="mine-flow-toggle">${MINE.flowAll?"Show top 10":`Show all ${rows.length}`}</button>`:""}
+  </section>${known?_mineWhereHtml(MINE.data.locations||[], MINE.data.status||[]):""}`;
+}
+
+// ── where it is: one row per ship hold (in transit) or hangar (stored) ───────
+function _mineWhereHtml(rows, status){
+  const asOf=status.map(s=>s.assets&&s.assets.as_of).filter(Boolean);
+  const oldest=asOf.length?Math.min(...asOf):null;
+  const note=`your mined resources still in your assets${oldest?`, as of ${_mineWhen(oldest)} (EVE refreshes assets about hourly)`:""}`;
+  if(!rows.length) return `<section class="stats-card"><div class="stats-card-head"><h3>Where it is</h3>
+      <span class="stats-card-note">${note}</span></div>
+      <div class="sum-none">None of your mined resources is in your assets right now.</div></section>`;
+  const place=r=>{
+    if(!r.in_ship) return `<span class="mine-swatch mine-dot" style="background:#2fa4dc"></span>${authEsc(r.place)}`;
+    const where=r.undocked?`in space, ${authEsc(r.place)}`:`docked at ${authEsc(r.place)}`;
+    return `<span class="mine-swatch mine-dot" style="background:#d0742c"></span>${authEsc(r.ship_name||"Ship")} hold <span class="lg-dimval">· ${where}</span>`;
+  };
+  return `<section class="stats-card">
+    <div class="stats-card-head"><h3>Where it is</h3><span class="stats-card-note">${note}</span></div>
+    <div class="stats-table-wrap"><table class="ledger-table stats-table">
+      <thead><tr><th class="lg-item">Location</th><th>Status</th><th class="lg-item">Character</th>
+        <th class="num">Volume</th><th class="num">Value</th><th class="lg-item">Resources</th></tr></thead>
+      <tbody>${rows.map(r=>`<tr>
+        <td class="lg-item" title="${authEsc(r.in_ship?`${r.ship_name||"Ship"} hold, ${r.undocked?"in space, ":"docked at "}${r.place}`:r.place)}">${place(r)}</td>
+        <td>${r.in_ship?(r.undocked?`<span class="mine-risk">⚠ In transit, undocked</span>`:"In transit, docked"):"Stored"}</td>
+        <td class="lg-item">${authEsc((r.character_names||[]).join(", "))}</td>
+        <td class="num lg-dimval">${_mineM3(r.m3)}</td>
+        <td class="num">${fmtISK(r.isk)}</td>
+        <td class="lg-item lg-dimval">${(r.resources||[]).slice(0,4).map(x=>`${authEsc(x.name)} ×${fmtNum(x.units)}`).join(", ")}${(r.resources||[]).length>4?` +${r.resources.length-4}`:""}</td>
+      </tr>`).join("")}</tbody>
+    </table></div>
   </section>`;
 }
 function _mineKindDot(k){
@@ -372,7 +421,7 @@ function _mineSystemsHtml(systems){
     if(e.target.closest&&e.target.closest("#mine-refresh")){ loadMining(true); return; }
     if(e.target.closest&&e.target.closest("#mine-relogin")){ if(typeof doLogin==="function") doLogin(); return; }
     const fl=e.target.closest&&e.target.closest("#mine-flow-toggle");
-    if(fl){ MINE.flowAll=!MINE.flowAll; $("#mine-flow").outerHTML=_mineFlowHtml(MINE.data.pipeline); return; }
+    if(fl){ MINE.flowAll=!MINE.flowAll; renderMining(); return; }
     const th=e.target.closest&&e.target.closest(".mine-table th[data-sort]");
     if(th && MINE.data){
       const col=th.dataset.sort;

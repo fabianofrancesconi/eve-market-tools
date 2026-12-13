@@ -49,6 +49,7 @@ window. Everything else here is pure: no I/O apart from ``resolve_type_info``.
 from datetime import datetime, timezone
 from pathlib import Path
 
+import sso_core
 from lp_core import ESI, HEADERS, load_json, save_json
 
 LEDGER_VERSION = 1
@@ -259,7 +260,92 @@ def _day_start(date):
     return datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
 
 
-def pipeline(ledger, types, prices, sales, listed):
+def holdings_from_assets(assets, type_ids, cid):
+    """Where one character's mined resources physically are, from its assets.
+
+    Returns one entry per asset stack of a mined type::
+
+        {cid, type_id, units, loc_id, loc_kind, in_ship, ship_item_id,
+         ship_type_id, undocked}
+
+    ``loc_kind`` is where the outermost item sits: "station", "structure",
+    "space" (a solar system: an undocked ship) or "unknown". ``in_ship`` means
+    the stack is in a ship's hold (cargo, ore hold, fleet hangar …) somewhere in
+    its container chain, i.e. *in transit*. ``undocked`` means that ship is in
+    space, where it can be lost."""
+    by_id = {a["item_id"]: a for a in assets or [] if a.get("item_id") is not None}
+    out = []
+    for a in assets or []:
+        if a.get("type_id") not in type_ids or not a.get("quantity"):
+            continue
+        cur, ship, depth = a, None, 0
+        while True:
+            parent = by_id.get(cur.get("location_id"))
+            if (ship is None and parent is not None
+                    and cur.get("location_flag") in sso_core.CARGO_FLAGS):
+                ship = parent
+            if parent is None or depth > 12:
+                break
+            cur, depth = parent, depth + 1
+        lt = cur.get("location_type")
+        loc_kind = {"station": "station", "solar_system": "space",
+                    "item": "structure"}.get(lt, "unknown")
+        out.append({
+            "cid": int(cid), "type_id": a["type_id"], "units": int(a["quantity"]),
+            "loc_id": cur.get("location_id"), "loc_kind": loc_kind,
+            "in_ship": ship is not None,
+            "ship_item_id": ship.get("item_id") if ship else None,
+            "ship_type_id": ship.get("type_id") if ship else None,
+            "undocked": ship is not None and loc_kind == "space",
+        })
+    return out
+
+
+def holdings_by_type(items):
+    """{type_id: {"transit": units, "stored": units}} summed over characters."""
+    out = {}
+    for h in items or []:
+        t = out.setdefault(h["type_id"], {"transit": 0, "stored": 0})
+        t["transit" if h["in_ship"] else "stored"] += h["units"]
+    return out
+
+
+def locations(items, types, prices):
+    """Mined resources grouped by where they are: one row per ship hold (in
+    transit) or per station / structure (stored). Names are filled in by the
+    caller; rows carry the ids it needs. Ships first, at-risk (undocked) first,
+    then by value."""
+    groups = {}
+    for h in items or []:
+        key = (f"ship:{h['ship_item_id']}" if h["in_ship"]
+               else f"{h['loc_kind']}:{h['loc_id']}")
+        g = groups.setdefault(key, {
+            "key": key, "loc_id": h["loc_id"], "loc_kind": h["loc_kind"],
+            "in_ship": h["in_ship"], "undocked": h["undocked"],
+            "ship_type_id": h["ship_type_id"], "cid": h["cid"], "cids": set(),
+            "units": 0, "m3": 0.0, "isk": 0.0, "res": {}})
+        info = types.get(h["type_id"]) or {}
+        m3 = h["units"] * float(info.get("volume") or 0.0)
+        isk = h["units"] * float(prices.get(h["type_id"]) or 0.0)
+        g["cids"].add(h["cid"])
+        g["units"] += h["units"]
+        g["m3"] += m3
+        g["isk"] += isk
+        r = g["res"].setdefault(h["type_id"], {"type_id": h["type_id"],
+                                               "name": info.get("name") or str(h["type_id"]),
+                                               "units": 0, "isk": 0.0})
+        r["units"] += h["units"]
+        r["isk"] += isk
+    rows = []
+    for g in groups.values():
+        res = sorted(g.pop("res").values(), key=lambda r: -r["isk"])
+        g["cids"] = sorted(g["cids"])
+        rows.append({**g, "resources": res})
+    rows.sort(key=lambda r: (not r["in_ship"], not r["undocked"], -r["isk"]))
+    return rows
+
+
+def pipeline(ledger, types, prices, sales, listed, holdings=None):
     """Where the mined resources went: sold, on the market, or still unsold.
 
     All time, per resource. ``sales`` is the account's wallet sell ledger
@@ -268,8 +354,15 @@ def pipeline(ledger, types, prices, sales, listed):
     every item). Sales only count from the first day that resource was mined, so
     older trades of the same item don't show up as selling your mining.
 
+    ``holdings`` ({type_id: {transit, stored}}, see holdings_by_type) splits
+    what's not sold or listed into *in transit* (in a ship's hold, at risk) and
+    *stored* (resting in a station or structure). Whatever is left is *other*:
+    reprocessed, compressed, used in a build, given away, lost, or simply not
+    visible yet (assets lag by up to an hour). Without holdings (no asset
+    access) it all stays in *other*.
+
     Sold ISK is what buyers actually paid (before sales tax and broker fees).
-    Listed and unsold stock is valued at the current hub price, an estimate.
+    Everything else is valued at the current hub price, an estimate.
     The same item bought or looted elsewhere can't be told apart from mined
     stock, so sold + listed is capped at what was mined (sold ISK pro rata), and
     ``extra_units`` reports the excess."""
@@ -290,9 +383,17 @@ def pipeline(ledger, types, prices, sales, listed):
         sold_units = sum(int(f.get("units") or 0) for f in fills)
         sold_isk = sum(int(f.get("units") or 0) * float(f.get("price") or 0.0) for f in fills)
         listed_units = int((listed or {}).get(str(tid)) or 0)
+        held = (holdings or {}).get(tid) or {}
+        transit_units = int(held.get("transit") or 0)
+        stored_units = int(held.get("stored") or 0)
+        # Capped in this order, so the rarest/most actionable states win: what
+        # sold, what's listed, what's at risk in a hold, what's safely stored.
         sold_c = min(sold_units, units)
         listed_c = min(listed_units, units - sold_c)
-        unsold = units - sold_c - listed_c
+        transit_c = min(transit_units, units - sold_c - listed_c)
+        stored_c = min(stored_units, units - sold_c - listed_c - transit_c)
+        other = units - sold_c - listed_c - transit_c - stored_c
+        unsold = transit_c + stored_c + other
         rows.append({
             "type_id": tid, "name": info.get("name") or str(tid),
             "kind": info.get("kind") or KIND_ORE, "since": first[tid],
@@ -304,15 +405,21 @@ def pipeline(ledger, types, prices, sales, listed):
             "avg_sale_price": _ratio(sold_isk, sold_units), "price": p or None,
             "listed_units": listed_c, "listed_isk": listed_c * p,
             "unsold_units": unsold, "unsold_isk": unsold * p,
+            "transit_units": transit_c, "transit_isk": transit_c * p,
+            "stored_units": stored_c, "stored_isk": stored_c * p,
+            "other_units": other, "other_isk": other * p,
             "sold_share": _ratio(sold_c, units),
-            "extra_units": max(0, sold_units + listed_units - units),
+            "extra_units": max(0, sold_units + listed_units + transit_units
+                               + stored_units - units),
             "last_sale": max((f["ts"] for f in fills), default=None),
         })
     rows.sort(key=lambda r: -(r["mined_isk"] or r["mined_units"]))
     since_all = min(first.values()) if first else None
     tot = {k: sum(r[k] for r in rows) for k in
-           ("mined_isk", "sold_isk", "listed_isk", "unsold_isk")}
-    return {"since": since_all, "totals": tot, "types": rows}
+           ("mined_isk", "sold_isk", "listed_isk", "unsold_isk",
+            "transit_isk", "stored_isk", "other_isk")}
+    return {"since": since_all, "totals": tot, "types": rows,
+            "holdings_known": holdings is not None}
 
 
 def _union_hours(intervals):

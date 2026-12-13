@@ -69,7 +69,9 @@ the EVE University wiki.
 ### Mining tracker
 Keeps your characters' mining ledgers for good: ESI forgets after 30 days, this tab
 doesn't. It estimates what you mined at the Jita sell price, shows **where it
-went** (sold, at what buyers actually paid; on the market now; or still unsold),
+went** (sold, at what buyers actually paid; on the market now; **in transit** in a
+ship's hold, flagged when the ship is undocked; or **stored** in a hangar, with a
+table of which station or structure holds what),
 and **measures how long it took**. The server reads each ledger every time EVE refreshes it (about
 every 10 minutes), and the quantities that grow between two reads become timed
 mining ticks, grouped into sessions. That gives a real ISK/hour per session, per

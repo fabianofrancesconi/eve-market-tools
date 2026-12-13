@@ -1,0 +1,375 @@
+"""Mining location finder (mining_sites.py + the /api/mining/sites glue)."""
+import importlib.util
+import json
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(_ROOT))
+import mining_sites as ms  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location("lp_web_sites", _ROOT / "lp-web.py")
+lp_web = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(lp_web)
+
+# A tiny map: Jita(0.95 Caldari) - A(0.5 Caldari, borders low) - L(0.3 low Caldari)
+#             Jita - Ice(0.6, "Ahtulaima", on the Caldari ice list) - N(-0.6 null, Delve)
+JITA, A, L, ICE, N, FAR = 30000142, 1, 2, 3, 4, 5
+WORLD = {
+    "systems": {
+        JITA: {"n": "Jita", "r": 10, "s": 0.946, "f": 500001},
+        A: {"n": "Alpha", "r": 10, "s": 0.52, "f": 500001},
+        L: {"n": "Lowly", "r": 11, "s": 0.31, "f": 500001},
+        ICE: {"n": "Ahtulaima", "r": 10, "s": 0.61, "f": 500001},
+        N: {"n": "Nully", "r": 12, "s": -0.62, "f": None},
+        FAR: {"n": "Faraway", "r": 10, "s": 0.9, "f": 500001},
+    },
+    "regions": {10: "The Forge", 11: "Black Rise", 12: "Delve"},
+    "adj": {JITA: [A, ICE], A: [JITA, L], L: [A], ICE: [JITA, N], N: [ICE, FAR], FAR: [N]},
+}
+ALL = {"high", "low", "null"}
+
+
+class TestSecurity:
+    @pytest.mark.parametrize("true_sec,shown", [
+        (0.946, 0.9), (0.45, 0.5), (0.449, 0.4), (0.03, 0.1), (0.0, 0.0), (-0.62, -0.6)])
+    def test_display_sec(self, true_sec, shown):
+        assert ms.display_sec(true_sec) == shown
+
+    def test_space_bands(self):
+        assert ms.space_of(0.45) == "high"
+        assert ms.space_of(0.01) == "low"
+        assert ms.space_of(0.0) == "null"
+
+
+class TestGraph:
+    def test_bfs_counts_jumps(self):
+        d = ms.bfs(WORLD["adj"], JITA, 3)
+        assert d == {JITA: 0, A: 1, ICE: 1, L: 2, N: 2, FAR: 3}
+
+    def test_bfs_respects_limit_and_filter(self):
+        assert FAR not in ms.bfs(WORLD["adj"], JITA, 2)
+        hs = ms.bfs(WORLD["adj"], JITA, 5,
+                    allow=lambda s: ms.space_of(WORLD["systems"][s]["s"]) == "high")
+        assert FAR not in hs          # only reachable through null-sec
+        assert L not in hs
+
+
+class TestSpawnRules:
+    def _names(self, res, source=None):
+        return [r["name"] for r in res if source is None or r["source"] == source]
+
+    def test_caldari_highsec_belts(self):
+        sys_ = {"n": "X", "s": 0.95}
+        assert self._names(ms.expected_resources(sys_, ms.CALDARI, "The Forge"), "belt") == \
+            ["Veldspar", "Scordite"]                                  # 1.0–0.9: no Pyroxeres
+        res = ms.expected_resources({"n": "X", "s": 0.62}, ms.CALDARI, "The Forge")
+        assert self._names(res, "belt") == ["Veldspar", "Scordite", "Pyroxeres", "Plagioclase"]
+        assert set(self._names(res, "rare")) == {"Omber", "Kernite"}
+
+    def test_gallente_highsec_has_plagioclase_not_pyroxeres(self):
+        res = ms.expected_resources({"n": "X", "s": 0.85}, ms.GALLENTE, "Sinq Laison")
+        assert "Plagioclase" in self._names(res, "belt")
+        assert "Pyroxeres" not in self._names(res)
+
+    def test_border_05_gets_rare_border_ores(self):
+        res = ms.expected_resources({"n": "X", "s": 0.5}, ms.CALDARI, "The Forge", borders_low=True)
+        assert {"Mordunium", "Ducinium", "Eifyrium", "Ytirium"} <= set(self._names(res, "rare"))
+        res = ms.expected_resources({"n": "X", "s": 0.5}, ms.CALDARI, "The Forge", borders_low=False)
+        assert "Ducinium" not in self._names(res)
+
+    def test_caldari_lowsec(self):
+        res = ms.expected_resources({"n": "X", "s": 0.3}, ms.CALDARI, "Black Rise")
+        assert self._names(res, "belt") == ["Kernite", "Pyroxeres"]
+        assert "Gneiss" in self._names(res, "anomaly")
+        assert "Mordunium" in self._names(res, "rare")
+        res = ms.expected_resources({"n": "X", "s": 0.15}, ms.CALDARI, "Black Rise", fw=True)
+        assert "Hedbergite" in self._names(res, "belt")
+        assert "Mordunium" not in self._names(res)                    # not in FW space
+
+    def test_nullsec_by_region_class(self):
+        # Delve is class G: ≤0.0 Kernite, ≤-0.4 Pyroxeres, ≤-0.6 Bistot
+        res = ms.expected_resources({"n": "X", "s": -0.62}, None, "Delve")
+        assert self._names(res, "belt") == ["Kernite", "Pyroxeres", "Bistot"]
+        res = ms.expected_resources({"n": "X", "s": -0.85}, None, "Pure Blind")   # J
+        assert self._names(res, "belt") == ["Pyroxeres", "Bistot", "Mercoxit"]
+
+    def test_ice_fields_from_the_list(self):
+        res = ms.expected_resources({"n": "Ahtulaima", "s": 0.61}, ms.CALDARI, "The Forge")
+        assert self._names(res, "ice") == ["White Glaze"]
+        assert ms.ICE_QUARTER["Ahtulaima"] == ms.CALDARI
+        assert not self._names(ms.expected_resources({"n": "Jita", "s": 0.95}, ms.CALDARI,
+                                                     "The Forge"), "ice")
+
+    def test_ice_lists_are_complete(self):
+        assert {q: len(v.split()) for q, v in ms.ICE_SYSTEMS.items()} == \
+            {ms.AMARR: 53, ms.CALDARI: 34, ms.GALLENTE: 41, ms.MINMATAR: 29}
+        assert ms.ICE_QUARTER["Faspera"] == ms.AMARR                   # Ammatar list
+
+    def test_region_quarter_fallback(self):
+        systems = {1: {"r": 7, "f": 500004}, 2: {"r": 7, "f": 500004}, 3: {"r": 7, "f": 500006}}
+        rq = ms.region_quarters(systems)
+        assert ms.quarter_of(systems[3], rq) == ms.GALLENTE
+
+
+class TestEvidence:
+    TYPES = {
+        46689: {"name": "Concentrated Veldspar", "group_name": "Veldspar", "kind": "ore"},
+        16265: {"name": "White Glaze", "group_name": "Ice", "kind": "ice"},
+        34: {"name": "Tritanium", "kind": None},
+    }
+
+    def test_variants_fold_into_the_ore(self):
+        ev = ms.ledger_evidence([("2026-12-01", A, 46689, 100), ("2026-12-03", A, 46689, 50),
+                                 ("2026-12-13", ICE, 16265, 38), ("2026-12-13", A, 34, 9)],
+                                self.TYPES)
+        assert ev[A]["Veldspar"]["units"] == 150 and ev[A]["Veldspar"]["last"] == "2026-12-03"
+        assert ev[ICE]["White Glaze"]["units"] == 38
+        assert "Tritanium" not in ev[A]
+
+
+class TestDanger:
+    def test_quiet_high_sec_is_afk_safe(self):
+        d = ms.danger(0.9)
+        assert d["level"] == "afk" and "no recent kills" in d["reasons"]
+
+    def test_gank_system(self):
+        d = ms.danger(0.5, borders_low=True, miner_losses=6, kills_24h=10, hours_sampled=24)
+        assert d["level"] in ("danger", "extreme")
+        assert any("6 mining ships killed" in r for r in d["reasons"])
+
+    def test_low_sec_floor(self):
+        assert ms.danger(0.4)["level"] == "alert"
+        assert ms.danger(0.1, miner_losses=3)["level"] in ("danger", "extreme")
+
+    def test_null_with_losses_is_extreme(self):
+        assert ms.danger(-0.5, miner_losses=4, kills_24h=20, jumps_per_hour=300)["level"] == "extreme"
+
+    def test_monotonic_in_losses(self):
+        scores = [ms.danger(0.7, miner_losses=n)["score"] for n in range(6)]
+        assert scores == sorted(scores) and scores[-1] > scores[0]
+
+    def test_partial_sampling_is_labelled(self):
+        d = ms.danger(0.7, kills_24h=2, hours_sampled=5)
+        assert any("5h sampled" in r for r in d["reasons"])
+
+
+class TestSystemStats:
+    def test_ingest_dedupes_and_aggregates(self):
+        store, keep = {}, {A, L}
+        now = 1_800_000_000
+        assert ms.ingest_system_stats(store, "kills", [
+            {"system_id": A, "ship_kills": 3, "pod_kills": 1},
+            {"system_id": 999, "ship_kills": 5, "pod_kills": 0}], now, keep)
+        assert not ms.ingest_system_stats(store, "kills", [], now, keep)      # same stamp
+        ms.ingest_system_stats(store, "kills", [{"system_id": A, "ship_kills": 2}], now + 3600, keep)
+        ms.ingest_system_stats(store, "jumps", [{"system_id": L, "ship_jumps": 40}], now, keep)
+        ms.ingest_system_stats(store, "jumps", [{"system_id": L, "ship_jumps": 20}], now + 3600, keep)
+        stats, hours = ms.system_stats(store, now + 3600)
+        assert stats[A]["kills_24h"] == 5 and stats[A]["pods_24h"] == 1
+        assert 999 not in stats
+        assert stats[L]["jumps_per_hour"] == pytest.approx(30)
+        assert hours == 2
+
+    def test_prunes_after_a_week(self):
+        store = {}
+        t0 = 1_800_000_000
+        ms.ingest_system_stats(store, "kills", [{"system_id": A, "ship_kills": 1}], t0, {A})
+        ms.ingest_system_stats(store, "kills", [{"system_id": A, "ship_kills": 1}],
+                               t0 + ms.WEEK_SECS + 7200, {A})
+        assert len(store["kills"]) == 1 and len(store["kill_hours"]) == 1
+
+
+class TestZkill:
+    def test_url_and_slim(self):
+        assert ms.zkill_url(("groupID", 463), 10000002) == \
+            "https://zkillboard.com/api/losses/groupID/463/regionID/10000002/pastSeconds/604800/"
+        slim = ms.slim_losses([{"killmail_id": 1, "solar_system_id": A, "killmail_time": "x",
+                                "victim": {"ship_type_id": 17478},
+                                "zkb": {"totalValue": 5.0, "npc": False}}, "junk"])
+        assert slim == [{"id": 1, "sys": A, "t": "x", "ship": 17478, "isk": 5.0, "npc": False}]
+
+    def test_losses_by_system(self):
+        now = time.mktime(time.strptime("2026-12-13T12:00:00", "%Y-%m-%dT%H:%M:%S"))
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.localtime(now - 3600))
+        old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.localtime(now - 10 * 86400))
+        losses = {10: [{"id": 1, "sys": A, "t": stamp, "npc": False},
+                       {"id": 2, "sys": A, "t": stamp, "npc": True},
+                       {"id": 3, "sys": A, "t": old, "npc": False}],
+                  11: [{"id": 1, "sys": A, "t": stamp, "npc": False}]}       # duplicate
+        here, near, npc = ms.losses_by_system(losses, now, WORLD["adj"])
+        assert here == {A: 1} and npc == {A: 1}
+        assert near == {JITA: 1, L: 1}
+
+
+class TestFinder:
+    def test_ranks_by_isk_per_hour_and_filters(self):
+        rows, _ = ms.find_sites(WORLD, JITA, 3, ALL, isk_m3={"White Glaze": 900, "Veldspar": 120,
+                                                             "Pyroxeres": 300},
+                                pace={"ore": 100_000, "ice": 40_000})
+        names = [r["name"] for r in rows]
+        assert names[0] == "Ahtulaima"               # 900 × 40k beats 300 × 100k
+        assert rows[0]["best"] == "White Glaze" and rows[0]["isk_h"] == pytest.approx(36e6)
+        assert set(names) == {"Jita", "Alpha", "Lowly", "Ahtulaima", "Nully", "Faraway"}
+
+    def test_resource_filter_and_spaces(self):
+        rows, _ = ms.find_sites(WORLD, JITA, 3, {"high"}, resource="White Glaze")
+        assert [r["name"] for r in rows] == ["Ahtulaima"]
+        rows, _ = ms.find_sites(WORLD, JITA, 3, {"low"})
+        assert [r["name"] for r in rows] == ["Lowly"]
+
+    def test_highsec_route_flag(self):
+        rows, _ = ms.find_sites(WORLD, JITA, 3, {"high"})
+        far = next(r for r in rows if r["name"] == "Faraway")
+        assert far["jumps"] == 3 and far["hs_jumps"] is None        # only via null
+        assert next(r for r in rows if r["name"] == "Alpha")["hs_jumps"] == 1
+
+    def test_ledger_evidence_adds_unpredicted_resources(self):
+        ev = {JITA: {"Fullerite-C50": {"units": 5, "last": "2026-12-10", "kind": "gas",
+                                       "type_id": 30375}}}
+        rows, _ = ms.find_sites(WORLD, JITA, 0, ALL, resource="Fullerite-C50", evidence=ev)
+        assert rows[0]["resources"][-1]["source"] == "mined"
+
+    def test_danger_inputs_flow_through(self):
+        losses = ({A: 3}, {JITA: 3}, {})
+        rows, _ = ms.find_sites(WORLD, JITA, 1, ALL, losses=losses,
+                                stats={A: {"kills_24h": 4}}, hours_sampled=24)
+        alpha = next(r for r in rows if r["name"] == "Alpha")
+        assert alpha["miner_losses"] == 3 and alpha["border"] is True
+        assert alpha["danger"]["score"] > next(r for r in rows if r["name"] == "Jita")["danger"]["score"]
+
+
+class TestMapLoad:
+    CSV = {
+        "mapSolarSystems": [["regionID", "solarSystemID", "solarSystemName", "security", "factionID"],
+                            ["10", "30000142", "Jita", "0.946", "500001"],
+                            ["10", "30000144", "Perimeter", "0.95", "500001"],
+                            ["11000001", "31000005", "J123", "-0.99", ""]],
+        "mapRegions": [["regionID", "regionName"], ["10", "The Forge"]],
+        "mapSolarSystemJumps": [["fromSolarSystemID", "toSolarSystemID"],
+                                ["30000142", "30000144"], ["30000144", "30000142"],
+                                ["30000144", "31000005"]],
+    }
+
+    def _stream(self, name):
+        return iter(self.CSV[name])
+
+    def test_build_skips_wormholes(self, tmp_path):
+        m = ms.load_map(tmp_path, self._stream)
+        assert set(m["systems"]) == {30000142, 30000144}
+        assert m["adj"][30000144] == [30000142]
+        assert m["systems"][30000142]["f"] == 500001
+
+    def test_cached_until_stale(self, tmp_path):
+        ms.load_map(tmp_path, self._stream)
+        assert ms.load_map(tmp_path, lambda n: (_ for _ in ()).throw(AssertionError))["regions"]
+        with pytest.raises(ValueError):
+            ms.load_map(tmp_path, lambda n: iter(()), now=time.time() + ms.MAP_TTL + 1)
+
+
+# ── glue ─────────────────────────────────────────────────────────────────────
+class _Resp:
+    def __init__(self, data, status=200, headers=None):
+        self._d, self.status_code, self.headers = data, status, headers or {}
+
+    def json(self):
+        return self._d
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import requests
+            raise requests.HTTPError(str(self.status_code))
+
+
+@pytest.fixture
+def glue(monkeypatch, tmp_path):
+    monkeypatch.setattr(lp_web.pg_store, "enabled", lambda: False)
+    monkeypatch.setattr(lp_web, "MINING_SYSSTATS_PATH", tmp_path / "s.json")
+    monkeypatch.setattr(lp_web, "MINING_ZKILL_PATH", tmp_path / "z.json")
+    monkeypatch.setattr(lp_web, "MINING_LEDGER_PATH", tmp_path / "l.json")
+    monkeypatch.setattr(lp_web, "MINING_STATE_PATH", tmp_path / "st.json")
+    monkeypatch.setattr(lp_web, "_SITES", {
+        "world": WORLD, "reach": frozenset(WORLD["systems"]), "fw": (time.time(), frozenset()),
+        "stats": None, "zkill": None, "zkill_queue": [], "zkill_thread": None, "zkill_last": 0.0})
+    monkeypatch.setattr(lp_web, "require_account", lambda: None)
+    monkeypatch.setattr(lp_web, "_poll_mining_account", lambda *a, **k: None)
+    monkeypatch.setattr(lp_web.mining, "resolve_type_info",
+                        lambda ids, *a: {16265: {"name": "White Glaze", "volume": 1000.0,
+                                                 "kind": "ice", "group_name": "Ice"},
+                                         1230: {"name": "Veldspar", "volume": 0.1, "kind": "ore",
+                                                "group_name": "Veldspar"}})
+    monkeypatch.setattr(lp_web, "_mining_prices", lambda ids, *a: {16265: 800_000.0, 1230: 12.0})
+    return tmp_path
+
+
+def test_sites_endpoint(glue, monkeypatch):
+    started = []
+    monkeypatch.setattr(lp_web.threading, "Thread",
+                        lambda **kw: type("T", (), {"start": lambda self: started.append(kw)})())
+    out = lp_web.do_mining_sites({"resource": ["White Glaze"], "jumps": ["2"]})
+    assert [r["name"] for r in out["rows"]] == ["Ahtulaima"]
+    assert out["rows"][0]["isk_m3"] == pytest.approx(800)
+    assert out["zkill"] == {"regions": 3, "pending": 3}           # all regions queued
+    assert started and started[0]["name"] == "mining-zkill"
+    assert {l["key"] for l in out["levels"]} == {"afk", "low", "alert", "danger", "extreme"}
+    assert "/api/mining/sites" in lp_web._GET_ROUTES
+
+
+def test_sites_endpoint_clamps_input(glue, monkeypatch):
+    monkeypatch.setattr(lp_web, "_zkill_losses", lambda rids: ({}, []))
+    out = lp_web.do_mining_sites({"jumps": ["99"], "space": ["bogus"]})
+    assert out["jumps"] == ms.MAX_JUMPS and out["spaces"] == ["high", "low", "null"]
+    out = lp_web.do_mining_sites({"jumps": ["x"]})
+    assert out["jumps"] == 5
+
+
+def test_zkill_worker_caches_and_backs_off(glue, monkeypatch):
+    calls = []
+
+    def get(url, headers=None, timeout=None):
+        calls.append((url, headers))
+        if "regionID/11/" in url:
+            return _Resp({}, status=500)
+        return _Resp([{"killmail_id": 9, "solar_system_id": A, "killmail_time": "t",
+                       "victim": {"ship_type_id": 17478}, "zkb": {"npc": False}}])
+    monkeypatch.setattr(lp_web.SESSION, "get", get)
+    monkeypatch.setattr(lp_web, "MINING_ZKILL_SPACING", 0)
+    lp_web._SITES["zkill_queue"] = [10, 11]
+    lp_web._SITES["zkill_thread"] = object()
+    lp_web._zkill_worker()
+    cache = json.loads((glue / "z.json").read_text())
+    assert len(cache["10"]["losses"]) == len(ms.ZKILL_FILTERS)
+    assert cache["11"]["err"] is True and cache["11"]["losses"] == []
+    assert "@" not in calls[0][1]["User-Agent"]                    # no personal contact
+    assert lp_web._SITES["zkill_thread"] is None
+    # a region in back-off is not refetched straight away, but is used
+    have, pending = lp_web._zkill_losses([10])
+    assert have[10] and pending == []
+
+
+def test_system_stats_sampler(glue, monkeypatch):
+    def get(url, headers=None, timeout=None):
+        hdr = {"Last-Modified": "Sun, 13 Dec 2026 11:00:00 GMT"}
+        if "system_kills" in url:
+            return _Resp([{"system_id": A, "ship_kills": 2, "pod_kills": 1}], headers=hdr)
+        return _Resp([{"system_id": A, "ship_jumps": 50}], headers=hdr)
+    monkeypatch.setattr(lp_web.SESSION, "get", get)
+    lp_web._sample_system_stats()
+    saved = json.loads((glue / "s.json").read_text())
+    assert list(saved["kills"].values()) == [{str(A): [2, 1]}]
+    stats, hours = ms.system_stats(saved, 1_797_166_800 + 60)
+    assert stats[A]["kills_24h"] == 2 and hours == 1
+
+
+def test_frontend_wiring():
+    html = (_ROOT / "static" / "index.html").read_text()
+    assert "/static/js/mining_sites.js" in html
+    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
+    assert "function renderMineSites" in js and "/api/mining/sites" in js
+    mining_js = (_ROOT / "static" / "js" / "mining.js").read_text()
+    assert '["sites","Find a location"]' in mining_js
+    assert "msiteApplyStored(s.mine_sites_view)" in (_ROOT / "static/js/init.js").read_text()
+    assert "mining_sites.py" in (_ROOT / "Dockerfile").read_text()

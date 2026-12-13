@@ -10,7 +10,7 @@
 // per-character / per-system tables. Estimates use the current Jita sell price;
 // sold figures are what buyers actually paid.
 
-let MINE = { data:null, loading:false, seq:0, days:"30", sort:"isk", dir:-1, err:null };
+let MINE = { data:null, loading:false, seq:0, days:"30", sort:"isk", dir:-1, err:null, view:"tracker" };
 let _mineChart=null, _mineChartRetry=0;
 
 const _MINE_RANGES=[["7","7d"],["30","30d"],["90","90d"],["365","1y"],["all","All"]];
@@ -33,7 +33,7 @@ const _MINE_FLOW_TIP={
 };
 
 // View settings survive a reload (server pref ``mine_view``).
-const _MINE_SAVED_KEYS=["days","sort","dir"];
+const _MINE_SAVED_KEYS=["days","sort","dir","view"];
 function _mineSaveView(){
   if(typeof setPref!=="function") return;
   const v={}; _MINE_SAVED_KEYS.forEach(k=>v[k]=MINE[k]);
@@ -44,14 +44,18 @@ function mineApplyStored(v){
   if(_MINE_RANGES.some(r=>r[0]===v.days)) MINE.days=v.days;
   if(typeof v.sort==="string") MINE.sort=v.sort;
   if(v.dir===1||v.dir===-1) MINE.dir=v.dir;
+  if(v.view==="tracker"||v.view==="sites") MINE.view=v.view;
 }
+const _MINE_VIEWS=[["tracker","Tracker"],["sites","Find a location"]];
+function _mineViewSeg(){ return _mineSeg("view", _MINE_VIEWS, MINE.view); }
 
 function mineOnEnterTab(){
   if(!AUTH.loggedIn){ renderMining(); return; }
+  if(MINE.view==="sites"){ if(!MSITE.data) msiteLoad(); else { renderMining(); msiteLoad(true); } return; }
   if(!MINE.data) loadMining(); else { renderMining(); loadMining(false, true); }
 }
 // Live stream: the server bumps the account when a new mining snapshot lands.
-function mineOnLivePush(){ if(ACTIVE_TAB==="mine" && AUTH.loggedIn) loadMining(false, true); }
+function mineOnLivePush(){ if(ACTIVE_TAB==="mine" && AUTH.loggedIn && MINE.view!=="sites") loadMining(false, true); }
 
 async function loadMining(refresh, quiet){
   const seq=++MINE.seq;
@@ -67,7 +71,7 @@ async function loadMining(refresh, quiet){
   if(seq!==MINE.seq) return;            // a newer request superseded this one
   MINE.loading=false;
   if(data){ MINE.data=data; MINE.err=null; } else if(!MINE.data){ MINE.err=err; }
-  if(ACTIVE_TAB==="mine") renderMining();
+  if(ACTIVE_TAB==="mine" && MINE.view!=="sites") renderMining();
 }
 
 // ── formatting ───────────────────────────────────────────────────────────────
@@ -127,11 +131,13 @@ function renderMining(){
     body.innerHTML=`<div class="sum-empty-note">Log in with EVE to track your mining. The ledger, ISK value and time spent mining come from your characters' mining ledger.</div>`;
     return;
   }
+  if(MINE.view==="sites" && typeof renderMineSites==="function"){ renderMineSites(); return; }
   const d=MINE.data;
   const head=`<div class="stats-head">
       <div class="stats-head-title">Mining
         <span class="stats-head-sub">what you mined, what it's worth, and how long it took</span></div>
       <div class="mine-ctrls">
+        ${_mineViewSeg()}
         ${_mineSeg("days", _MINE_RANGES, MINE.days)}
         <button id="mine-refresh" class="secondary mine-refresh" data-tip="Pull the mining ledger from EVE now (ESI refreshes it about every 10 minutes).">&#8635; Refresh</button>
       </div>
@@ -658,9 +664,17 @@ function _mineSellHtml(p){
     if(btn && btn.parentElement.dataset.group){
       const group=btn.parentElement.dataset.group, k=btn.dataset.k;
       if(MINE[group]===k) return;
-      MINE[group]=k; _mineSaveView(); loadMining();
+      MINE[group]=k; _mineSaveView();
+      if(group==="view"){
+        if(k==="sites"){ renderMining(); if(!MSITE.data) msiteLoad(); }
+        else if(!MINE.data) loadMining(); else renderMining();
+        return;
+      }
+      if(MINE.view==="sites") return;
+      loadMining();
       return;
     }
+    if(MINE.view==="sites") return;
     if(e.target.closest&&e.target.closest("#mine-refresh")){ loadMining(true); return; }
     const cp=e.target.closest&&e.target.closest(".mine-copy");
     if(cp){

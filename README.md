@@ -86,6 +86,21 @@ Mining the server couldn't time, from before tracking started or while it was do
 still counts in the totals and is converted to an estimated time at your measured
 pace for that kind of resource, so **Time mining** reads "measured + estimated".
 
+
+### Mining location finder
+
+The Mining tab's **Find a location** view lists every system within N jumps of
+Jita (5 by default, up to 15) in high-, low- and/or null-sec, with what it should
+hold, what that pays at *your* measured m³/hour, and a danger rating from
+**AFK-safe** to **Absolute danger**:
+
+- **What's there** is predicted from EVE University's spawn rules (belt ores by
+  security and empire, the empire ice-field list, Agency ore sites) because the
+  Agency has no API, and confirmed by your own mining ledger (✓ where you've mined it).
+- **Danger** combines security (0.5 border systems, low/null), mining ships killed in
+  the system and next door over the last 7 days (zKillboard), and ship kills and
+  traffic sampled hourly from ESI's public system statistics.
+
 ### Abyss guide
 A combat companion for Abyssal Deadspace. Pick your **Tier** and **Weather** to see
 the run's conditions — difficulty, the bonus/penalty and the damage type to exploit

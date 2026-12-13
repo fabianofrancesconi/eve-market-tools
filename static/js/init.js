@@ -186,6 +186,7 @@ async function loadSettings(){
       if(typeof statsApplyStored==="function") statsApplyStored(s.ind_stats_view);
       if(typeof abyApplyStored==="function") abyApplyStored(s.aby_state);
       if(typeof mineApplyStored==="function") mineApplyStored(s.mine_view);
+      if(typeof msiteApplyStored==="function") msiteApplyStored(s.mine_sites_view);
       // Restore the last-used tab saved server-side. A tab URL overrides this
       // just below; don't re-push history for either.
       if(s.active_tab==="arb") switchTab("arb", {url:false});

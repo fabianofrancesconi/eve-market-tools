@@ -3323,3 +3323,28 @@
   .mine-warn.high { color:#e8904a; }
   .mine-warn.low { color:var(--yellow); }
   .mine-ok { color:var(--green2); font-weight:600; }
+
+/* Mining → Find a location */
+  .msite-ctrls { display:flex; flex-wrap:wrap; gap:14px; align-items:center; margin:4px 0 10px; font-size:13px; }
+  .msite-ctrls label { display:flex; gap:6px; align-items:center; color:var(--dim); }
+  .msite-ctrls select { padding:3px 6px; }
+  .msite-status { font-size:12px; margin:0 0 8px; }
+  .msite-loading { color:var(--yellow); }
+  .msite-legend { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0 0 10px; font-size:12px; }
+  .msite-dg { display:inline-block; padding:2px 8px; border-radius:5px; font-size:12px; font-weight:600;
+    border:1px solid var(--line2); white-space:nowrap; }
+  .msite-dg b { font-weight:700; margin-left:3px; opacity:.85; }
+  .msite-dg-afk { color:#4ea656; border-color:rgba(78,166,86,.5); }
+  .msite-dg-low { color:#8fc25a; border-color:rgba(143,194,90,.45); }
+  .msite-dg-alert { color:#e0b43c; border-color:rgba(224,180,60,.5); }
+  .msite-dg-danger { color:#e8794a; border-color:rgba(232,121,74,.55); }
+  .msite-dg-extreme { color:#ff5a5a; border-color:rgba(255,90,90,.6); background:rgba(255,90,90,.08); }
+  .msite-sec { font-weight:700; }
+  .msite-src { font-size:11px; color:var(--dim); border:1px solid var(--line2); border-radius:4px; padding:0 5px; margin-left:4px; }
+  .msite-src-mined, .msite-mined { color:var(--green2); }
+  .msite-mined { font-size:11px; margin-left:4px; }
+  .msite-warn { color:#e8904a; }
+  .ledger-table td.msite-res { min-width:220px; max-width:340px; white-space:normal; }
+  .msite-ctrls, .msite-status, .msite-legend, .msite-note { padding:0 16px; }
+  .msite-how { text-decoration:underline dotted; cursor:help; }
+  .msite-note { font-size:11px; margin:8px 2px 0; max-width:900px; }

@@ -12,7 +12,7 @@ Three apps in one local server:
     python lp-web.py            # opens http://localhost:8765
     python lp-web.py --port 9000 --no-browser
 """
-__version__ = "1.162.3"
+__version__ = "1.163.0"
 
 import argparse
 import base64
@@ -56,6 +56,7 @@ import ind_core
 import ind_track
 import ind_research
 import mining
+import mining_sites
 import sso_core
 import pg_store
 from lp_core import (
@@ -3746,6 +3747,262 @@ def _mining_liquidity(type_ids, flow):
     return out
 
 
+# ── Mining location finder ───────────────────────────────────────────────────
+# Map from the SDE (cached a month), ESI's public kill/jump counts sampled every
+# hour into a 7-day window, and zKillboard's mining-ship losses per region (1h
+# cache). All global (not account data); only your ledger evidence and pace are
+# per account.
+MINING_SYSSTATS_PATH = CACHE_DIR / "mining_sysstats.json"
+MINING_ZKILL_PATH = CACHE_DIR / "mining_zkill.json"
+MINING_SYSSTATS_INTERVAL = 600
+MINING_ZKILL_TTL = 3600
+MINING_ZKILL_SPACING = 1.1       # seconds between zKillboard requests
+MINING_FW_TTL = 6 * 3600
+# zKillboard asks for a descriptive User-Agent; this one names the app only.
+ZKILL_HEADERS = {"User-Agent": f"eve-market-tools/{__version__} (mining location finder)",
+                 "Accept-Encoding": "gzip"}
+_SITES_LOCK = threading.Lock()
+_SITES = {"world": None, "reach": None, "fw": (0.0, frozenset()), "stats": None,
+          "zkill": None, "zkill_queue": [], "zkill_thread": None, "zkill_last": 0.0}
+
+
+def _glob_kv_load(key, path, default):
+    if pg_store.enabled():
+        return pg_store.kv_get(key, default)
+    return load_json(path, default)
+
+
+def _glob_kv_save(key, path, data):
+    if pg_store.enabled():
+        pg_store.kv_set(key, data)
+    else:
+        save_json(path, data)
+
+
+def _sites_world():
+    with _SITES_LOCK:
+        if _SITES["world"] is not None:
+            return _SITES["world"]
+    world = mining_sites.load_map(
+        CACHE_DIR, lambda name: ind_core._stream_csv_rows(SESSION, name))
+    reach = frozenset(mining_sites.bfs(world["adj"], mining_sites.JITA_SYSTEM_ID,
+                                       mining_sites.MAX_JUMPS + 1))
+    with _SITES_LOCK:
+        _SITES["world"], _SITES["reach"] = world, reach
+    return world
+
+
+def _sites_fw_systems():
+    now = time.time()
+    with _SITES_LOCK:
+        at, fw = _SITES["fw"]
+    if now - at < MINING_FW_TTL:
+        return fw
+    try:
+        r = SESSION.get(f"{ESI}/fw/systems/", headers=HEADERS, timeout=30)
+        r.raise_for_status()
+        fw = frozenset(x["solar_system_id"] for x in r.json())
+    except (requests.RequestException, ValueError, KeyError) as e:
+        print(f"[mining-sites] fw systems failed: {type(e).__name__}: {e}", file=sys.stderr)
+        at = now - MINING_FW_TTL + 600          # retry in 10 min
+    else:
+        at = now
+    with _SITES_LOCK:
+        _SITES["fw"] = (at, fw)
+    return fw
+
+
+def _sites_stats_store():
+    with _SITES_LOCK:
+        if _SITES["stats"] is None:
+            _SITES["stats"] = _glob_kv_load("mining_sysstats", MINING_SYSSTATS_PATH, None) or {}
+        return _SITES["stats"]
+
+
+def _sample_system_stats():
+    """Fold ESI's latest hourly kill and jump counts into the 7-day store."""
+    try:
+        _sites_world()
+    except Exception as e:  # noqa: BLE001
+        print(f"[mining-sites] map load failed: {type(e).__name__}: {e}", file=sys.stderr)
+        return
+    keep = _SITES["reach"]
+    store = _sites_stats_store()
+    changed = False
+    for kind, path in (("kills", "system_kills"), ("jumps", "system_jumps")):
+        try:
+            r = SESSION.get(f"{ESI}/universe/{path}/", headers=HEADERS, timeout=30)
+            r.raise_for_status()
+            stamp = _http_date_epoch(r.headers.get("Last-Modified")) or time.time()
+            with _SITES_LOCK:
+                changed |= mining_sites.ingest_system_stats(store, kind, r.json(), stamp, keep)
+        except (requests.RequestException, ValueError) as e:
+            print(f"[mining-sites] {path} failed: {type(e).__name__}: {e}", file=sys.stderr)
+    if changed:
+        with _SITES_LOCK:
+            snapshot = json.loads(json.dumps(store))
+        _glob_kv_save("mining_sysstats", MINING_SYSSTATS_PATH, snapshot)
+
+
+def _http_date_epoch(value):
+    if not value:
+        return None
+    try:
+        return email.utils.parsedate_to_datetime(value).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _bg_mining_sites_loop():
+    time.sleep(30)
+    while True:
+        try:
+            _sample_system_stats()
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(MINING_SYSSTATS_INTERVAL)
+
+
+def _sites_zkill_cache():
+    with _SITES_LOCK:
+        if _SITES["zkill"] is None:
+            _SITES["zkill"] = _glob_kv_load("mining_zkill", MINING_ZKILL_PATH, None) or {}
+        return _SITES["zkill"]
+
+
+def _zkill_fetch_region(region_id):
+    """Every mining-ship loss in a region over the last 7 days ([slim loss]),
+    or None if any request failed."""
+    out = []
+    for filt in mining_sites.ZKILL_FILTERS:
+        wait = MINING_ZKILL_SPACING - (time.time() - _SITES["zkill_last"])
+        if wait > 0:
+            time.sleep(wait)
+        _SITES["zkill_last"] = time.time()
+        try:
+            r = SESSION.get(mining_sites.zkill_url(filt, region_id),
+                            headers=ZKILL_HEADERS, timeout=30)
+            if r.status_code == 429:
+                time.sleep(min(60, float(r.headers.get("Retry-After") or 10)))
+                return None
+            r.raise_for_status()
+            out.extend(mining_sites.slim_losses(r.json()))
+        except (requests.RequestException, ValueError) as e:
+            print(f"[mining-sites] zkill {filt} region {region_id} failed: "
+                  f"{type(e).__name__}: {e}", file=sys.stderr)
+            return None
+    return out
+
+
+def _zkill_worker():
+    while True:
+        with _SITES_LOCK:
+            if not _SITES["zkill_queue"]:
+                _SITES["zkill_thread"] = None
+                return
+            region_id = _SITES["zkill_queue"][0]
+        losses = _zkill_fetch_region(region_id)
+        cache = _sites_zkill_cache()
+        with _SITES_LOCK:
+            _SITES["zkill_queue"].pop(0)
+            if losses is not None:
+                cache[str(region_id)] = {"at": time.time(), "losses": losses}
+            else:   # keep any older copy; back off before trying this region again
+                prev = cache.get(str(region_id)) or {"losses": []}
+                cache[str(region_id)] = {**prev, "at": time.time() - MINING_ZKILL_TTL + 300,
+                                         "err": True}
+            snapshot = json.loads(json.dumps(cache))
+        _glob_kv_save("mining_zkill", MINING_ZKILL_PATH, snapshot)
+
+
+def _zkill_losses(region_ids):
+    """({region_id: [loss]}, regions still loading). Stale or missing regions are
+    queued for the background fetcher; whatever is cached is used meanwhile."""
+    now = time.time()
+    cache = _sites_zkill_cache()
+    have, pending = {}, []
+    with _SITES_LOCK:
+        for rid in region_ids:
+            e = cache.get(str(rid))
+            if e:
+                have[rid] = e.get("losses") or []
+            if not e or now - e.get("at", 0) > MINING_ZKILL_TTL:
+                if rid not in _SITES["zkill_queue"]:
+                    _SITES["zkill_queue"].append(rid)
+                if not e:
+                    pending.append(rid)
+        if _SITES["zkill_queue"] and _SITES["zkill_thread"] is None:
+            t = threading.Thread(target=_zkill_worker, daemon=True, name="mining-zkill")
+            _SITES["zkill_thread"] = t
+            t.start()
+        queued = list(_SITES["zkill_queue"])
+    return have, [r for r in pending if r in queued]
+
+
+def do_mining_sites(q):
+    """Where to mine near Jita: systems within N jumps that should hold a
+    resource, with your ISK/hour there and a danger rating."""
+    acct = require_account()
+    resource = (q.get("resource", [""])[0] or "").strip() or None
+    try:
+        jumps = max(0, min(mining_sites.MAX_JUMPS, int(q.get("jumps", ["5"])[0])))
+    except ValueError:
+        jumps = 5
+    spaces = {s for s in (q.get("space", ["high,low,null"])[0] or "").split(",")
+              if s in ("high", "low", "null")} or {"high", "low", "null"}
+    world = _sites_world()
+    origin = mining_sites.JITA_SYSTEM_ID
+
+    with _mining_lock(acct):
+        ledger = _load_mining_ledger(acct)
+    ledger_types = mining.type_ids_in(ledger)
+    types = mining.resolve_type_info(
+        set(ledger_types) | set(mining_sites.RESOURCE_IDS.values()), SESSION, CACHE_DIR)
+    rows = []
+    for ch in ledger["chars"].values():
+        for key, units in (ch.get("rows") or {}).items():
+            date, sid, tid = mining.split_row_key(key)
+            rows.append((date, sid, tid, units))
+    evidence = mining_sites.ledger_evidence(rows, types)
+    pace = {k: v for k, v in mining.pace_by_kind(ledger["ticks"], types).items() if v}
+
+    names = dict(mining_sites.RESOURCE_IDS)
+    for by_name in evidence.values():
+        for name, e in by_name.items():
+            names.setdefault(name, e["type_id"])
+    prices = _mining_prices(sorted(set(names.values())))
+    isk_m3 = {}
+    for name, tid in names.items():
+        vol = float((types.get(tid) or {}).get("volume") or 0)
+        if prices.get(tid) and vol:
+            isk_m3[name] = prices[tid] / vol
+
+    dist = mining_sites.bfs(world["adj"], origin, jumps)
+    region_ids = sorted({world["systems"][s]["r"] for s in dist if s in world["systems"]})
+    region_losses, zk_pending = _zkill_losses(region_ids)
+    losses = mining_sites.losses_by_system(region_losses, time.time(), world["adj"])
+    store = _sites_stats_store()
+    with _SITES_LOCK:
+        stats, hours = mining_sites.system_stats(store, time.time())
+    found, _ = mining_sites.find_sites(
+        world, origin, jumps, spaces, resource, evidence, _sites_fw_systems(), losses,
+        stats, hours, isk_m3, pace)
+    return {
+        "origin": {"system_id": origin, "name": world["systems"][origin]["n"]},
+        "jumps": jumps, "spaces": sorted(spaces), "resource": resource,
+        "rows": found,
+        "resources": [{"name": n, "kind": mining_sites.resource_kind(n)
+                       if n in mining_sites.RESOURCE_IDS else
+                       (types.get(names[n]) or {}).get("kind", "ore"),
+                       "isk_m3": isk_m3.get(n), "mined": any(n in e for e in evidence.values())}
+                      for n in names],
+        "pace": pace,
+        "zkill": {"regions": len(region_ids), "pending": len(zk_pending)},
+        "stats_hours": hours,
+        "levels": [{"key": k, "label": lbl, "max": b} for b, k, lbl in mining_sites.DANGER_LEVELS],
+    }
+
+
 def do_mining_market(q):
     """One mined resource's market at a hub, for the Mining tab's pricing Call:
     exactly the tracker's sell analysis (live sell book + daily history), plus
@@ -5305,6 +5562,7 @@ _GET_ROUTES = {
     "/api/notes": do_notes_list,
     "/api/mining/summary": do_mining_summary,
     "/api/mining/market": do_mining_market,
+    "/api/mining/sites": do_mining_sites,
     "/api/settings": do_settings,
     # Auth login/status/logout are handled explicitly in do_GET so they can
     # issue, refresh, or clear browser cookies.
@@ -5815,6 +6073,7 @@ def main():
     threading.Thread(target=_bg_char_refresh_loop, daemon=True).start()
     threading.Thread(target=_bg_location_poll_loop, daemon=True).start()
     threading.Thread(target=_bg_mining_poll_loop, daemon=True, name="mining-poll").start()
+    threading.Thread(target=_bg_mining_sites_loop, daemon=True, name="mining-sites").start()
     print(f"EVE Market Tools running at {url}", file=sys.stderr)
     print("Press Ctrl+C to stop.", file=sys.stderr)
     if not args.no_browser:

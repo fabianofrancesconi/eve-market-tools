@@ -73,23 +73,25 @@ function _msiteResName(r){
   const kind=r.need==="mercoxit"?"Ore (needs deep core)":(_MSITE_KIND_NAME[r.kind]||r.kind);
   return `${_mineKindDot(r.kind)}<b>${authEsc(r.name)}</b> <span class="msite-kind">${authEsc(kind)}</span>`;
 }
-// Which of your ships, as fitted, can mine a resource needing `need`.
-function _msiteShipsFor(need){
-  const d=MSITE.data||{};
-  return (d.fleet||[]).filter(s=>(s.can||[]).includes(need));
-}
 function _msiteNeedHtml(r){
   const d=MSITE.data||{}, how=(d.how||{})[r.need]||{};
-  const ships=_msiteShipsFor(r.need);
-  let mine="";
-  if(ships.length){
-    const hulls=[...new Set(ships.map(s=>s.name||s.hull))];
-    const tip=ships.map(s=>`${s.name?`${s.name} (${s.hull})`:s.hull}: ${s.character_name}, ${s.place}`).join("; ");
-    mine=` · <span class="msite-have" data-tip="${authEsc(tip)}">✓ your ${authEsc(hulls.join(", "))}</span>`;
-  } else if(d.fleet_known){
-    mine=` · <span class="msite-warn">none of your ships is fitted for it</span>`;
-  }
-  return `<div class="lg-dimval mine-sub" data-tip="${authEsc((how.modules?`Mine it with ${how.modules}. Skill: ${how.skill}.`:""))}">Needs: ${authEsc(how.short||"mining laser")}${mine}</div>`;
+  const need=`<div class="lg-dimval mine-sub" data-tip="${authEsc((how.modules?`Mine it with ${how.modules}. Skill: ${how.skill}.`:""))}">Needs: ${authEsc(how.short||"mining laser")}</div>`;
+  const fleet=d.fleet||[];
+  if(r.ship && fleet[r.ship.i]) return need+_msiteBestShip(r, fleet[r.ship.i]);
+  if(d.fleet_known) return need+`<div class="mine-sub msite-warn">None of your ships is fitted for it</div>`;
+  return need;
+}
+function _msiteShipLabel(s){ return s.name?`${s.name} (${s.hull})`:s.hull; }
+// "Best ship: Mineralosa (Venture) · 312 m³/h · 2 jumps away", with the other
+// capable ships ranked in the tooltip.
+function _msiteBestShip(r, s){
+  const d=MSITE.data||{}, fleet=d.fleet||[];
+  const others=fleet.filter(x=>x!==s && (x.yield||{})[r.need])
+    .sort((a,b)=>b.yield[r.need]-a.yield[r.need]).map(x=>`${_msiteShipLabel(x)}: ${_mineM3(x.yield[r.need])}/h (${x.place})`);
+  const far=r.ship.jumps==null?"":(r.ship.jumps===0?" · already in this system":` · ${r.ship.jumps} jump${r.ship.jumps===1?"":"s"} away`);
+  const tip=`${_msiteShipLabel(s)} (${s.character_name}, ${s.place}) mines about ${_mineM3(r.ship.yield)} per hour of it as fitted, counting the hull's role bonus but not pilot skills.`+
+    (others.length?` Your other ships: ${others.join("; ")}.`:"");
+  return `<div class="mine-sub msite-have" data-tip="${authEsc(tip)}">Best ship: <b>${authEsc(_msiteShipLabel(s))}</b> · ${_mineM3(r.ship.yield)}/h${far}${r.ships>1?` <span class="lg-dimval">(+${r.ships-1} more)</span>`:""}</div>`;
 }
 function _msiteSort(rows){
   const key={
@@ -157,11 +159,77 @@ function _msiteRow(r, chosen){
     <td class="num">${_msiteSec(r.sec)}</td>
     <td class="num">${r.jumps}${route}</td>
     <td class="lg-item msite-res">${mainHtml}${otherHtml}</td>
-    <td class="num">${r.isk_m3!=null?fmtNum(Math.round(r.isk_m3)):"—"}</td>
+    <td class="num">${r.isk_m3!=null?fmtNum(Math.round(r.isk_m3)):"—"}${_msiteTopGrade(main)}</td>
     <td class="num">${r.isk_h!=null?`<b>${fmtISK(r.isk_h)}</b>`:"—"}</td>
     <td>${_msiteDanger(r.danger)}</td>
     <td class="lg-item mine-why">${authEsc(r.danger.reasons.join("; "))}${act.length?`<div class="lg-dimval mine-sub">${act.join(" · ")}</div>`:""}</td>
   </tr>`;
+}
+
+// The best-paying grade of a resource, under its base ISK/m³.
+function _msiteTopGrade(res){
+  const g=res && (((MSITE.data||{}).grades)||{})[res.name];
+  if(!g || g.length<2) return "";
+  const top=_msiteBestGrade(g);
+  if(!top || top.grade==="base") return "";
+  return `<div class="lg-dimval mine-sub" data-tip="${authEsc(top.name)} trades for more per m³; belts mix grades, so mine the best rock you can see">${top.grade}: ${fmtNum(Math.round(top.isk_m3))}</div>`;
+}
+// The grade that pays most per m³ among those with a real market (thin ones
+// only if nothing else trades).
+function _msiteBestGrade(g){
+  const priced=(g||[]).filter(x=>x.isk_m3!=null);
+  const liquid=priced.filter(x=>!x.thin);
+  return (liquid.length?liquid:priced).sort((a,b)=>b.isk_m3-a.isk_m3)[0];
+}
+
+// "Which ore pays best": every resource and its grades by ISK/m³, what that
+// is per hour at your pace, how close and how safe the nearest systems are,
+// and your best ship for it. Click a row to search for that resource.
+function _msiteGradesHtml(d){
+  const grades=d.grades||{}, fam=d.families||{}, pace=d.pace||{}, fleet=d.fleet||[];
+  const kindOf=n=>((d.resources||[]).find(x=>x.name===n)||{}).kind||"ore";
+  let list=Object.keys(grades).filter(n=>fam[n]);
+  if(d.resource) list=list.filter(n=>n===d.resource);
+  if(!list.length) return "";
+  const rows=list.map(n=>{
+    const g=grades[n].filter(x=>x.isk_m3!=null);
+    const best=_msiteBestGrade(g);
+    const kind=kindOf(n), need=n==="Mercoxit"?"mercoxit":(kind==="ice"?"ice":kind==="gas"?"gas":"ore");
+    const iskh=best&&pace[kind]?best.isk_m3*pace[kind]:null;
+    const ship=fleet.map(s=>({s,y:(s.yield||{})[need]})).filter(x=>x.y).sort((a,b)=>b.y-a.y)[0];
+    return {n,kind,g,best,iskh,ship,f:fam[n]};
+  }).sort((a,b)=>(b.iskh??-1)-(a.iskh??-1) || (b.best?b.best.isk_m3:0)-(a.best?a.best.isk_m3:0));
+  const topIsk=rows[0] && rows[0].iskh;
+  const limit=MSITE.gradesAll||d.resource?rows.length:8;
+  const body=rows.slice(0,limit).map(x=>`<tr class="msite-pick" data-res="${authEsc(x.n)}" data-tip="Show where to mine ${authEsc(x.n)}">
+      <td class="lg-item">${_mineKindDot(x.kind)}<b>${authEsc(x.n)}</b></td>
+      <td class="lg-item msite-grades">${x.g.map(v=>`<span class="${v===x.best?"msite-gbest":""}${v.thin?" msite-thin":""}" data-tip="${authEsc(_msiteGradeTip(v))}">${v.grade==="base"?"base":v.grade} ${fmtNum(Math.round(v.isk_m3))}${v.thin?"?":""}${v.mined?" ✓":""}</span>`).join("")}</td>
+      <td class="num ${x.iskh&&x.iskh===topIsk?"mine-best":""}">${x.iskh!=null?fmtISK(x.iskh):"—"}</td>
+      <td class="lg-item">${x.f.systems} system${x.f.systems===1?"":"s"} · nearest ${x.f.nearest} jump${x.f.nearest===1?"":"s"}${_msiteOnlyIn(x.f.sources)}
+        ${x.f.safest?`<div class="mine-sub">safest: ${authEsc(x.f.safest.name)} <span class="msite-dg msite-dg-${x.f.safest.level} msite-dg-sm">${authEsc(x.f.safest.label)}</span></div>`:""}</td>
+      <td class="lg-item">${x.ship?`${authEsc(_msiteShipLabel(x.ship.s))}<div class="lg-dimval mine-sub">${_mineM3(x.ship.y)}/h</div>`:(d.fleet_known?`<span class="msite-warn">none fitted</span>`:"—")}</td>
+    </tr>`).join("");
+  const more=!d.resource && rows.length>8?`<button class="secondary mine-more" id="msite-grades-more">${MSITE.gradesAll?"Show top 8":`Show all ${rows.length}`}</button>`:"";
+  return `<section class="stats-card"><div class="stats-card-head"><span class="stats-card-title">Which ore pays best</span>
+      <div class="lg-dimval mine-sub msite-cardsub">What each grade actually traded for at Jita (14-day average), per m³; ISK/hour at your measured pace for the best-paying grade with a real market. ? = thin market. Click a row to see where to mine it.</div></div>
+    <table class="ledger-table mine-table msite-gtable"><thead><tr>
+      <th class="lg-item">Resource</th><th class="lg-item" data-tip="ISK per m³ for each grade, from the average price it traded at in Jita over 14 days. Grades don't always sell for more: check here. ? = thin market. ✓ = a grade you've mined">ISK/m³ by grade</th>
+      <th class="num" data-tip="Best grade's ISK/m³ × your measured m³/hour for this kind of resource">Your ISK/h</th>
+      <th class="lg-item">Within ${d.jumps} jumps</th><th class="lg-item" data-tip="Your ship that mines the most of it per hour as fitted (hull role bonus counted, skills not)">Your best ship</th>
+    </tr></thead><tbody>${body}</tbody></table>${more}</section>`;
+}
+
+function _msiteOnlyIn(src){
+  const s=new Set(src||[]);
+  if(!s.size || s.has("belt") || s.has("ice") || s.has("mined")) return "";
+  return s.has("anomaly") ? ` <span class="msite-warn" data-tip="Not in belts: only in Agency ore sites, which come and go">· ore sites only</span>`
+                          : ` <span class="msite-warn" data-tip="Only in rare Agency sites, which are often not up">· rare sites only</span>`;
+}
+function _msiteGradeTip(v){
+  const per=v.units_per_day?`${fmtNum(Math.round(v.units_per_day))} units/day`:"no trades";
+  const basis=v.basis==="traded"?"average traded price over 14 days":"lowest sell order (nothing traded)";
+  return `${v.name}: ${fmtNum(Math.round(v.isk_m3))} ISK/m³, ${basis}, ${per}`+
+    (v.thin?". Thin market: hard to sell much at this price":"")+(v.mined?". You've mined this grade":"");
 }
 
 function _msiteFleetHtml(d){
@@ -182,7 +250,7 @@ function _msiteFleetHtml(d){
       <td class="lg-item">${authEsc(s.character_name||"")}</td>
       <td class="lg-item">${authEsc(s.place)}${s.undocked?` <span class="msite-warn">undocked</span>`:""}</td>
       <td class="lg-item lg-dimval">${s.modules.length?s.modules.map(m=>`${m.count}× ${authEsc(m.name)}`).join(", "):"no mining modules fitted"}</td>
-      <td class="lg-item">${s.can.length?s.can.map(k=>`<span class="msite-src">${authEsc((how[k]||{}).label||k)}</span>`).join(" "):`<span class="msite-warn">nothing as fitted</span>`}</td>
+      <td class="lg-item">${s.can.length?s.can.map(k=>`<span class="msite-src">${authEsc((how[k]||{}).label||k)}${(s.yield||{})[k]?` ${_mineM3(s.yield[k])}/h`:""}</span>`).join(" "):`<span class="msite-warn">nothing as fitted</span>`}</td>
     </tr>`).join("")}</tbody></table>`;
   return `<section class="stats-card msite-fleet-card"><div class="stats-card-head"><span class="stats-card-title">Your mining ships</span></div>${list}${guide}</section>`;
 }
@@ -218,7 +286,7 @@ function renderMineSites(){
         ${th("sec","Sec","num")}
         ${th("jumps","Jumps","num","Gate jumps from Jita on the shortest route")}
         <th class="lg-item" data-tip="What to mine, where in the system it is, and what it takes">${chosen?authEsc(chosen):"Best resource"} · where · what you need</th>
-        ${th("iskm3","ISK/m³","num","Jita sell price ÷ volume, for the resource shown")}
+        ${th("iskm3","ISK/m³","num","Average Jita traded price over 14 days ÷ volume, for the resource shown")}
         ${th("isk","Your ISK/h","num","Your measured m³/hour for this kind of resource × its ISK/m³. Measured from your own mining, so it reflects your ships and skills")}
         ${th("danger","Danger","","0–100, from security, recent mining-ship losses, kills and traffic")}
         <th class="lg-item">Why</th>
@@ -228,7 +296,7 @@ function renderMineSites(){
   const note=`<div class="lg-dimval msite-note">What each system holds is predicted from EVE University's spawn rules
       (belts by security and empire, the empire ice-field list, Agency ore sites); the Agency itself has no API, so check it in game
       for live sites. ✓ = you've mined it there. Gas and moon ore show only where your ledger has them.</div>`;
-  body.innerHTML=head+ctrls+_msiteStatus(d)+_msiteFleetHtml(d)+legend+
+  body.innerHTML=head+ctrls+_msiteStatus(d)+_msiteGradesHtml(d)+_msiteFleetHtml(d)+legend+
     `<section class="stats-card"><div class="stats-card-head"><span class="stats-card-title">${rows.length} system${rows.length===1?"":"s"} within ${d.jumps} jump${d.jumps===1?"":"s"} of ${authEsc(d.origin.name)}</span></div>${table}</section>`+note;
 }
 
@@ -249,6 +317,9 @@ function renderMineSites(){
       _msiteSave(); renderMineSites(); return;
     }
     if(e.target.closest&&e.target.closest(".msite-dg-all")){ MSITE.danger=[]; _msiteSave(); renderMineSites(); return; }
+    const pick=e.target.closest&&e.target.closest(".msite-pick");
+    if(pick){ MSITE.resource=pick.dataset.res; MSITE.sort="isk"; MSITE.dir=-1; _msiteSave(); msiteLoad(); return; }
+    if(e.target.closest&&e.target.closest("#msite-grades-more")){ MSITE.gradesAll=!MSITE.gradesAll; renderMineSites(); return; }
     const sp=e.target.closest&&e.target.closest(".msite-space");
     if(sp){
       const s=sp.dataset.s, on=MSITE.spaces.includes(s);

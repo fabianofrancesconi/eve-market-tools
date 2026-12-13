@@ -12,7 +12,7 @@ Three apps in one local server:
     python lp-web.py            # opens http://localhost:8765
     python lp-web.py --port 9000 --no-browser
 """
-__version__ = "1.163.3"
+__version__ = "1.163.4"
 
 import argparse
 import base64
@@ -3939,6 +3939,109 @@ def _zkill_losses(region_ids):
     return have, [r for r in pending if r in queued]
 
 
+MINING_DOGMA_PATH = CACHE_DIR / "mining_dogma.json"
+MINING_GRADES_PATH = CACHE_DIR / "mining_grades.json"
+MINING_GRADES_TTL = 30 * 24 * 3600
+
+
+def _mining_dogma(type_ids):
+    """{type_id: {attr name: value}} for the mining-relevant dogma attributes
+    (module yield and cycle, hull role bonuses), cached on disk for good: type
+    stats only change with game patches, and a stale cache just means a slightly
+    off comparison."""
+    cache = {int(k): v for k, v in load_json(MINING_DOGMA_PATH, {}).items()}
+    changed = False
+    for tid in sorted(set(type_ids) - set(cache)):
+        try:
+            r = SESSION.get(f"{ESI}/universe/types/{tid}/", headers=HEADERS, timeout=30)
+            if r.status_code != 200:
+                continue
+            attrs = {mining_sites.DOGMA_ATTRS[a["attribute_id"]]: a["value"]
+                     for a in r.json().get("dogma_attributes") or []
+                     if a.get("attribute_id") in mining_sites.DOGMA_ATTRS}
+        except (requests.RequestException, ValueError) as e:
+            print(f"[mining-sites] dogma {tid} failed: {type(e).__name__}: {e}", file=sys.stderr)
+            continue
+        cache[tid] = attrs
+        changed = True
+    if changed:
+        save_json(MINING_DOGMA_PATH, {str(k): v for k, v in cache.items()})
+    return cache
+
+
+def _mining_grades(families, types):
+    """{family: [(type_id, name, grade)]}: every grade of each ore / ice (base,
+    II-, III-, IV-Grade…), from its ESI inventory group. Cached a month."""
+    blob = load_json(MINING_GRADES_PATH, {}) or {}
+    if time.time() - blob.get("at", 0) > MINING_GRADES_TTL:
+        blob = {"at": time.time(), "groups": {}}
+    groups, changed = blob.setdefault("groups", {}), False
+    out = {}
+    for fam, base in families.items():
+        gid = (types.get(base) or {}).get("group_id")
+        if gid is None:
+            out[fam] = [(base, fam, "base")]
+            continue
+        members = groups.get(str(gid))
+        if members is None:
+            try:
+                r = SESSION.get(f"{ESI}/universe/groups/{gid}/", headers=HEADERS, timeout=30)
+                r.raise_for_status()
+                ids = r.json().get("types") or []
+                n = SESSION.post(f"{ESI}/universe/names/", json=ids, headers=HEADERS, timeout=30)
+                n.raise_for_status()
+                members = [[x["id"], x["name"]] for x in n.json()]
+            except (requests.RequestException, ValueError) as e:
+                print(f"[mining-sites] grades for {fam} failed: {type(e).__name__}: {e}",
+                      file=sys.stderr)
+                out[fam] = [(base, fam, "base")]
+                continue
+            groups[str(gid)] = members
+            changed = True
+        rows = [(tid, name, mining_sites.grade_of(fam, name)) for tid, name in members]
+        rows = [r for r in rows if r[2]] or [(base, fam, "base")]
+        out[fam] = sorted(rows, key=lambda r: mining_sites.grade_sort_key(r[2]))
+    if changed:
+        save_json(MINING_GRADES_PATH, blob)
+    return out
+
+
+MINING_PRICE_DAYS = 14
+MINING_THIN_ISK_PER_DAY = 5_000_000   # less than this traded a day: a thin market
+
+
+def _mining_traded_prices(type_ids):
+    """{type_id: {"price", "units_per_day", "thin", "basis"}} at Jita: the
+    volume-weighted average of what actually traded over the last two weeks
+    (ESI market history), so one silly order can't move it. Falls back to the
+    lowest sell order for types with no trades."""
+    ids = sorted(set(type_ids))
+    try:
+        series = fetch_history_series(ids, TRADE_HUBS[JITA_STATION_ID]["region_id"],
+                                      SESSION, CACHE_DIR)
+    except requests.RequestException as e:
+        print(f"[mining-sites] history failed: {type(e).__name__}: {e}", file=sys.stderr)
+        series = {}
+    out, missing = {}, []
+    for tid in ids:
+        rows = (series.get(tid) or [])[-MINING_PRICE_DAYS:]
+        units = sum(r.get("volume") or 0 for r in rows)
+        if units:
+            avg = sum((r.get("average") or 0) * (r.get("volume") or 0) for r in rows) / units
+            per_day = units / MINING_PRICE_DAYS
+            out[tid] = {"price": avg, "units_per_day": per_day, "basis": "traded",
+                        "thin": avg * per_day < MINING_THIN_ISK_PER_DAY}
+        else:
+            missing.append(tid)
+    if missing:
+        sells = _mining_prices(missing)
+        for tid in missing:
+            if sells.get(tid):
+                out[tid] = {"price": sells[tid], "units_per_day": 0, "basis": "listed",
+                            "thin": True}
+    return out
+
+
 def _mining_ship_names(entry, cid, token, item_ids):
     """{item_id: custom name} for your ships, kept on the assets cache entry so
     ESI is only asked again when the set of ships changes."""
@@ -3982,6 +4085,12 @@ def _mining_fleet(acct, world):
             ships.append(sh)
     mod_ids = {t for sh in ships for t in sh["modules"]}
     mod_info = mining.resolve_type_info(mod_ids, SESSION, CACHE_DIR) if mod_ids else {}
+    dogma = _mining_dogma(mod_ids | {sh["type_id"] for sh in ships}) if ships else {}
+    mod_stats = {t: {**(mod_info.get(t) or {}), **(dogma.get(t) or {})} for t in mod_ids}
+    name_to_sys = world.get("name_index")
+    if name_to_sys is None:
+        name_to_sys = {v["n"]: k for k, v in world["systems"].items()}
+        world["name_index"] = name_to_sys
     loc_names = {}
     for cid in {sh["cid"] for sh in ships}:
         ids = sorted({sh["loc_id"] for sh in ships if sh["cid"] == cid and
@@ -4007,8 +4116,15 @@ def _mining_fleet(acct, world):
         else:
             place = loc_names.get(sh["loc_id"]) or (
                 "a structure" if sh["loc_kind"] == "structure" else "unknown")
+        yields = {}
+        for need in ("ore", "mercoxit", "ice", "gas"):
+            y = mining_sites.ship_yield(sh["modules"], mod_stats, dogma.get(sh["type_id"]), need)
+            if y:
+                yields[need] = y
+        system_id = sh["loc_id"] if sh["loc_kind"] == "space" else \
+            mining_sites.system_of_place(place, name_to_sys)
         out.append({"character_name": sh["character_name"], "type_id": sh["type_id"],
-                    "name": sh.get("name"),
+                    "name": sh.get("name"), "yield": yields, "system_id": system_id,
                     "hull": mining_sites.MINING_HULLS[sh["type_id"]], "place": place,
                     "undocked": sh["loc_kind"] == "space", "modules": mods,
                     "can": sorted(can)})
@@ -4047,7 +4163,10 @@ def do_mining_sites(q):
     for by_name in evidence.values():
         for name, e in by_name.items():
             names.setdefault(name, e["type_id"])
-    prices = _mining_prices(sorted(set(names.values())))
+    grades = _mining_grades(mining_sites.RESOURCE_IDS, types)
+    grade_ids = {tid for rows_ in grades.values() for tid, _, _ in rows_}
+    traded = _mining_traded_prices(set(names.values()) | grade_ids)
+    prices = {tid: v["price"] for tid, v in traded.items()}
     isk_m3 = {}
     for name, tid in names.items():
         vol = float((types.get(tid) or {}).get("volume") or 0)
@@ -4066,9 +4185,23 @@ def do_mining_sites(q):
     except Exception as e:  # noqa: BLE001 — the finder works without it
         print(f"[mining-sites] fleet failed: {type(e).__name__}: {e}", file=sys.stderr)
         fleet, fleet_ok = [], False
+    fw = _sites_fw_systems()
     found, _ = mining_sites.find_sites(
-        world, origin, jumps, spaces, resource, evidence, _sites_fw_systems(), losses,
-        stats, hours, isk_m3, pace)
+        world, origin, jumps, spaces, resource, evidence, fw, losses, stats, hours, isk_m3, pace)
+    every = found if not resource else mining_sites.find_sites(
+        world, origin, jumps, spaces, None, evidence, fw, losses, stats, hours, isk_m3, pace)[0]
+    mined_types = set(ledger_types)
+    grade_out = {}
+    for fam, rows_ in grades.items():
+        vol = float((types.get(names.get(fam)) or {}).get("volume") or 0)
+        grade_out[fam] = [{"type_id": tid, "name": nm, "grade": g,
+                           "isk_m3": (prices[tid] / vol) if (prices.get(tid) and vol) else None,
+                           "units_per_day": (traded.get(tid) or {}).get("units_per_day"),
+                           "thin": (traded.get(tid) or {}).get("thin", True),
+                           "basis": (traded.get(tid) or {}).get("basis"),
+                           "mined": tid in mined_types} for tid, nm, g in rows_]
+    families = mining_sites.family_presence(every)
+    mining_sites.attach_best_ships(found, fleet, world["adj"])
     return {
         "origin": {"system_id": origin, "name": world["systems"][origin]["n"]},
         "jumps": jumps, "spaces": sorted(spaces), "resource": resource,
@@ -4080,6 +4213,7 @@ def do_mining_sites(q):
                       for n in names],
         "pace": pace,
         "fleet": fleet, "fleet_known": fleet_ok,
+        "grades": grade_out, "families": families,
         "how": mining_sites.HOW_TO, "where": mining_sites.WHERE,
         "zkill": {"regions": len(region_ids), "pending": len(zk_pending)},
         "stats_hours": hours,

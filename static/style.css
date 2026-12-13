@@ -3360,4 +3360,12 @@
   .msite-guide summary { cursor:pointer; color:var(--cyan); }
   .ledger-table.msite-guide-t td { white-space:normal; padding:4px 8px; }
   .msite-fleet-card { margin-bottom:12px; }
+  .msite-cardsub { flex-basis:100%; margin-top:2px; }
+  .msite-pick { cursor:pointer; }
+  .msite-pick:hover td { background:rgba(79,195,247,.06); }
+  .msite-grades span { display:inline-block; margin-right:10px; color:var(--dim); white-space:nowrap; }
+  .msite-grades span.msite-gbest { color:var(--fg, #c8d8e8); font-weight:700; }
+  .ledger-table td.msite-grades { white-space:normal; }
+  .msite-grades span.msite-thin { opacity:.55; }
+  .msite-dg-sm { font-size:10px; padding:0 5px; }
   .msite-note { font-size:11px; margin:8px 2px 0; max-width:900px; }

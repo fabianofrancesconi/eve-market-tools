@@ -302,6 +302,9 @@ def glue(monkeypatch, tmp_path):
                                          1230: {"name": "Veldspar", "volume": 0.1, "kind": "ore",
                                                 "group_name": "Veldspar"}})
     monkeypatch.setattr(lp_web, "_mining_prices", lambda ids, *a: {16265: 800_000.0, 1230: 12.0})
+    monkeypatch.setattr(lp_web, "fetch_history_series", lambda ids, *a, **k: {})
+    monkeypatch.setattr(lp_web, "_mining_grades",
+                        lambda fams, types: {f: [(t, f, "base")] for f, t in fams.items()})
     return tmp_path
 
 
@@ -504,7 +507,8 @@ def test_sites_endpoint_sends_guidance(glue, monkeypatch):
 def test_frontend_shows_where_and_needs():
     js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
     for needle in ("function _msiteNeedHtml", "function _msiteFleetHtml", "Your mining ships",
-                   "What you need to mine each resource", "none of your ships is fitted for it"):
+                   "What you need to mine each resource", "None of your ships is fitted for it",
+                   "function _msiteBestShip", "Which ore pays best", "function _msiteTopGrade"):
         assert needle in js
 
 
@@ -546,3 +550,162 @@ class TestShipNames:
         out = sso_core.fetch_asset_names("tok", 7, [3, 1, 1, 2], s)
         assert out == {1: "N1", 2: "N2"}                               # "None" = unnamed
         assert s.posts == [(f"{sso_core.ESI}/characters/7/assets/names/", [1, 2, 3])]
+
+
+# ── yields, grades, best ship ───────────────────────────────────────────────
+MODS = {
+    483: {"name": "Miner I", "group_name": "Mining Laser", "miningAmount": 10.0, "duration": 15000.0},
+    90: {"name": "EP-S Gaussian Scoped Mining Laser", "group_name": "Mining Laser",
+         "miningAmount": 13.0, "duration": 15000.0},
+    25266: {"name": "Gas Cloud Scoop I", "group_name": "Gas Cloud Scoops",
+            "miningAmount": 10.0, "duration": 30000.0},
+    16278: {"name": "Ice Harvester I", "group_name": "Strip Miner",
+            "miningAmount": 1000.0, "duration": 240000.0},
+}
+VENTURE = {"miningAmountMultiplier": 2.0, "shipRoleBonusGasHarvestingYield": 100.0}
+RETRIEVER = {"shipRoleBonusOreMiningYield": 10.0, "shipRoleBonusIceHarvestingDuration": -12.5}
+
+
+class TestYield:
+    def test_venture_lasers_get_the_role_bonus(self):
+        # 2 × 10 m³ / 15 s × 3600 × 2 (role bonus) = 9,600 m³/h
+        assert ms.ship_yield({483: 2}, MODS, VENTURE, "ore") == pytest.approx(9600)
+        assert ms.ship_yield({90: 2}, MODS, VENTURE, "ore") == pytest.approx(12480)
+
+    def test_gas_and_ice(self):
+        assert ms.ship_yield({25266: 2}, MODS, VENTURE, "gas") == pytest.approx(4800)
+        # ice: 1000 m³ / (240 s × 0.875) × 3600 × 2
+        assert ms.ship_yield({16278: 2}, MODS, RETRIEVER, "ice") == pytest.approx(34285.714, rel=1e-4)
+
+    def test_wrong_modules_mine_nothing(self):
+        assert ms.ship_yield({25266: 2}, MODS, VENTURE, "ore") is None
+        assert ms.ship_yield({483: 2}, MODS, VENTURE, "mercoxit") is None
+        assert ms.ship_yield({}, MODS, VENTURE, "ore") is None
+
+
+class TestPlaces:
+    IDX = {"Jita": 1, "Jouvulen": 2, "Old Man Star": 3, "Old": 4}
+
+    @pytest.mark.parametrize("place,sid", [
+        ("Jita IV - Moon 4 - Caldari Navy Assembly Plant", 1),
+        ("Jouvulen III - Science and Trade Institute School", 2),
+        ("Old Man Star VI - Moon 1 - Something", 3),          # longest prefix wins
+        ("a structure", None), ("", None)])
+    def test_system_of_place(self, place, sid):
+        assert ms.system_of_place(place, self.IDX) == sid
+
+
+class TestGrades:
+    @pytest.mark.parametrize("name,grade", [
+        ("Kernite", "base"), ("Kernite II-Grade", "II"), ("Kernite IV-Grade", "IV"),
+        ("Compressed Kernite III-Grade", None), ("Batch Compressed Kernite", None),
+        ("Lyavite", None), ("Pyroxeres 0-Grade", "0"), ("White Glaze IV-Grade", "IV")])
+    def test_grade_of(self, name, grade):
+        fam = name.replace("Compressed ", "").replace("Batch ", "").split(" ")[0]
+        fam = "White Glaze" if "Glaze" in name else fam
+        assert ms.grade_of(fam if grade or "Compressed" in name else "Kernite", name) == grade
+
+    def test_sort(self):
+        assert sorted(["IV", "base", "0", "II", "III"], key=ms.grade_sort_key) == \
+            ["0", "base", "II", "III", "IV"]
+
+    def test_grades_from_esi_groups(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(lp_web, "MINING_GRADES_PATH", tmp_path / "g.json")
+        calls = []
+
+        def get(url, headers=None, timeout=None):
+            calls.append(url)
+            return _Resp({"types": [20, 17452, 28410, 28620]})
+
+        def post(url, json=None, headers=None, timeout=None):
+            names = {20: "Kernite", 17452: "Kernite II-Grade", 28410: "Batch Compressed Kernite",
+                     28620: "Lyavite"}
+            return _Resp([{"id": i, "name": names[i]} for i in json])
+        monkeypatch.setattr(lp_web.SESSION, "get", get)
+        monkeypatch.setattr(lp_web.SESSION, "post", post)
+        types = {20: {"group_id": 457}}
+        out = lp_web._mining_grades({"Kernite": 20}, types)
+        assert out == {"Kernite": [(20, "Kernite", "base"), (17452, "Kernite II-Grade", "II")]}
+        lp_web._mining_grades({"Kernite": 20}, types)
+        assert len(calls) == 1                                       # cached
+
+
+class TestBestShip:
+    def test_presence_and_best_ship(self):
+        rows, _ = ms.find_sites(WORLD, JITA, 3, ALL, isk_m3={"White Glaze": 900})
+        fam = ms.family_presence(rows)
+        assert fam["White Glaze"] == {"systems": 1, "nearest": 1, "sources": ["ice"], "safest": {
+            "name": "Ahtulaima", "jumps": 1, "score": fam["White Glaze"]["safest"]["score"],
+            "level": fam["White Glaze"]["safest"]["level"],
+            "label": fam["White Glaze"]["safest"]["label"]}}
+        assert fam["Veldspar"]["systems"] >= 3
+        assert fam["Ducinium"]["sources"] == ["rare"]                # border 0.5 only
+        fleet = [{"yield": {"ore": 9600}, "system_id": FAR},
+                 {"yield": {"ore": 9600}, "system_id": JITA},          # same fit, nearer
+                 {"yield": {"ore": 12480, "gas": 1}, "system_id": None},
+                 {"yield": {"ice": 30000}, "system_id": JITA}]
+        ms.attach_best_ships(rows, fleet, WORLD["adj"])
+        jita = next(r for r in rows if r["name"] == "Jita")
+        veld = next(x for x in jita["resources"] if x["name"] == "Veldspar")
+        assert veld["ship"] == {"i": 2, "yield": 12480, "jumps": None} and veld["ships"] == 3
+        ice = next(r for r in rows if r["name"] == "Ahtulaima")
+        wg = next(x for x in ice["resources"] if x["name"] == "White Glaze")
+        assert wg["ship"] == {"i": 3, "yield": 30000, "jumps": 1}
+
+    def test_ties_go_to_the_nearer_ship(self):
+        rows, _ = ms.find_sites(WORLD, JITA, 1, ALL)
+        fleet = [{"yield": {"ore": 9600}, "system_id": FAR}, {"yield": {"ore": 9600}, "system_id": JITA}]
+        ms.attach_best_ships(rows, fleet, WORLD["adj"])
+        jita = next(r for r in rows if r["name"] == "Jita")
+        assert jita["resources"][0]["ship"]["i"] == 1 and jita["resources"][0]["ship"]["jumps"] == 0
+
+
+def test_fleet_reports_yield_and_system(monkeypatch):
+    acct = type("A", (), {"lock": __import__("threading").Lock(),
+                          "characters": {7: {"character_id": 7, "name": "Ore Hauler"}}})()
+    monkeypatch.setattr(lp_web, "_mining_assets", lambda a, cid: {"assets": FLEET_ASSETS})
+    monkeypatch.setattr(lp_web, "_access_token", lambda a, cid: "tok")
+    monkeypatch.setattr(lp_web.sso_core, "fetch_asset_names", lambda *a: {})
+    monkeypatch.setattr(lp_web.mining, "resolve_type_info", lambda ids, *a: {
+        16278: {"name": "Ice Harvester I", "group_name": "Strip Miner"},
+        483: {"name": "Miner I", "group_name": "Mining Laser"}})
+    monkeypatch.setattr(lp_web, "_mining_dogma", lambda ids: {
+        16278: {"miningAmount": 1000.0, "duration": 240000.0},
+        483: {"miningAmount": 10.0, "duration": 15000.0},
+        17478: RETRIEVER, 32880: VENTURE})
+    monkeypatch.setattr(lp_web, "resolve_station_names",
+                        lambda ids, *a, **k: {STATION: "Jita IV - Moon 4 - Caldari Navy Assembly Plant"})
+    world = {"systems": {30000142: {"n": "Jita"}, 30000144: {"n": "Perimeter"}}}
+    fleet, _ = lp_web._mining_fleet(acct, world)
+    by = {s["hull"]: s for s in fleet}
+    assert by["Retriever"]["system_id"] == 30000142
+    assert by["Retriever"]["yield"]["ice"] == pytest.approx(34285.714, rel=1e-4)
+    assert by["Venture"]["system_id"] == 30000144 and by["Venture"]["yield"] == {"ore": 9600}
+    assert by["Procurer"]["yield"] == {}
+
+
+class TestTradedPrices:
+    def test_weighted_average_and_thin(self, monkeypatch):
+        day = lambda avg, vol: {"average": avg, "volume": vol}
+        monkeypatch.setattr(lp_web, "fetch_history_series", lambda ids, *a, **k: {
+            20: [day(999.0, 1)] * 20 + [day(500.0, 1_000_000), day(600.0, 1_000_000)],
+            17452: [day(200.0, 10)] * 14,
+        })
+        monkeypatch.setattr(lp_web, "_mining_prices", lambda ids, *a: {46683: 300.0})
+        out = lp_web._mining_traded_prices([20, 17452, 46683, 99])
+        # last 14 days only: 12 × (999, 1) + (500, 1M) + (600, 1M)
+        assert out[20]["price"] == pytest.approx((12 * 999 + 500e6 + 600e6) / (2e6 + 12))
+        assert out[20]["thin"] is False and out[20]["basis"] == "traded"
+        assert out[17452]["thin"] is True                                # 2,000 ISK/day
+        assert out[46683] == {"price": 300.0, "units_per_day": 0, "basis": "listed", "thin": True}
+        assert 99 not in out
+
+
+def test_endpoint_grades_use_traded_prices(glue, monkeypatch):
+    monkeypatch.setattr(lp_web, "_zkill_losses", lambda rids: ({}, []))
+    monkeypatch.setattr(lp_web, "fetch_history_series", lambda ids, *a, **k: {
+        16265: [{"average": 900_000.0, "volume": 100}] * 14})
+    out = lp_web.do_mining_sites({"jumps": ["2"]})
+    wg = out["grades"]["White Glaze"][0]
+    assert wg["isk_m3"] == pytest.approx(900) and wg["basis"] == "traded"
+    assert out["families"]["White Glaze"]["systems"] == 1

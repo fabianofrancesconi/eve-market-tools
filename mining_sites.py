@@ -526,6 +526,125 @@ def fleet_from_assets(assets, cid):
     return ships
 
 
+# ── how much a fit mines ─────────────────────────────────────────────────────
+# Dogma attribute ids (ESI /dogma/attributes, Dec 2026). Modules: miningAmount
+# (m³ per cycle) and duration (ms). Hulls: role bonuses, which every pilot gets
+# regardless of skills. Per-level skill bonuses are left out, so yields are a
+# like-for-like comparison of fits, not what a given pilot will see.
+DOGMA_ATTRS = {77: "miningAmount", 73: "duration", 207: "miningAmountMultiplier",
+               3177: "shipRoleBonusOreMiningYield", 3239: "shipRoleBonusGasHarvestingYield",
+               3178: "shipRoleBonusIceHarvestingDuration",
+               3225: "shipRoleBonusGasHarvesterDuration"}
+
+
+def ship_yield(modules, mod_info, hull, need):
+    """m³/hour a fit mines of a resource needing `need` (ore, mercoxit, ice,
+    gas), from its fitted modules and the hull's role bonuses; None when no
+    fitted module can mine it. modules: {type_id: count}; mod_info: {type_id:
+    {name, group_name, miningAmount, duration}}; hull: {attr name: value}."""
+    hull = hull or {}
+    total, any_mod = 0.0, False
+    for tid, n in (modules or {}).items():
+        info = mod_info.get(tid) or {}
+        if need not in module_mines(info):
+            continue
+        amt, dur = info.get("miningAmount"), info.get("duration")
+        if not amt or not dur:
+            continue
+        any_mod = True
+        if need in ("ore", "mercoxit"):
+            amt *= (hull.get("miningAmountMultiplier") or 1.0) * \
+                (1 + (hull.get("shipRoleBonusOreMiningYield") or 0) / 100)
+        elif need == "gas":
+            amt *= 1 + (hull.get("shipRoleBonusGasHarvestingYield") or 0) / 100
+            dur *= 1 + (hull.get("shipRoleBonusGasHarvesterDuration") or 0) / 100
+        elif need == "ice":
+            dur *= 1 + (hull.get("shipRoleBonusIceHarvestingDuration") or 0) / 100
+        total += n * amt * 3600.0 / (dur / 1000.0)
+    return total if any_mod else None
+
+
+def system_of_place(place, names_to_id):
+    """Solar system id from a station or structure name: both start with the
+    system's name ("Jita IV - Moon 4 - …", "Perimeter - Tranquility Trading
+    Tower"). Longest matching prefix wins; None if nothing matches."""
+    if not place:
+        return None
+    best = None
+    for i, ch in enumerate(place):
+        if ch == " ":
+            sid = names_to_id.get(place[:i])
+            if sid:
+                best = sid
+    return best or names_to_id.get(place)
+
+
+# ── ore grades ───────────────────────────────────────────────────────────────
+def grade_of(family, name):
+    """"base", "II", "III", "IV", "0"… for a grade of `family`, or None if the
+    type isn't one (compressed ore, other ores sharing the group)."""
+    if name == family:
+        return "base"
+    if name.startswith(family + " ") and name.endswith("-Grade"):
+        g = name[len(family) + 1:-len("-Grade")]
+        if g and " " not in g:
+            return g
+    return None
+
+
+_GRADE_ORDER = {"0": 0, "base": 1, "II": 2, "III": 3, "IV": 4}
+
+
+def grade_sort_key(grade):
+    return _GRADE_ORDER.get(grade, 9)
+
+
+def family_presence(rows):
+    """{resource name: {systems, nearest, safest}} over a finder result:
+    how many systems in range should hold it, the fewest jumps to one, and the
+    least dangerous of them."""
+    out = {}
+    for r in rows:
+        for res in r.get("resources") or []:
+            e = out.setdefault(res["name"], {"systems": 0, "nearest": None, "safest": None,
+                                             "sources": []})
+            e["systems"] += 1
+            if res["source"] not in e["sources"]:
+                e["sources"].append(res["source"])
+            if e["nearest"] is None or r["jumps"] < e["nearest"]:
+                e["nearest"] = r["jumps"]
+            s = e["safest"]
+            if s is None or (r["danger"]["score"], r["jumps"]) < (s["score"], s["jumps"]):
+                e["safest"] = {"name": r["name"], "jumps": r["jumps"],
+                               "score": r["danger"]["score"], "level": r["danger"]["level"],
+                               "label": r["danger"]["label"]}
+    return out
+
+
+def attach_best_ships(rows, fleet, adj, max_hops=40):
+    """Tag every resource in every row with your best ship for it: the highest
+    m³/hour fit that can mine it, nearer ships winning ties. Adds
+    resource["ship"] = {"i": fleet index, "yield", "jumps" (ship → system, or
+    None if unknown)} and resource["ships"] = how many of yours can mine it."""
+    dists = [bfs(adj, s["system_id"], max_hops) if s.get("system_id") else {} for s in fleet]
+    for r in rows:
+        for res in r.get("resources") or []:
+            need = res.get("need")
+            best = None
+            n = 0
+            for i, s in enumerate(fleet):
+                y = (s.get("yield") or {}).get(need)
+                if not y:
+                    continue
+                n += 1
+                j = dists[i].get(r["system_id"])
+                key = (y, -(j if j is not None else 999))
+                if best is None or key > best[0]:
+                    best = (key, {"i": i, "yield": y, "jumps": j})
+            res["ship"] = best[1] if best else None
+            res["ships"] = n
+
+
 # ── map data (Fuzzwork SDE dump) ─────────────────────────────────────────────
 MAP_NAME = "mining_map.json"
 MAP_TTL = 30 * 24 * 3600

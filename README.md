@@ -100,6 +100,12 @@ hold, what that pays at *your* measured m³/hour, and a danger rating from
 - **Danger** combines security (0.5 border systems, low/null), mining ships killed in
   the system and next door over the last 7 days (zKillboard), and ship kills and
   traffic sampled hourly from ESI's public system statistics.
+- **Which ore pays best** compares every grade (base, II-, III-, IV-Grade…) by what it
+  actually traded for at Jita over 14 days, flags thin markets, and shows how near
+  and how safe the closest systems with it are.
+- **Your ships**: hulls read from your hangars (with their in-game names), what each
+  can mine as fitted and how many m³/hour (module stats and hull role bonuses; skills
+  not counted). Each system names your best ship for it and how far away it is.
 
 ### Abyss guide
 A combat companion for Abyssal Deadspace. Pick your **Tier** and **Weather** to see

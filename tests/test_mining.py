@@ -227,6 +227,88 @@ class TestSummarize:
         assert out["types"][0]["name"] == "999"
 
 
+# ── time estimate for untimed mining ─────────────────────────────────────────
+
+class TestTimeEstimate:
+    def test_untimed_m3_converted_at_your_pace(self):
+        # Timed: 720 m³ of Veldspar in 15 min → 2880 m³/h ore pace. Untimed:
+        # 2880 m³ more → about one more hour.
+        ticks = [_tick(1, T0, VELD, 3600), _tick(1, T0 + 600, VELD, 3600)]
+        led = _ledger({1: {("2026-12-01", SYS_A, VELD): 7200 + 28800}}, ticks)
+        tot = mining.summarize(led, TYPES, PRICES)["totals"]
+        assert tot["est_hours"] == pytest.approx(1.0)
+        assert tot["total_hours"] == pytest.approx(tot["wall_hours"] + 1.0)
+        assert tot["unestimated_m3"] == 0
+
+    def test_kind_without_timed_mining_is_unestimated(self):
+        ticks = [_tick(1, T0, VELD, 3600)]
+        led = _ledger({1: {("2026-12-01", SYS_A, VELD): 3600,
+                           ("2026-12-01", SYS_A, ICE): 3}}, ticks)
+        tot = mining.summarize(led, TYPES, PRICES)["totals"]
+        assert tot["est_hours"] == 0
+        assert tot["unestimated_m3"] == pytest.approx(3000)
+
+    def test_pace_ignores_date_range(self):
+        """Pace is your ship and skills, not the date range: an old-only timed
+        session still prices the recent untimed mining."""
+        ticks = [_tick(1, T0, VELD, 3600, d="2026-11-01"),
+                 _tick(1, T0 + 600, VELD, 3600, d="2026-11-01")]
+        led = _ledger({1: {("2026-11-01", SYS_A, VELD): 7200,
+                           ("2026-12-01", SYS_A, VELD): 28800}}, ticks)
+        out = mining.summarize(led, TYPES, PRICES, since_date="2026-11-15")
+        assert out["totals"]["est_hours"] == pytest.approx(1.0)
+
+    def test_pace_by_kind(self):
+        ticks = [_tick(1, T0, VELD, 3600), _tick(1, T0, ICE, 1),
+                 _tick(1, T0 + 600, VELD, 3600)]
+        pace = mining.pace_by_kind(ticks, TYPES)
+        assert pace["ore"] > 0 and pace["ice"] > 0 and pace["gas"] is None
+
+
+# ── where it went: sold / on market / unsold ─────────────────────────────────
+
+class TestPipeline:
+    def _led(self):
+        return _ledger({1: {("2026-12-01", SYS_A, VELD): 600},
+                        2: {("2026-12-03", SYS_B, VELD): 400}}, [])
+
+    def test_split_and_values(self):
+        day = mining._day_start("2026-12-01")
+        sales = {str(VELD): [{"ts": day + 10, "units": 300, "price": 12.0},
+                             {"ts": day + 99, "units": 100, "price": 8.0}]}
+        out = mining.pipeline(self._led(), TYPES, PRICES, sales, {str(VELD): 250})
+        r = out["types"][0]
+        assert (r["mined_units"], r["sold_units"], r["listed_units"], r["unsold_units"]) == \
+               (1000, 400, 250, 350)
+        assert r["sold_isk"] == pytest.approx(4400)
+        assert r["avg_sale_price"] == pytest.approx(11.0)
+        assert r["listed_isk"] == pytest.approx(2500)        # at current price 10
+        assert r["unsold_isk"] == pytest.approx(3500)
+        assert r["sold_share"] == pytest.approx(0.4)
+        assert out["since"] == "2026-12-01"
+        assert out["totals"]["sold_isk"] == pytest.approx(4400)
+
+    def test_sales_before_first_mined_day_ignored(self):
+        before = mining._day_start("2026-12-01") - 1
+        sales = {str(VELD): [{"ts": before, "units": 999, "price": 12.0},
+                             {"ts": None, "units": 5, "price": 12.0}]}
+        r = mining.pipeline(self._led(), TYPES, PRICES, sales, {})["types"][0]
+        assert r["sold_units"] == 0 and r["unsold_units"] == 1000
+
+    def test_more_sold_than_mined_is_capped(self):
+        day = mining._day_start("2026-12-01")
+        sales = {str(VELD): [{"ts": day + 1, "units": 1500, "price": 10.0}]}
+        r = mining.pipeline(self._led(), TYPES, PRICES, sales, {str(VELD): 100})["types"][0]
+        assert (r["sold_units"], r["listed_units"], r["unsold_units"]) == (1000, 0, 0)
+        assert r["extra_units"] == 600
+        assert r["sold_isk"] == pytest.approx(10_000)         # mined share only
+
+    def test_empty(self):
+        out = mining.pipeline(mining.empty_ledger(), {}, {}, None, None)
+        assert out == {"since": None, "totals": {"mined_isk": 0, "sold_isk": 0,
+                       "listed_isk": 0, "unsold_isk": 0}, "types": []}
+
+
 # ── ESI fetch ─────────────────────────────────────────────────────────────────
 
 class _Resp:
@@ -346,15 +428,19 @@ def test_poll_failure_is_recorded_not_raised(host, monkeypatch):
 def test_summary_endpoint(host, monkeypatch):
     acct, feed = host
     monkeypatch.setattr(lp_web.mining, "resolve_type_info", lambda ids, s, c: TYPES)
-    monkeypatch.setattr(lp_web, "_mining_prices", lambda ids, st, basis: PRICES)
+    monkeypatch.setattr(lp_web, "_mining_prices", lambda ids, st=None: PRICES)
+    monkeypatch.setattr(lp_web, "_load_sell_ledger", lambda a: {
+        str(VELD): [{"transaction_id": 1, "ts": T0 * 2, "units": 40, "price": 11.0}]})
+    monkeypatch.setattr(lp_web, "_load_listed_units", lambda a: {str(VELD): 25})
     monkeypatch.setattr(lp_web.arb_core, "resolve_system",
                         lambda sid, cache, s: {"name": "Jita"})
     import datetime as _dt
     today = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d")
     feed["rows"] = [_row(today, VELD, 100)]
-    out = lp_web.do_mining_summary({"days": ["7"], "hub": ["123"], "basis": ["buy"]})
-    assert out["hub"] == lp_web.JITA_STATION_ID          # unknown hub → Jita
-    assert out["basis"] == "buy" and out["days"] == "7"
+    out = lp_web.do_mining_summary({"days": ["7"]})
+    assert out["days"] == "7"
+    flow = out["pipeline"]["types"][0]
+    assert (flow["sold_units"], flow["listed_units"], flow["unsold_units"]) == (40, 25, 35)
     assert out["totals"]["isk"] == pytest.approx(1000)
     assert out["systems"][0]["name"] == "Jita"
     st = {s["character_id"]: s for s in out["status"]}
@@ -368,13 +454,12 @@ def test_since_date():
     assert lp_web._mining_since_date(7, now) == "2025-12-07"
 
 
-def test_mining_prices_side_and_fallback(monkeypatch):
+def test_mining_prices_sell_with_buy_fallback(monkeypatch):
     monkeypatch.setattr(lp_web, "_MINING_PRICES", {})
     monkeypatch.setattr(lp_web, "fetch_prices", lambda ids, s, st: {
         VELD: {"sell_min": 12.0, "buy_max": 10.0},
         SCORD: {"sell_min": None, "buy_max": 18.0}})
-    assert lp_web._mining_prices([VELD, SCORD], 1, "sell") == {VELD: 12.0, SCORD: 18.0}
-    assert lp_web._mining_prices([VELD, SCORD], 1, "buy") == {VELD: 10.0, SCORD: 18.0}
+    assert lp_web._mining_prices([VELD, SCORD]) == {VELD: 12.0, SCORD: 18.0}
 
 
 # ── frontend wiring ───────────────────────────────────────────────────────────
@@ -388,4 +473,6 @@ def test_mining_tab_wired():
     assert "/api/mining/summary" in lp_web._GET_ROUTES
     src = lp_web.FRONTEND_SOURCE
     assert "function mineOnEnterTab" in src
+    assert "function _mineFlowHtml" in src
+    assert 'id="mine-hub"' not in src                       # price toggle removed
     assert 'mine:"/mining"' in src

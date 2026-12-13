@@ -68,14 +68,16 @@ the EVE University wiki.
 
 ### Mining tracker
 Keeps your characters' mining ledgers for good: ESI forgets after 30 days, this tab
-doesn't. It values what you mined at a hub's sell or buy price and **measures how
-long it took**. The server reads each ledger every time EVE refreshes it (about
+doesn't. It estimates what you mined at the Jita sell price, shows **where it
+went** (sold, at what buyers actually paid; on the market now; or still unsold),
+and **measures how long it took**. The server reads each ledger every time EVE refreshes it (about
 every 10 minutes), and the quantities that grow between two reads become timed
 mining ticks, grouped into sessions. That gives a real ISK/hour per session, per
 character and per resource, plus an **At your pace** column: your measured m³/hour
 for that kind of resource (ore, moon ore, ice, gas) × what a m³ of it is worth.
 Mining the server couldn't time, from before tracking started or while it was down,
-still counts in the totals, and the **Coverage** figure shows how much was timed.
+still counts in the totals and is converted to an estimated time at your measured
+pace for that kind of resource, so **Time mining** reads "measured + estimated".
 
 ### Abyss guide
 A combat companion for Abyssal Deadspace. Pick your **Tier** and **Weather** to see

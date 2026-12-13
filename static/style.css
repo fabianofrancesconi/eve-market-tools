@@ -3283,8 +3283,6 @@
   .mine-ctrls { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
   .mine-ctrl-label { font-size:11px; font-weight:700; color:var(--dim);
     text-transform:uppercase; letter-spacing:.5px; margin-left:4px; }
-  .mine-hub { background:var(--panel); color:var(--fg); border:1px solid var(--line2);
-    border-radius:7px; padding:4px 8px; font-size:12px; }
   .mine-refresh { padding:5px 10px; font-size:12px; }
   .mine-banner { display:flex; align-items:center; justify-content:space-between; gap:12px;
     margin:12px 16px 0; padding:10px 14px; border:1px solid var(--accent2); border-radius:8px;
@@ -3301,3 +3299,14 @@
   .mine-body .ledger-table th:not(.num), .mine-body .ledger-table td:not(.num) { text-align:left; }
   .mine-body .ledger-table tbody tr { cursor:default; }
   .mine-when { white-space:nowrap; color:var(--dim); }
+  .mine-flow-bar { display:flex; gap:2px; height:8px; min-width:90px; border-radius:3px; overflow:hidden; }
+  .mine-flow-bar.tall { height:14px; margin:4px 0 8px; border-radius:4px; }
+  .mine-flow-bar.empty { background:var(--line); }
+  .mine-flow-bar span { display:block; min-width:2px; }
+  .mine-flow-legend { display:flex; gap:18px; flex-wrap:wrap; font-size:12px; color:var(--dim); margin-bottom:10px; }
+  .mine-flow-key { display:inline-flex; align-items:center; gap:6px; }
+  .mine-flow-key b { color:var(--fg); }
+  .mine-flow-col { width:140px; }
+  .mine-dot { display:inline-block; margin-right:8px; vertical-align:middle; }
+  .mine-extra { color:var(--yellow); font-size:11px; }
+  .mine-more { margin:8px 0 6px; padding:4px 10px; font-size:12px; }

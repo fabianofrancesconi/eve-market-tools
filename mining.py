@@ -237,6 +237,84 @@ def build_sessions(ticks):
     return out
 
 
+def pace_by_kind(ticks, types):
+    """{kind: measured m³/hour or None}: your mining pace per kind of resource,
+    from every timed session. Session time is split across resources by m³."""
+    acc = {k: {"m3": 0.0, "hours": 0.0} for k in KINDS}
+    for s in build_sessions(ticks):
+        m3_by_kind = {}
+        for t in s["ticks"]:
+            info = types.get(t["y"]) or {}
+            k = info.get("kind") or KIND_ORE
+            m3_by_kind[k] = m3_by_kind.get(k, 0.0) + t["u"] * float(info.get("volume") or 0.0)
+        total = sum(m3_by_kind.values())
+        for k, m3 in m3_by_kind.items():
+            share = (m3 / total) if total else 1.0 / len(m3_by_kind)
+            acc[k]["m3"] += m3
+            acc[k]["hours"] += s["hours"] * share
+    return {k: _ratio(v["m3"], v["hours"]) for k, v in acc.items()}
+
+
+def _day_start(date):
+    return datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+
+
+def pipeline(ledger, types, prices, sales, listed):
+    """Where the mined resources went: sold, on the market, or still unsold.
+
+    All time, per resource. ``sales`` is the account's wallet sell ledger
+    ``{str(type_id): [{ts, units, price}, …]}`` and ``listed`` its open sell-order
+    volume ``{str(type_id): units}`` (both recorded by the Industry tracker for
+    every item). Sales only count from the first day that resource was mined, so
+    older trades of the same item don't show up as selling your mining.
+
+    Sold ISK is what buyers actually paid (before sales tax and broker fees).
+    Listed and unsold stock is valued at the current hub price, an estimate.
+    The same item bought or looted elsewhere can't be told apart from mined
+    stock, so sold + listed is capped at what was mined (sold ISK pro rata), and
+    ``extra_units`` reports the excess."""
+    mined, first = {}, {}
+    for ch in ledger["chars"].values():
+        for key, qty in ch.get("rows", {}).items():
+            date, _sid, tid = split_row_key(key)
+            mined[tid] = mined.get(tid, 0) + int(qty)
+            if tid not in first or date < first[tid]:
+                first[tid] = date
+    rows = []
+    for tid, units in mined.items():
+        info = types.get(tid) or {}
+        p = float(prices.get(tid) or 0.0)
+        since = _day_start(first[tid])
+        fills = [f for f in (sales or {}).get(str(tid), [])
+                 if f.get("ts") is not None and f["ts"] >= since]
+        sold_units = sum(int(f.get("units") or 0) for f in fills)
+        sold_isk = sum(int(f.get("units") or 0) * float(f.get("price") or 0.0) for f in fills)
+        listed_units = int((listed or {}).get(str(tid)) or 0)
+        sold_c = min(sold_units, units)
+        listed_c = min(listed_units, units - sold_c)
+        unsold = units - sold_c - listed_c
+        rows.append({
+            "type_id": tid, "name": info.get("name") or str(tid),
+            "kind": info.get("kind") or KIND_ORE, "since": first[tid],
+            "mined_units": units, "mined_isk": units * p,
+            # Only the mined share of the sales: extra units sold from other
+            # sources are reported in extra_units, at the average sale price.
+            "sold_units": sold_c,
+            "sold_isk": sold_isk * (sold_c / sold_units) if sold_units else 0.0,
+            "avg_sale_price": _ratio(sold_isk, sold_units), "price": p or None,
+            "listed_units": listed_c, "listed_isk": listed_c * p,
+            "unsold_units": unsold, "unsold_isk": unsold * p,
+            "sold_share": _ratio(sold_c, units),
+            "extra_units": max(0, sold_units + listed_units - units),
+            "last_sale": max((f["ts"] for f in fills), default=None),
+        })
+    rows.sort(key=lambda r: -(r["mined_isk"] or r["mined_units"]))
+    since_all = min(first.values()) if first else None
+    tot = {k: sum(r[k] for r in rows) for k in
+           ("mined_isk", "sold_isk", "listed_isk", "unsold_isk")}
+    return {"since": since_all, "totals": tot, "types": rows}
+
+
 def _union_hours(intervals):
     """Total hours covered by possibly-overlapping (start, end) intervals."""
     total, cur_s, cur_e = 0.0, None, None
@@ -262,8 +340,13 @@ def summarize(ledger, types, prices, char_names=None, system_names=None,
     (``YYYY-MM-DD``; None = all time).
 
     ``types``: {type_id: {name, volume, kind}} (see resolve_type_info).
-    ``prices``: {type_id: ISK per unit} at the user's chosen hub/side. Values use
-    *current* prices: the point is comparing what each resource is worth now."""
+    ``prices``: {type_id: ISK per unit}, the current hub price. Values use
+    *current* prices: the point is comparing what each resource is worth now.
+
+    Time comes in two flavours. *Measured* hours come from the timed ticks.
+    *Estimated* hours cover the mining that couldn't be timed: its m³ divided by
+    your pace (measured m³/h for that kind of resource, over all time, since
+    pace is a property of your ship and skills, not of the date range)."""
     char_names = char_names or {}
     system_names = system_names or {}
 
@@ -315,7 +398,6 @@ def summarize(ledger, types, prices, char_names=None, system_names=None,
     ticks = [t for t in ledger["ticks"] if in_range(t.get("d") or _date_of(t["t"]))]
     sessions_out = []
     intervals = []
-    kind_rate = {k: {"m3": 0.0, "hours": 0.0} for k in KINDS}
     for s in build_sessions(ticks):
         s_types = {}
         systems = set()
@@ -333,9 +415,6 @@ def summarize(ledger, types, prices, char_names=None, system_names=None,
                 tt["timed_m3"] += u * vol(tid)
                 tt["timed_isk"] += u * price(tid)
                 tt["hours"] += s["hours"] * share
-            kr = kind_rate[kind(tid)]
-            kr["m3"] += u * vol(tid)
-            kr["hours"] += s["hours"] * share
         c = per_char.setdefault(s["cid"], {"m3": 0.0, "isk": 0.0, "hours": 0.0,
                                            "timed_isk": 0.0})
         c["hours"] += s["hours"]
@@ -355,7 +434,7 @@ def summarize(ledger, types, prices, char_names=None, system_names=None,
     sessions_out.sort(key=lambda s: -s["start"])
 
     # ── per-resource table, incl. "what would I make mining this instead" ───
-    rate_by_kind = {k: _ratio(v["m3"], v["hours"]) for k, v in kind_rate.items()}
+    rate_by_kind = pace_by_kind(ledger["ticks"], types)
     types_out = []
     for tid, t in per_type.items():
         info = types.get(tid) or {}
@@ -364,11 +443,16 @@ def summarize(ledger, types, prices, char_names=None, system_names=None,
         isk_per_m3 = (price(tid) / v) if v else None
         m3_per_hour = _ratio(t["timed_m3"], t["hours"])
         your_rate = rate_by_kind.get(k)
+        untimed_m3 = max(0.0, t["m3"] - t["timed_m3"])
+        est_hours = (untimed_m3 / your_rate) if (untimed_m3 and your_rate) else 0.0
         types_out.append({
             "type_id": tid, "name": info.get("name") or str(tid), "kind": k,
             "units": t["units"], "m3": t["m3"], "isk": t["isk"],
             "price": price(tid) or None, "isk_per_m3": isk_per_m3,
             "hours": t["hours"], "m3_per_hour": m3_per_hour,
+            "untimed_m3": untimed_m3, "est_hours": est_hours,
+            # Untimed mining of a kind you've never timed can't be estimated.
+            "unestimated_m3": untimed_m3 if (untimed_m3 and not your_rate) else 0.0,
             "isk_per_hour": _ratio(t["timed_isk"], t["hours"]),
             # Your measured m³/h for this kind of resource × what a m³ of this one
             # is worth: the ISK/h you'd expect mining it at your usual pace.
@@ -395,6 +479,8 @@ def summarize(ledger, types, prices, char_names=None, system_names=None,
     timed_m3 = sum(t["timed_m3"] for t in per_type.values())
     char_hours = sum(s["hours"] for s in sessions_out)
     wall_hours = _union_hours(intervals)
+    est_hours = sum(r["est_hours"] for r in types_out)
+    unestimated_m3 = sum(r["unestimated_m3"] for r in types_out)
     return {
         "totals": {
             "isk": total_isk, "m3": total_m3,
@@ -405,6 +491,11 @@ def summarize(ledger, types, prices, char_names=None, system_names=None,
             "isk_per_char_hour": _ratio(timed_isk, char_hours),
             "isk_per_hour": _ratio(timed_isk, wall_hours),
             "coverage": _ratio(timed_m3, total_m3),
+            # Measured (wall-clock) + estimated hours for the untimed part. The
+            # estimate is per character-time: alts' untimed overlap is unknown.
+            "est_hours": est_hours,
+            "total_hours": wall_hours + est_hours,
+            "unestimated_m3": unestimated_m3,
             "sessions": len(sessions_out),
         },
         "rate_by_kind": rate_by_kind,

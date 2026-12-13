@@ -1,26 +1,29 @@
 // Mining tab. Reads /api/mining/summary: the durable mining ledger (it outlives
 // ESI's 30 days) plus the time actually spent mining, measured server-side from
 // the ledger's ~10-minute snapshots (see mining.py). It answers two questions:
-// "how much did I make, and how long did it take?" and "which resource pays
-// best for my time?".
+// "how much did I make, and how long did it take?", "which resource pays best
+// for my time?" and "how much of it have I actually sold?".
 //
-// Layout: header (range · price side · hub · refresh), a scope banner for
-// characters that must log in again, a KPI strip, ISK per day stacked by kind,
-// the resource ranking, recent sessions, and per-character / per-system tables.
+// Layout: header (range · refresh), a scope banner for characters that must log
+// in again, a KPI strip, ISK per day stacked by kind, where the mining went
+// (sold / on the market / unsold), the resource ranking, recent sessions, and
+// per-character / per-system tables. Estimates use the current Jita sell price;
+// sold figures are what buyers actually paid.
 
-let MINE = { data:null, loading:false, seq:0, days:"30", hub:"60003760", basis:"sell",
-             sort:"isk", dir:-1, err:null };
+let MINE = { data:null, loading:false, seq:0, days:"30", sort:"isk", dir:-1, err:null };
 let _mineChart=null, _mineChartRetry=0;
 
 const _MINE_RANGES=[["7","7d"],["30","30d"],["90","90d"],["365","1y"],["all","All"]];
-const _MINE_BASES=[["sell","Sell"],["buy","Buy"]];
 // Categorical, fixed order by kind (validated for CVD on the dark panel).
 const _MINE_KIND_ORDER=["ore","moon","ice","gas"];
 const _MINE_KIND_COLOR={ore:"#2fa4dc", moon:"#b88f2c", ice:"#9d72e8", gas:"#4ea656"};
 const _MINE_INK={axis:"#5a7a95", grid:"#1f3044", fg:"#c8d8e8", surface:"#162130"};
+// Where the mining went — the app's stage colours (sold green, listed violet),
+// with a neutral gray for the unsold remainder.
+const _MINE_FLOW=[["sold","Sold","#4ea656"],["listed","On market","#9d72e8"],["unsold","Unsold","#6b8399"]];
 
 // View settings survive a reload (server pref ``mine_view``).
-const _MINE_SAVED_KEYS=["days","hub","basis","sort","dir"];
+const _MINE_SAVED_KEYS=["days","sort","dir"];
 function _mineSaveView(){
   if(typeof setPref!=="function") return;
   const v={}; _MINE_SAVED_KEYS.forEach(k=>v[k]=MINE[k]);
@@ -29,8 +32,6 @@ function _mineSaveView(){
 function mineApplyStored(v){
   if(!v || typeof v!=="object") return;
   if(_MINE_RANGES.some(r=>r[0]===v.days)) MINE.days=v.days;
-  if(_MINE_BASES.some(r=>r[0]===v.basis)) MINE.basis=v.basis;
-  if(v.hub) MINE.hub=String(v.hub);
   if(typeof v.sort==="string") MINE.sort=v.sort;
   if(v.dir===1||v.dir===-1) MINE.dir=v.dir;
 }
@@ -45,7 +46,7 @@ function mineOnLivePush(){ if(ACTIVE_TAB==="mine" && AUTH.loggedIn) loadMining(f
 async function loadMining(refresh, quiet){
   const seq=++MINE.seq;
   if(!quiet){ MINE.loading=true; renderMining(); }
-  const qs=new URLSearchParams({days:MINE.days, hub:MINE.hub, basis:MINE.basis});
+  const qs=new URLSearchParams({days:MINE.days});
   if(refresh) qs.set("refresh","1");
   let data=null, err=null;
   try{
@@ -99,16 +100,11 @@ function renderMining(){
     return;
   }
   const d=MINE.data;
-  const hubs=(d&&d.hubs)||[{station_id:60003760, name:"Jita 4-4"}];
   const head=`<div class="stats-head">
       <div class="stats-head-title">Mining
         <span class="stats-head-sub">what you mined, what it's worth, and how long it took</span></div>
       <div class="mine-ctrls">
         ${_mineSeg("days", _MINE_RANGES, MINE.days)}
-        <span class="mine-ctrl-label" data-tip="Value at the hub's lowest sell order (what you'd list at) or highest buy order (what you'd get instantly).">Price</span>
-        ${_mineSeg("basis", _MINE_BASES, MINE.basis)}
-        <select id="mine-hub" class="mine-hub">${hubs.map(h=>
-          `<option value="${h.station_id}" ${String(h.station_id)===MINE.hub?"selected":""}>${authEsc(h.name)}</option>`).join("")}</select>
         <button id="mine-refresh" class="secondary mine-refresh" data-tip="Pull the mining ledger from EVE now (ESI refreshes it about every 10 minutes).">&#8635; Refresh</button>
       </div>
     </div>`;
@@ -141,26 +137,34 @@ function renderMining(){
     <div class="sum-read-val ${cls||""}">${val}</div>
     ${note?`<div class="sum-read-note">${note}</div>`:""}</div>`;
   const multi=(t.char_hours||0)>(t.wall_hours||0)+1/60;
+  const est=t.est_hours||0;
+  const timeNote=est>0
+    ? `${_mineHours(t.wall_hours)} measured + ~${_mineHours(est)} estimated`
+    : `${t.sessions} session${t.sessions===1?"":"s"}${multi?` · ${_mineHours(t.char_hours)} across characters`:""}`;
+  const timeTip="Measured: from the mining ledger's 10-minute snapshots (short breaks like hauling or moving belts count). "+
+    "Estimated: mining that couldn't be timed (before tracking started, or while the server was down), "+
+    `converted at your measured m³/hour for that kind of resource. ${_minePct(t.coverage)} of the m³ was timed.`+
+    (t.unestimated_m3>0?` ${_mineM3(t.unestimated_m3)} can't be estimated yet: no timed mining of that kind.`:"");
+  const flow=(d.pipeline||{}).totals||{};
   const strip=`<div class="sum-strip stats-strip">
-      ${read("Value mined", fmtISK(t.isk), "", _mineM3(t.m3))}
-      ${read("Time mining", _mineHours(t.wall_hours), "",
-             multi?`${_mineHours(t.char_hours)} across characters`:`${t.sessions} session${t.sessions===1?"":"s"}`,
-             "Measured from the mining ledger's 10-minute snapshots; short breaks (hauling, moving belts) count as mining time.")}
+      ${read("Value mined", fmtISK(t.isk), "", `${_mineM3(t.m3)} · est. at Jita sell`)}
+      ${read("Time mining", (est>0?"~":"")+_mineHours(t.total_hours), "", timeNote, timeTip)}
       ${read("ISK / hour", _mineRate(t.isk_per_hour), "pos",
-             multi?`${_mineRate(t.isk_per_char_hour)} per character`:"of your time",
+             multi?`${_mineRate(t.isk_per_char_hour)} per character`:"measured sessions only",
              "Value of the timed mining divided by the time it took.")}
-      ${read("Coverage", _minePct(t.coverage), "",
-             "of m³ has a measured time",
-             "Mining the server couldn't time (before tracking started, or while it was down) counts toward the totals but not toward ISK/hour.")}
+      ${read("Sold", fmtISK(flow.sold_isk||0), "",
+             `${fmtISK(flow.listed_isk||0)} on market · ${fmtISK(flow.unsold_isk||0)} unsold`,
+             "All time, since mining tracking started: what buyers actually paid for your mined resources (before tax and broker fees), what's listed now and what's left, both at Jita sell.")}
     </div>`;
 
   const kindsPresent=_MINE_KIND_ORDER.filter(k=>(d.daily||[]).some(x=>(x.by_kind||{})[k]>0));
   body.innerHTML=head+banner+errNote+strip+`
     <section class="stats-card">
       <div class="stats-card-head"><h3>Value mined per day</h3>
-        <span class="stats-card-note">at today's ${MINE.basis==="buy"?"buy":"sell"} prices</span></div>
+        <span class="stats-card-note">estimated at today's Jita sell price</span></div>
       <div id="mine-chart" class="stats-chart"></div>
     </section>
+    ${_mineFlowHtml(d.pipeline)}
     <section class="stats-card">
       <div class="stats-card-head"><h3>Resources</h3>
         <span class="stats-card-note"><b>At your pace</b>: your measured m³/h for that kind × what its m³ is worth. That's the ISK/h you'd expect mining it.</span></div>
@@ -222,6 +226,61 @@ function _mineDrawChart(kinds){
   };
   _mineChart=new ApexCharts(el, opts);
   _mineChart.render();
+}
+
+// ── where the mining went: sold / on market / unsold ─────────────────────────
+function _mineFlowBar(parts, total, tall){
+  if(!(total>0)) return `<div class="mine-flow-bar${tall?" tall":""} empty"></div>`;
+  return `<div class="mine-flow-bar${tall?" tall":""}">${_MINE_FLOW.map(([k,l,c])=>{
+    const v=parts[k]||0; if(!(v>0)) return "";
+    return `<span style="flex:${v} 1 0;background:${c}" data-tip="${authEsc(`${l}: ${Math.round(v/total*100)}%`)}"></span>`;
+  }).join("")}</div>`;
+}
+function _mineFlowHtml(p){
+  if(!p || !(p.types||[]).length) return "";
+  const t=p.totals||{};
+  const since=p.since?new Date(p.since+"T00:00:00Z").toLocaleDateString(undefined,{timeZone:"UTC", day:"numeric", month:"short", year:"numeric"}):"";
+  // Value view (ISK) for the headline bar: sold at what buyers paid, the rest at Jita sell.
+  const legend=_MINE_FLOW.map(([k,l,c])=>`<span class="mine-flow-key"><span class="mine-swatch" style="background:${c}"></span>${l}
+      <b>${fmtISK(t[k+"_isk"]||0)}</b></span>`).join("");
+  const rows=(p.types||[]).slice();
+  const shown=MINE.flowAll?rows:rows.slice(0,10);
+  return `<section class="stats-card" id="mine-flow">
+    <div class="stats-card-head"><h3>Where it went</h3>
+      <span class="stats-card-note">all time, since ${since}: sold at what buyers paid; on market and unsold at Jita sell</span></div>
+    ${_mineFlowBar({sold:t.sold_isk, listed:t.listed_isk, unsold:t.unsold_isk},
+                   (t.sold_isk||0)+(t.listed_isk||0)+(t.unsold_isk||0), true)}
+    <div class="mine-flow-legend">${legend}</div>
+    <div class="stats-table-wrap"><table class="ledger-table stats-table">
+      <thead><tr><th class="lg-item">Resource</th><th class="num">Mined</th>
+        <th class="num" data-tip="Units sold since you first mined it, capped at what you mined">Sold</th>
+        <th class="num" data-tip="What buyers paid, before sales tax and broker fees">Received</th>
+        <th class="num" data-tip="Your average sale price vs. the current Jita sell price">Avg sale</th>
+        <th class="num">On market</th><th class="num">Unsold</th>
+        <th class="num" data-tip="Current Jita sell value of what's on the market plus what's unsold">Still to sell</th>
+        <th class="mine-flow-col">Split (units)</th></tr></thead>
+      <tbody>${shown.map(r=>{
+        const vs=(r.avg_sale_price&&r.price)?(r.avg_sale_price/r.price-1):null;
+        return `<tr>
+        <td class="lg-item">${_mineKindDot(r.kind)}${authEsc(r.name)}</td>
+        <td class="num">${fmtNum(r.mined_units)}</td>
+        <td class="num">${fmtNum(r.sold_units)}<span class="lg-dimval"> · ${_minePct(r.sold_share)}</span>${r.extra_units>0?
+          ` <span class="mine-extra" data-tip="${authEsc(`${fmtNum(r.extra_units)} more units sold or listed than you mined: probably from other sources (bought, looted, mined before tracking).`)}">+${fmtNum(r.extra_units)}</span>`:""}</td>
+        <td class="num">${r.sold_isk?fmtISK(r.sold_isk):"—"}</td>
+        <td class="num">${r.avg_sale_price==null?"—":fmtISK(r.avg_sale_price)}${vs==null?"":
+          `<span class="lg-dimval"> (${vs>=0?"+":""}${Math.round(vs*100)}%)</span>`}</td>
+        <td class="num">${r.listed_units?fmtNum(r.listed_units):"—"}</td>
+        <td class="num">${r.unsold_units?fmtNum(r.unsold_units):"—"}</td>
+        <td class="num lg-dimval">${fmtISK((r.listed_isk||0)+(r.unsold_isk||0))}</td>
+        <td class="mine-flow-col">${_mineFlowBar({sold:r.sold_units, listed:r.listed_units, unsold:r.unsold_units}, r.mined_units)}</td>
+      </tr>`;}).join("")}</tbody>
+    </table></div>
+    ${rows.length>10?`<button class="secondary mine-more" id="mine-flow-toggle">${MINE.flowAll?"Show top 10":`Show all ${rows.length}`}</button>`:""}
+  </section>`;
+}
+function _mineKindDot(k){
+  const lbl=((MINE.data||{}).kind_labels||{})[k]||k;
+  return `<span class="mine-swatch mine-dot" style="background:${_MINE_KIND_COLOR[k]||"#5a7a95"}" data-tip="${authEsc(lbl)}"></span>`;
 }
 
 function _mineTypesHtml(types){
@@ -312,6 +371,8 @@ function _mineSystemsHtml(systems){
     }
     if(e.target.closest&&e.target.closest("#mine-refresh")){ loadMining(true); return; }
     if(e.target.closest&&e.target.closest("#mine-relogin")){ if(typeof doLogin==="function") doLogin(); return; }
+    const fl=e.target.closest&&e.target.closest("#mine-flow-toggle");
+    if(fl){ MINE.flowAll=!MINE.flowAll; $("#mine-flow").outerHTML=_mineFlowHtml(MINE.data.pipeline); return; }
     const th=e.target.closest&&e.target.closest(".mine-table th[data-sort]");
     if(th && MINE.data){
       const col=th.dataset.sort;
@@ -319,8 +380,5 @@ function _mineSystemsHtml(systems){
       _mineSaveView();
       $("#mine-types").innerHTML=_mineTypesHtml(MINE.data.types||[]);
     }
-  });
-  body.addEventListener("change", e=>{
-    if(e.target && e.target.id==="mine-hub"){ MINE.hub=e.target.value; _mineSaveView(); loadMining(); }
   });
 })();

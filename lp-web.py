@@ -3602,9 +3602,9 @@ def _bg_mining_poll_loop():
         time.sleep(MINING_POLL_INTERVAL)
 
 
-def _mining_prices(type_ids, station_id, basis):
-    """{type_id: ISK/unit} at a hub, on the sell (lowest ask) or buy (highest
-    bid) side, falling back to the other side when one is empty."""
+def _mining_prices(type_ids, station_id=JITA_STATION_ID):
+    """{type_id: ISK/unit}: the hub's lowest sell order (what you'd list at),
+    falling back to the highest buy order when nobody is selling."""
     now = time.time()
     with _MINING_PRICES_LOCK:
         fetched_at, cache = _MINING_PRICES.get(station_id, (0, {}))
@@ -3617,11 +3617,10 @@ def _mining_prices(type_ids, station_id, basis):
                 _MINING_PRICES[station_id] = (now, cache)
         except requests.RequestException as e:
             print(f"[mining] price fetch failed: {type(e).__name__}: {e}", file=sys.stderr)
-    first, second = ("buy_max", "sell_min") if basis == "buy" else ("sell_min", "buy_max")
     out = {}
     for t in type_ids:
         e = cache.get(t) or {}
-        out[t] = e.get(first) or e.get(second)
+        out[t] = e.get("sell_min") or e.get("buy_max")
     return out
 
 
@@ -3635,18 +3634,12 @@ def _mining_since_date(days, now=None):
 
 
 def do_mining_summary(q):
-    """The Mining tab: totals, daily chart, sessions and the resource ranking."""
+    """The Mining tab: totals, daily chart, sessions, the resource ranking, and
+    where the mined resources went (sold / on the market / unsold)."""
     acct = require_account()
     days_key = (q.get("days", ["30"])[0] or "30")
     if days_key not in _MINING_DAYS:
         days_key = "30"
-    try:
-        station_id = int(q.get("hub", [JITA_STATION_ID])[0])
-    except (TypeError, ValueError):
-        station_id = JITA_STATION_ID
-    if station_id not in TRADE_HUBS:
-        station_id = JITA_STATION_ID
-    basis = "buy" if q.get("basis", ["sell"])[0] == "buy" else "sell"
     # Opening the tab pulls anything new right away (a no-op while ESI's cache is
     # still fresh), so a newly enabled character shows data without waiting.
     _poll_mining_account(acct, force=q.get("refresh", ["0"])[0] == "1")
@@ -3654,7 +3647,7 @@ def do_mining_summary(q):
         ledger = _load_mining_ledger(acct)
     type_ids = mining.type_ids_in(ledger)
     types = mining.resolve_type_info(type_ids, SESSION, CACHE_DIR) if type_ids else {}
-    prices = _mining_prices(type_ids, station_id, basis) if type_ids else {}
+    prices = _mining_prices(type_ids) if type_ids else {}
     system_names = {}
     for sid in mining.system_ids_in(ledger):
         try:
@@ -3669,6 +3662,15 @@ def do_mining_summary(q):
     summary = mining.summarize(ledger, types, prices, char_names=char_names,
                                system_names=system_names,
                                since_date=_mining_since_date(_MINING_DAYS[days_key]))
+    # Sales and listings come from the Industry tracker's account-wide records,
+    # which cover every item sold or listed, not just tracked builds.
+    try:
+        sales = _load_sell_ledger(acct)
+        listed = _load_listed_units(acct)
+    except Exception as e:  # noqa: BLE001
+        print(f"[mining] couldn't load sales/listings: {type(e).__name__}: {e}", file=sys.stderr)
+        sales, listed = {}, {}
+    flow = mining.pipeline(ledger, types, prices, sales, listed)
     status = []
     for c in chars:
         cid = c["character_id"]
@@ -3678,10 +3680,8 @@ def do_mining_summary(q):
             "last_obs": (ledger["chars"].get(str(cid)) or {}).get("last_obs"),
             "health": _MINING_HEALTH.get(cid),
         })
-    return {**summary, "status": status, "days": days_key, "hub": station_id,
-            "basis": basis, "kind_labels": mining.KIND_LABELS,
-            "hubs": [{"station_id": sid, "name": h.get("name")}
-                     for sid, h in TRADE_HUBS.items()]}
+    return {**summary, "pipeline": flow, "status": status, "days": days_key,
+            "kind_labels": mining.KIND_LABELS}
 
 
 

@@ -373,7 +373,7 @@ def test_frontend_wiring():
     js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
     assert "function renderMineSites" in js and "/api/mining/sites" in js
     mining_js = (_ROOT / "static" / "js" / "mining.js").read_text()
-    assert '["sites","Find a location"]' in mining_js
+    assert '["sites","Locations"]' in mining_js
     assert "msiteApplyStored(s.mine_sites_view)" in (_ROOT / "static/js/init.js").read_text()
     assert "mining_sites.py" in (_ROOT / "Dockerfile").read_text()
 
@@ -877,3 +877,17 @@ def test_fleet_diag_reports_chars_and_fits(monkeypatch):
 def test_frontend_has_fleet_diag():
     js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
     assert "function _msiteDiagHtml" in js and "What EVE reports" in js
+
+
+def test_mining_mode_bar_matches_industry():
+    """Mining's Tracker / Locations switch is a mode bar above the page, like
+    Industry's, not a toggle inside the page header."""
+    html = (_ROOT / "static" / "index.html").read_text()
+    assert 'id="mine-modebar"' in html and 'class="mine-mode-btn' in html
+    assert html.index('id="ind-modebar"') < html.index('id="mine-modebar"') < html.index("<main>")
+    css = (_ROOT / "static" / "style.css").read_text()
+    assert ":is(#ind-modebar .ind-mode-btn, #mine-modebar .mine-mode-btn)" in css
+    mining_js = (_ROOT / "static" / "js" / "mining.js").read_text()
+    sites_js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
+    assert "function mineApplyMode" in mining_js and "_mineViewSeg" not in mining_js + sites_js
+    assert "mineApplyMode()" in (_ROOT / "static" / "js" / "shared.js").read_text()

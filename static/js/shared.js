@@ -402,6 +402,10 @@ function updateIndGate(){
   // indApplyMode then owns the per-mode visibility (the scan-filter controls bar
   // is a Planner-only concern, hidden in Summary mode).
   const mb=$("#ind-modebar"); if(mb) mb.classList.toggle("hidden", !show);
+  // Mining's mode bar follows the same rule: its tab, logged in.
+  const mmb=$("#mine-modebar");
+  if(mmb) mmb.classList.toggle("hidden", !(ACTIVE_TAB==="mine" && AUTH.loggedIn));
+  if(typeof mineApplyMode==="function") mineApplyMode();
   if(show && typeof indApplyMode==="function") indApplyMode();
 }
 document.querySelectorAll(".tab").forEach(t=>{

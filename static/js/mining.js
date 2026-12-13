@@ -45,9 +45,25 @@ function mineApplyStored(v){
   if(typeof v.sort==="string") MINE.sort=v.sort;
   if(v.dir===1||v.dir===-1) MINE.dir=v.dir;
   if(v.view==="tracker"||v.view==="sites") MINE.view=v.view;
+  if(typeof mineApplyMode==="function") mineApplyMode();
 }
-const _MINE_VIEWS=[["tracker","Tracker"],["sites","Find a location"]];
-function _mineViewSeg(){ return _mineSeg("view", _MINE_VIEWS, MINE.view); }
+// Tracker ⇄ Locations: the mode bar above the page (#mine-modebar), laid out
+// and styled like Industry's Planner / Tracker / Statistics / Research bar.
+const _MINE_VIEWS=[["tracker","Tracker"],["sites","Locations"]];
+function mineApplyMode(){
+  document.querySelectorAll(".mine-mode-btn").forEach(b=>
+    b.classList.toggle("active", b.dataset.mode===MINE.view));
+}
+function mineSetMode(k){
+  if(!_MINE_VIEWS.some(([v])=>v===k) || MINE.view===k) return;
+  MINE.view=k; _mineSaveView(); mineApplyMode();
+  if(k==="sites"){ renderMining(); if(!MSITE.data) msiteLoad(); }
+  else if(!MINE.data) loadMining(); else renderMining();
+}
+(function(){
+  if(!document.querySelectorAll) return;
+  document.querySelectorAll(".mine-mode-btn").forEach(b=>{ b.onclick=()=>mineSetMode(b.dataset.mode); });
+})();
 
 function mineOnEnterTab(){
   if(!AUTH.loggedIn){ renderMining(); return; }
@@ -134,10 +150,9 @@ function renderMining(){
   if(MINE.view==="sites" && typeof renderMineSites==="function"){ renderMineSites(); return; }
   const d=MINE.data;
   const head=`<div class="stats-head">
-      <div class="stats-head-title">Mining
+      <div class="stats-head-title">Mining ledger
         <span class="stats-head-sub">what you mined, what it's worth, and how long it took</span></div>
       <div class="mine-ctrls">
-        ${_mineViewSeg()}
         ${_mineSeg("days", _MINE_RANGES, MINE.days)}
         <button id="mine-refresh" class="secondary mine-refresh" data-tip="Pull the mining ledger from EVE now (ESI refreshes it about every 10 minutes).">&#8635; Refresh</button>
       </div>
@@ -665,11 +680,6 @@ function _mineSellHtml(p){
       const group=btn.parentElement.dataset.group, k=btn.dataset.k;
       if(MINE[group]===k) return;
       MINE[group]=k; _mineSaveView();
-      if(group==="view"){
-        if(k==="sites"){ renderMining(); if(!MSITE.data) msiteLoad(); }
-        else if(!MINE.data) loadMining(); else renderMining();
-        return;
-      }
       if(MINE.view==="sites") return;
       loadMining();
       return;

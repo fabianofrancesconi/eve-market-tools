@@ -1,4 +1,4 @@
-// Mining tab → "Find a location": where to mine a resource near Jita, what it
+// Mining tab → "Locations": where to mine a resource near Jita, what it
 // pays at your measured pace, and how dangerous each system is.
 //
 // The server predicts what each system holds from the published spawn rules
@@ -299,9 +299,8 @@ function renderMineSites(){
   _mineDestroyChart();
   const d=MSITE.data;
   const head=`<div class="stats-head">
-      <div class="stats-head-title">Mining
-        <span class="stats-head-sub">where to mine near Jita, what it pays, and how risky it is</span></div>
-      <div class="mine-ctrls">${_mineViewSeg()}</div>
+      <div class="stats-head-title">Where to mine
+        <span class="stats-head-sub">systems near Jita: what each pays and how risky it is</span></div>
     </div>`;
   const ctrls=_msiteControls(d);
   if(MSITE.loading && !d){ body.innerHTML=head+ctrls+`<div class="sum-loading">Finding systems… (the first load fetches the star map)</div>`; return; }

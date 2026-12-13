@@ -84,6 +84,24 @@ function _mineM3(v){
   if(v>=1e4) return (v/1e3).toLocaleString(undefined,{maximumFractionDigits:1})+"k m³";
   return Math.round(v).toLocaleString()+" m³";
 }
+// Compact unit counts (12.3k, 4.5M) and the liquidity read for a resource.
+function _mineQty(v){
+  if(v==null) return "—";
+  const a=Math.abs(v);
+  if(a>=1e9) return (v/1e9).toFixed(2)+"B";
+  if(a>=1e6) return (v/1e6).toFixed(a>=1e7?1:2)+"M";
+  if(a>=1e4) return (v/1e3).toFixed(1)+"k";
+  return Math.round(v).toLocaleString();
+}
+function _mineLiq(tid){ return (((MINE.data||{}).market)||{})[String(tid)]||{}; }
+function _mineTradeHtml(v){
+  if(v==null) return "—";
+  return `<span style="color:hsl(${Math.round(v*1.2)},70%,58%);font-weight:600">${Math.round(v)}</span>`;
+}
+function _mineDays(d){
+  if(d==null || !isFinite(d)) return "—";
+  return d<1?`${Math.max(1,Math.round(d*24))}h`:(d<100?`${d.toFixed(d<10?1:0)}d`:"100d+");
+}
 function _minePct(v){ return v==null ? "—" : `${Math.round(v*100)}%`; }
 function _mineKind(k){
   const lbl=((MINE.data||{}).kind_labels||{})[k]||k;
@@ -295,7 +313,7 @@ function _mineFlowHtml(p){
       </tr>`;}).join("")}</tbody>
     </table></div>
     ${rows.length>10?`<button class="secondary mine-more" id="mine-flow-toggle">${MINE.flowAll?"Show top 10":`Show all ${rows.length}`}</button>`:""}
-  </section>${known?_mineWhereHtml(MINE.data.locations||[], MINE.data.status||[]):""}`;
+  </section>${_mineSellHtml(p)}${known?_mineWhereHtml(MINE.data.locations||[], MINE.data.status||[]):""}`;
 }
 
 // ── where it is: one row per ship hold (in transit) or hangar (stored) ───────
@@ -338,6 +356,8 @@ function _mineTypesHtml(types){
     m3:r=>r.m3, isk:r=>r.isk, iskm3:r=>r.isk_per_m3??-Infinity, hours:r=>r.hours,
     rate:r=>r.m3_per_hour??-Infinity, iskh:r=>r.isk_per_hour??-Infinity,
     pot:r=>r.potential_isk_per_hour??-Infinity,
+    tvol:r=>_mineLiq(r.type_id).daily_volume??-Infinity,
+    trade:r=>_mineLiq(r.type_id).tradeability??-Infinity,
   }[MINE.sort]||(r=>r.isk);
   const rows=types.slice().sort((a,b)=>{ const ka=key(a), kb=key(b); return ka<kb?-MINE.dir:(ka>kb?MINE.dir:0); });
   const best=Math.max(...types.map(r=>r.potential_isk_per_hour||0));
@@ -352,6 +372,8 @@ function _mineTypesHtml(types){
       ${th("hours","Time","num","Measured mining time, split across resources by m³ within each session")}
       ${th("rate","m³ / h","num")}${th("iskh","ISK / h","num","Measured: value of the timed mining ÷ its time")}
       ${th("pot","At your pace","num","Your measured m³/h for this kind of resource × its ISK/m³")}
+      ${th("tvol","Traded / day","num","Average units traded per day at Jita over the last 30 days")}
+      ${th("trade","Tradeability","num","0–100: how easily the market absorbs what you still have to sell. 100 = it trades at least your whole stock (listed + unsold) in a day, or 5,000+ units/day")}
     </tr></thead>
     <tbody>${rows.map(r=>`<tr>
       <td class="lg-item">${authEsc(r.name)}</td>
@@ -364,6 +386,8 @@ function _mineTypesHtml(types){
       <td class="num lg-dimval">${r.m3_per_hour==null?"—":_mineM3(r.m3_per_hour)}</td>
       <td class="num">${_mineRate(r.isk_per_hour)}</td>
       <td class="num ${r.potential_isk_per_hour&&r.potential_isk_per_hour===best?"mine-best":""}">${_mineRate(r.potential_isk_per_hour)}</td>
+      <td class="num">${_mineQty(_mineLiq(r.type_id).daily_volume)}</td>
+      <td class="num">${_mineTradeHtml(_mineLiq(r.type_id).tradeability)}</td>
     </tr>`).join("")}</tbody>
   </table>`;
 }
@@ -407,6 +431,225 @@ function _mineSystemsHtml(systems){
   </table>`;
 }
 
+// ── Selling: price advice for what's on the market or still to sell ─────────
+// The same decision the Industry tracker makes for a listed build — the pure
+// _repricePaysOff / _callVerdict / queue + demand helpers — fed with a mined
+// resource instead of a build. Mined resources have no cost basis, so there's no
+// break-even stop: the question is only "which choice banks more ISK".
+//
+// ctx = {order, ownOrders, qty, mk, fees}
+//   order     — your live sell order to judge ({price, volume_remain, location_id,
+//               is_best, queue_rank, queue_total}), or null for stock not listed
+//   ownOrders — all your sell orders of this type (stripped from the book so you
+//               never compete with yourself)
+//   qty       — units to sell when there's no order (what's in your hangars/holds)
+//   mk        — /api/mining/market: {station_id, sell_book, buy_book, series}
+//   fees      — {stax, bfee} of the selling character
+// Returns null until the market has landed.
+function _mineSellRead(ctx){
+  if(!ctx || !ctx.mk) return null;
+  const mk=ctx.mk, stax=ctx.fees.stax, bfee=ctx.fees.bfee, series=mk.series;
+  let book=mk.sell_book||[];
+  for(const o of (ctx.ownOrders||[])){
+    if(o.location_id!=null && mk.station_id!=null && Number(o.location_id)!==Number(mk.station_id)) continue;
+    book=_bookWithoutOwn(book, o.price, o.volume_remain||0);
+  }
+  const compAsk=book.length?book[0][0]:null;
+  const baseRate=_priceConditionedDailyRate(series, null);
+  const warnings=[];
+  if(ctx.order){
+    const o=ctx.order, curPrice=o.price, qty=Math.max(1, o.volume_remain||1);
+    // An order at another market: its competition is there, not in this book.
+    const standing=(o.location_id!=null && mk.station_id!=null && Number(o.location_id)!==Number(mk.station_id)
+                    && (o.is_best!=null || o.queue_rank!=null))
+      ? {is_best:!!o.is_best, rank:o.queue_rank, total:o.queue_total, price:o.price} : null;
+    const curRate=_priceConditionedDailyRate(series, curPrice);
+    const ahead=standing?null:_unitsAheadInQueue(book, curPrice);
+    const weekAll=curRate!=null?_sellThroughProb(ahead||0, curRate, qty, 7).all:null;
+    const dq=walkBook(mk.buy_book||[], qty);
+    const bid=dq.avg;
+    const thinSpread=bid!=null && dq.filled>=qty && bid>=curPrice*0.99;
+    const atFront=!standing && (compAsk==null || compAsk>curPrice+0.005);
+    const reprice=standing?_repricePaysOff(null):_repricePaysOff({curPrice, compAsk, ahead, curRate,
+      cpu:null, stax, bfee, series, qty, horizon:7, residual:bid!=null?bid*(1-stax):0});
+    const v=_callVerdict({noOrder:false, reprice, offHub:standing, atFront,
+                          noHistory:curRate==null, thinSpread, weekAll});
+    // Priced too high: well above the cheapest other seller, or out of the flow.
+    if(!standing && !atFront && compAsk!=null && curPrice>compAsk*1.05)
+      warnings.push({cls:"high", text:`${Math.round((curPrice/compAsk-1)*100)}% above the cheapest other seller`});
+    else if(!standing && !atFront && baseRate>0 && curRate!=null && curRate/baseRate<0.5)
+      warnings.push({cls:"high", text:"Little of the market's volume trades at your price: priced above market"});
+    // Priced too low: listed under what buy orders pay right now.
+    if(bid!=null && curPrice<bid-0.005)
+      warnings.push({cls:"low", text:`Listed below the buy orders (${fmtISKFull(bid)}): selling to them earns more`});
+    const clearDays=(ahead>0 && curRate>0)?ahead/curRate:null;
+    return {mode:"listed", v, curPrice, compAsk, bid, qty, ahead, standing, curRate,
+            weekAll, reprice, warnings, clearDays, atFront};
+  }
+  const qty=Math.max(0, ctx.qty|0);
+  if(!qty) return null;
+  // Not listed: undercut the cheapest seller, or sell into buy orders if they
+  // pay about as much as a listing nets (a listing also pays the broker fee).
+  const target=compAsk!=null?eveUndercut(compAsk):null;
+  const rate=target!=null?_priceConditionedDailyRate(series, target):null;
+  const weekAll=(rate!=null)?_sellThroughProb(0, rate, qty, 7).all:null;
+  const daysAll=(rate>0)?qty/rate:null;
+  const dq=walkBook(mk.buy_book||[], qty);
+  const bid=dq.avg;
+  const listNet=target!=null?target*(1-stax-bfee):null;
+  const instNet=bid!=null?bid*(1-stax):null;
+  const mkv=(kind, rec, recCls, action=null)=>({kind, rec, recCls, action});
+  let v;
+  if(target==null && bid==null) v=mkv("nomarket", "No sellers or buyers at this hub", "muted");
+  else if(instNet!=null && dq.filled>=qty*0.9 && (listNet==null || instNet>=listNet*0.98))
+    v=mkv("dump", "Sell to buy orders: listing barely pays more", "warn", "dump");
+  else if(target==null) v=mkv("nosellers", "Nobody's selling: list near recent prices", "muted");
+  else if(rate==null) v=mkv("nohistory", `List at ${fmtISKFull(target)} (no trading history to judge)`, "muted", "list");
+  else v=mkv("list", `List at ${fmtISKFull(target)}`, "good", "list");
+  if(bid!=null && dq.filled<qty && dq.filled>0)
+    warnings.push({cls:"low", text:`Buy orders only take ${fmtNum(dq.filled)} of your ${fmtNum(qty)}`});
+  if(daysAll!=null && daysAll>30)
+    warnings.push({cls:"high", text:`At that price the market takes ~${Math.round(daysAll)} days to absorb all ${fmtNum(qty)}`});
+  return {mode:"unlisted", v, target, compAsk, bid, fill:dq.filled, qty, rate, listNet,
+          instNet, weekAll, daysAll, warnings};
+}
+
+// Selling fees for a character bundle (same formula as the tracker's owner fees).
+function _mineFees(c){
+  const acc=c&&c.accounting_level, bro=c&&c.broker_relations_level;
+  return {stax:Math.max(0, 7.5*(1-0.11*(acc||0)))/100,
+          bfee:Math.max(0, 3.0-0.3*(bro||0))/100, who:c?c.name:null};
+}
+function _mineChars(){ return (typeof _peekChars==="function")?_peekChars():[]; }
+function _mineOwnOrders(tid){
+  const out=[];
+  for(const c of _mineChars()) for(const o of (c.market_orders||[]))
+    if(!o.is_buy_order && o.type_id===tid) out.push({...o, _char:c});
+  return out;
+}
+// The hub a resource is judged at: where your order is (if that's a hub the
+// server can read), else Jita. The server clamps anything else to Jita too.
+const _MINE_HUBS=new Set([60003760, 60008494, 60004588, 60011866, 60005686]);
+function _mineStation(orders){
+  const o=orders.find(x=>_MINE_HUBS.has(Number(x.location_id)));
+  return o?Number(o.location_id):60003760;
+}
+function _mineMarket(tid, station){
+  MINE.market=MINE.market||{};
+  const k=tid+":"+station, e=MINE.market[k];
+  // Fresh for 5 minutes; a failure waits a minute before retrying, so the
+  // redraw a failure triggers can't spin into a fetch loop.
+  if(e && (e.state==="loading" || (e.state==="done" && Date.now()-e.at<5*60*1000)
+           || (e.state==="error" && Date.now()-e.at<60*1000))) return e;
+  const ne={state:"loading", data:e&&e.data, at:e?e.at:0};
+  MINE.market[k]=ne;
+  fetch(`/api/mining/market?type_id=${tid}&station=${station}`).then(r=>r.json()).then(d=>{
+    if(d && !d.error){ ne.data=d; ne.state="done"; } else ne.state="error";
+    ne.at=Date.now(); _mineRefreshSell();
+  }).catch(()=>{ ne.state="error"; ne.at=Date.now(); _mineRefreshSell(); });
+  return ne;
+}
+function _mineRefreshSell(){
+  const el=$("#mine-sell"); if(!el || !MINE.data) return;
+  el.outerHTML=_mineSellHtml(MINE.data.pipeline);
+}
+// Re-draw when fresh character data (your orders, skills) arrives.
+function mineOnCharData(){ if(ACTIVE_TAB==="mine") _mineRefreshSell(); }
+
+function _mineSellRows(p){
+  const rows=[];
+  const chars=_mineChars();
+  const best=chars.reduce((b,c)=>{ const f=_mineFees(c); return (!b||f.stax+f.bfee<b.stax+b.bfee)?f:b; }, null)
+             || _mineFees(null);
+  for(const r of (p.types||[])){
+    const orders=_mineOwnOrders(r.type_id);
+    const held=(r.transit_units||0)+(r.stored_units||0);
+    if(!orders.length && !held) continue;
+    const station=_mineStation(orders);
+    const m=_mineMarket(r.type_id, station);
+    for(const o of orders)
+      rows.push({r, o, station, m, read:m.data?_mineSellRead({order:o, ownOrders:orders, mk:m.data,
+        fees:_mineFees(o._char)}):null, who:o._char&&o._char.name});
+    if(held) rows.push({r, o:null, station, m, held, read:m.data?_mineSellRead({order:null,
+      ownOrders:orders, qty:held, mk:m.data, fees:best}):null, who:best.who});
+  }
+  // What needs you first: act-now calls, then warnings, then the rest.
+  const rank=x=>x.read&&x.read.v.action&&x.read.v.action!=="list"?0:(x.read&&x.read.warnings.length?1:(x.read&&x.read.v.action==="list"?2:3));
+  rows.sort((a,b)=>rank(a)-rank(b) || (b.r.unsold_isk+b.r.listed_isk)-(a.r.unsold_isk+a.r.listed_isk));
+  return rows;
+}
+
+function _mineSellMarket(x, rd){
+  const dv=(x.m.data&&x.m.data.daily_volume!=null)?x.m.data.daily_volume:_mineLiq(x.r.type_id).daily_volume;
+  if(dv==null) return "—";
+  const qty=x.o?(x.o.volume_remain||0):(x.held||0);
+  const days=dv>0&&qty?qty/dv:null;
+  const t=_mineLiq(x.r.type_id).tradeability;
+  return `${_mineQty(dv)}${t!=null?` <span class="mine-sub">· ${_mineTradeHtml(t)}</span>`:""}${days!=null
+    ?`<div class="lg-dimval mine-sub" data-tip="This ${x.o?"order":"stock"} is ${days<1?"less than a day":`${days.toFixed(1)} days`} of the market's traded volume">${_mineDays(days)} of volume</div>`:""}`;
+}
+function _mineSellHtml(p){
+  if(!p || !(p.types||[]).length) return `<div id="mine-sell"></div>`;
+  if(!AUTH.data) return `<section class="stats-card" id="mine-sell"><div class="stats-card-head"><h3>Selling</h3></div>
+    <div class="sum-loading">Loading your orders…</div></section>`;
+  const rows=_mineSellRows(p);
+  if(!rows.length) return `<div id="mine-sell"></div>`;
+  const hub=id=>({60003760:"Jita",60008494:"Amarr",60004588:"Rens",60011866:"Dodixie",60005686:"Hek"})[id]||"Jita";
+  const isk=v=>v==null?"—":fmtISKFull(v);
+  const body=rows.map(x=>{
+    const rd=x.read, r=x.r;
+    const yours=x.o
+      ? `${isk(x.o.price)}<span class="lg-dimval"> × ${fmtNum(x.o.volume_remain)}</span>`
+      : `<span class="lg-dimval">Not listed · ${fmtNum(x.held)} held</span>`;
+    if(!rd){
+      const s=x.m.state==="error"?"Couldn't read the market":"Reading the market…";
+      return `<tr><td class="lg-item">${_mineKindDot(r.kind)}${authEsc(r.name)}</td><td class="num">${yours}</td>
+        <td colspan="5" class="lg-dimval">${s}</td></tr>`;
+    }
+    let queue="—";
+    if(rd.mode==="listed"){
+      if(rd.standing) queue=rd.standing.is_best?`<span class="mine-ok">Best ask</span>`:`#${rd.standing.rank} of ${rd.standing.total}`;
+      else if(rd.atFront) queue=`<span class="mine-ok">Cheapest</span>`;
+      else if(rd.ahead!=null) queue=`Behind ${fmtNum(rd.ahead)}${rd.clearDays!=null?`<span class="lg-dimval"> · ${rd.clearDays<1?Math.round(rd.clearDays*24)+"h":Math.round(rd.clearDays)+"d"}</span>`:""}`;
+    } else if(rd.daysAll!=null){
+      queue=`<span class="lg-dimval">~${rd.daysAll<1?Math.round(rd.daysAll*24)+"h":Math.round(rd.daysAll)+"d"} to sell all</span>`;
+    }
+    const copyPrice=rd.mode==="listed"?(rd.v.action==="reprice"?rd.reprice.target:null):(rd.v.action==="list"?rd.target:null);
+    const why=[];
+    if(rd.mode==="listed" && rd.v.action==="reprice" && rd.reprice.gain!=null)
+      why.push(`undercut to ${isk(rd.reprice.target)}: about ${fmtISK(rd.reprice.gain)} more over a week, after the new broker fee`);
+    if(rd.mode==="listed" && rd.v.kind==="fee") why.push("the new broker fee would cost more than selling sooner earns");
+    if(rd.mode==="listed" && rd.weekAll!=null) why.push(`${Math.round(rd.weekAll*100)}% chance all of it sells within a week`);
+    if(rd.mode==="unlisted" && rd.v.action==="list" && rd.instNet!=null && rd.listNet!=null)
+      why.push(`nets ${isk(rd.listNet)}/unit vs ${isk(rd.instNet)} selling to buy orders now`);
+    if(rd.mode==="unlisted" && rd.v.action==="dump" && rd.instNet!=null)
+      why.push(`buy orders net ${isk(rd.instNet)}/unit${rd.listNet!=null?` vs ${isk(rd.listNet)} listed`:""}`);
+    const warn=rd.warnings.map(w=>`<div class="mine-warn ${w.cls}">⚠ ${authEsc(w.text)}</div>`).join("");
+    return `<tr>
+      <td class="lg-item">${_mineKindDot(r.kind)}${authEsc(r.name)}${x.who?`<div class="lg-dimval mine-sub">${x.o?authEsc(x.who):`fees of ${authEsc(x.who)}`} · ${hub(x.station)}</div>`:""}</td>
+      <td class="num">${yours}</td>
+      <td class="num">${isk(rd.compAsk)}<div class="lg-dimval mine-sub">bid ${isk(rd.bid)}</div></td>
+      <td class="num">${queue}</td>
+      <td class="num">${_mineSellMarket(x, rd)}</td>
+      <td><span class="mine-call ${rd.v.recCls}">${authEsc(rd.v.rec)}</span>${copyPrice!=null
+        ?` <button class="secondary mine-copy" data-copy="${copyPrice}" data-tip="Copy ${isk(copyPrice)} to paste into the order">Copy</button>`:""}</td>
+      <td class="mine-why">${why.length?`<div class="lg-dimval">${authEsc(why.join("; "))}</div>`:""}${warn}</td>
+    </tr>`;
+  }).join("");
+  return `<section class="stats-card" id="mine-sell">
+    <div class="stats-card-head"><h3>Selling</h3>
+      <span class="stats-card-note">the Industry tracker's hold / re-price / dump call, for your ore orders and the stock you haven't listed</span></div>
+    <div class="stats-table-wrap"><table class="ledger-table stats-table">
+      <thead><tr><th class="lg-item">Resource</th><th class="num">Your order</th>
+        <th class="num" data-tip="Cheapest other seller (your own orders excluded) and the best buy order">Best ask</th>
+        <th class="num" data-tip="Units from other sellers at or under your price, and how long they take to clear">Queue</th>
+        <th class="num" data-tip="Units traded per day at this hub (30-day average), the tradeability score, and how many days of that volume this stock is">Traded / day</th>
+        <th>Call</th><th class="lg-item">Why</th></tr></thead>
+      <tbody>${body}</tbody>
+    </table></div>
+  </section>`;
+}
+
 // ── wiring ───────────────────────────────────────────────────────────────────
 (function wireMining(){
   const body=$("#mine-body"); if(!body) return;
@@ -419,6 +662,14 @@ function _mineSystemsHtml(systems){
       return;
     }
     if(e.target.closest&&e.target.closest("#mine-refresh")){ loadMining(true); return; }
+    const cp=e.target.closest&&e.target.closest(".mine-copy");
+    if(cp){
+      const v=cp.dataset.copy;
+      (navigator.clipboard?navigator.clipboard.writeText(v):Promise.reject()).then(
+        ()=>{ if(typeof showToast==="function") showToast(`Copied ${v}`); },
+        ()=>{ if(typeof showToast==="function") showToast("Couldn't copy"); });
+      return;
+    }
     if(e.target.closest&&e.target.closest("#mine-relogin")){ if(typeof doLogin==="function") doLogin(); return; }
     const fl=e.target.closest&&e.target.closest("#mine-flow-toggle");
     if(fl){ MINE.flowAll=!MINE.flowAll; renderMining(); return; }

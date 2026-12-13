@@ -71,7 +71,12 @@ Keeps your characters' mining ledgers for good: ESI forgets after 30 days, this 
 doesn't. It estimates what you mined at the Jita sell price, shows **where it
 went** (sold, at what buyers actually paid; on the market now; **in transit** in a
 ship's hold, flagged when the ship is undocked; or **stored** in a hangar, with a
-table of which station or structure holds what),
+table of which station or structure holds what). A **Selling** section runs the
+Industry tracker's hold / re-price / dump call on your ore orders, warns when an
+order is priced well above the cheapest other seller or below what buy orders pay,
+and suggests a list price (or selling to buy orders) for stock you haven't listed.
+Each resource also shows the units traded per day at Jita and a **Tradeability**
+score measured against what you still have to sell,
 and **measures how long it took**. The server reads each ledger every time EVE refreshes it (about
 every 10 minutes), and the quantities that grow between two reads become timed
 mining ticks, grouped into sessions. That gives a real ISK/hour per session, per

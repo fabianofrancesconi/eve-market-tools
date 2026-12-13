@@ -517,6 +517,7 @@ def test_summary_endpoint(host, monkeypatch):
         str(VELD): [{"transaction_id": 1, "ts": T0 * 2, "units": 40, "price": 11.0}]})
     monkeypatch.setattr(lp_web, "_load_listed_units", lambda a: {str(VELD): 25})
     monkeypatch.setattr(lp_web, "_MINING_ASSETS", {})
+    monkeypatch.setattr(lp_web, "fetch_history_volumes", lambda ids, *a, **k: {VELD: 70.0})
     monkeypatch.setattr(lp_web, "resolve_station_names",
                         lambda ids, *a, **k: {i: "Jita IV - Moon 4" for i in ids})
     monkeypatch.setattr(lp_web, "resolve_names", lambda ids, *a, **k: {i: "Procurer" for i in ids})
@@ -535,6 +536,9 @@ def test_summary_endpoint(host, monkeypatch):
     assert (flow["sold_units"], flow["listed_units"], flow["transit_units"],
             flow["stored_units"], flow["other_units"]) == (40, 25, 35, 0, 0)
     assert flow["extra_units"] == 40 + 25 + 500 + 1040 - 100
+    liq = out["market"][str(VELD)]
+    assert liq["daily_volume"] == 70.0
+    assert liq["stock_days"] == pytest.approx(60 / 70)     # 25 listed + 35 unsold
     places = {r["key"]: r for r in out["locations"]}
     assert places["ship:1"]["place"] == "Jita IV - Moon 4"
     assert places["ship:1"]["ship_name"] == "Procurer"
@@ -571,6 +575,45 @@ def test_assets_cached_until_expiry_and_failure_keeps_last_copy(host, monkeypatc
     assert lp_web._mining_assets(acct, 2) is None          # no assets scope
 
 
+def test_market_endpoint_adds_buy_book(monkeypatch):
+    calls = []
+
+    def book(tid, side, session, station_id=None, region_id=None):
+        calls.append((tid, side, station_id))
+        return [[10.0, 5, 1]] if side == "buy" else [[11.0, 7]]
+    monkeypatch.setattr(lp_web, "require_account", lambda: object())
+    monkeypatch.setattr(lp_web, "fetch_orderbook_jita", book)
+    monkeypatch.setattr(lp_web, "fetch_history_series", lambda ids, *a, **k: {VELD: []})
+    monkeypatch.setattr(lp_web, "fetch_history_volumes", lambda ids, *a, **k: {VELD: 1.0})
+    out = lp_web.do_mining_market({"type_id": [str(VELD)], "station": ["60008494"]})
+    assert out["sell_book"] == [[11.0, 7]] and out["buy_book"] == [[10.0, 5, 1]]
+    assert (VELD, "buy", 60008494) in calls
+    assert "/api/mining/market" in lp_web._GET_ROUTES
+
+
+def test_liquidity_tradeability_is_relative_to_your_stock(monkeypatch):
+    monkeypatch.setattr(lp_web, "fetch_history_volumes",
+                        lambda ids, *a, **k: {VELD: 1_000_000.0, SCORD: 1_000_000.0, ICE: None})
+    flow = {"types": [{"type_id": VELD, "listed_units": 0, "unsold_units": 500_000},
+                      {"type_id": SCORD, "listed_units": 0, "unsold_units": 50_000_000}]}
+    out = lp_web._mining_liquidity({VELD, SCORD, ICE}, flow)
+    # The market moves Veldspar's whole stock in a day → 100; Scordite's stock
+    # is 50 days of volume → well below.
+    assert out[str(VELD)]["tradeability"] == 100
+    assert out[str(SCORD)]["tradeability"] < 80
+    assert out[str(SCORD)]["stock_days"] == pytest.approx(50)
+    assert out[str(ICE)] == {"daily_volume": None, "tradeability": None, "stock_days": None}
+
+
+def test_liquidity_survives_history_failure(monkeypatch):
+    import requests
+
+    def boom(*a, **k):
+        raise requests.ConnectionError("down")
+    monkeypatch.setattr(lp_web, "fetch_history_volumes", boom)
+    assert lp_web._mining_liquidity({VELD}, None)[str(VELD)]["daily_volume"] is None
+
+
 def test_since_date():
     now = 1_765_584_000.0   # 2025-12-13 00:00 UTC
     assert lp_web._mining_since_date(None, now) is None
@@ -599,4 +642,6 @@ def test_mining_tab_wired():
     assert "function mineOnEnterTab" in src
     assert "function _mineFlowHtml" in src
     assert 'id="mine-hub"' not in src                       # price toggle removed
+    assert "function _mineSellRead" in src and "function mineOnCharData" in src
+    assert "mineOnCharData()" in (Path(lp_web.__file__).parent / "static/js/char.js").read_text()
     assert 'mine:"/mining"' in src

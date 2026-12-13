@@ -3311,3 +3311,15 @@
   .mine-extra { color:var(--yellow); font-size:11px; }
   .mine-more { margin:8px 0 6px; padding:4px 10px; font-size:12px; }
   .mine-risk { color:#e8904a; font-weight:600; }
+  .mine-call { display:inline-block; padding:2px 8px; border-radius:5px; font-size:12px;
+    font-weight:600; border:1px solid var(--line2); white-space:nowrap; }
+  .mine-call.good { color:var(--green2); border-color:rgba(102,187,106,.45); }
+  .mine-call.warn { color:var(--yellow); border-color:rgba(240,192,64,.45); }
+  .mine-call.muted { color:var(--dim); }
+  .mine-copy { padding:2px 8px; font-size:11px; margin-left:4px; }
+  .mine-sub { font-size:11px; margin-top:2px; }
+  .ledger-table td.mine-why { font-size:12px; min-width:280px; max-width:460px; white-space:normal; }
+  .mine-warn { font-size:12px; margin-top:2px; }
+  .mine-warn.high { color:#e8904a; }
+  .mine-warn.low { color:var(--yellow); }
+  .mine-ok { color:var(--green2); font-weight:600; }

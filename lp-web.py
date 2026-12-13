@@ -3714,6 +3714,50 @@ def _mining_holdings(acct, chars, type_ids, types, prices, system_names):
     return (mining.holdings_by_type(items) if known else None), rows, status
 
 
+def _mining_liquidity(type_ids, flow):
+    """{str(type_id): {daily_volume, tradeability, stock_days}} at Jita.
+
+    daily_volume: mean units traded per day (30-day history, cached ~12h).
+    tradeability: the planner's 0–100 score, but with the "fully tradeable" bar
+    raised to what you still have to sell (listed + unsold) when that's more than
+    the default. Ore trades millions a day, so against the default bar every ore
+    scores 100; against your stock, 100 means the market moves all of it daily.
+    stock_days: how many days of the market's volume your unsold stock is."""
+    if not type_ids:
+        return {}
+    try:
+        vols = fetch_history_volumes(sorted(type_ids), TRADE_HUBS[JITA_STATION_ID]["region_id"],
+                                     SESSION, CACHE_DIR)
+    except requests.RequestException as e:
+        print(f"[mining] history volumes failed: {type(e).__name__}: {e}", file=sys.stderr)
+        vols = {}
+    to_sell = {r["type_id"]: (r.get("listed_units") or 0) + (r.get("unsold_units") or 0)
+               for r in (flow or {}).get("types", [])}
+    out = {}
+    for tid in type_ids:
+        dv = vols.get(tid)
+        stock = to_sell.get(tid, 0)
+        out[str(tid)] = {
+            "daily_volume": dv,
+            "tradeability": ind_core.tradeability(
+                dv, full=max(ind_core.TRADEABILITY_FULL, float(stock))),
+            "stock_days": (stock / dv) if (dv and stock) else None,
+        }
+    return out
+
+
+def do_mining_market(q):
+    """One mined resource's market at a hub, for the Mining tab's pricing Call:
+    exactly the tracker's sell analysis (live sell book + daily history), plus
+    the live buy book so "dump into buy orders" honours each order's
+    min_volume. Params: type_id, station (a trade hub; else Jita)."""
+    out = do_ind_sell_analysis(q)
+    out["buy_book"] = fetch_orderbook_jita(
+        out["type_id"], "buy", SESSION, station_id=out["station_id"],
+        region_id=out["region_id"])
+    return out
+
+
 def _mining_since_date(days, now=None):
     """First UTC date (YYYY-MM-DD) inside a trailing ``days``-day range."""
     if days is None:
@@ -3763,6 +3807,7 @@ def do_mining_summary(q):
     holdings, where, asset_status = _mining_holdings(
         acct, chars, set(type_ids), types, prices, system_names)
     flow = mining.pipeline(ledger, types, prices, sales, listed, holdings)
+    market = _mining_liquidity(type_ids, flow)
     status = []
     for c in chars:
         cid = c["character_id"]
@@ -3773,7 +3818,8 @@ def do_mining_summary(q):
             "health": _MINING_HEALTH.get(cid),
             "assets": asset_status.get(cid),
         })
-    return {**summary, "pipeline": flow, "locations": where, "status": status,
+    return {**summary, "pipeline": flow, "locations": where, "market": market,
+            "status": status,
             "days": days_key,
             "kind_labels": mining.KIND_LABELS}
 
@@ -5258,6 +5304,7 @@ _GET_ROUTES = {
     "/api/track/session": do_track_session,
     "/api/notes": do_notes_list,
     "/api/mining/summary": do_mining_summary,
+    "/api/mining/market": do_mining_market,
     "/api/settings": do_settings,
     # Auth login/status/logout are handled explicitly in do_GET so they can
     # issue, refresh, or clear browser cookies.

@@ -634,10 +634,15 @@ class TestBestShip:
     def test_presence_and_best_ship(self):
         rows, _ = ms.find_sites(WORLD, JITA, 3, ALL, isk_m3={"White Glaze": 900})
         fam = ms.family_presence(rows)
-        assert fam["White Glaze"] == {"systems": 1, "nearest": 1, "sources": ["ice"], "safest": {
-            "name": "Ahtulaima", "jumps": 1, "score": fam["White Glaze"]["safest"]["score"],
-            "level": fam["White Glaze"]["safest"]["level"],
-            "label": fam["White Glaze"]["safest"]["label"]}}
+        wg = fam["White Glaze"]
+        assert wg["systems"] == 1 and wg["nearest"] == 1 and wg["sources"] == ["ice"]
+        assert wg["nearest_name"] == "Ahtulaima" and wg["safest"]["name"] == "Ahtulaima"
+        assert wg["places"] == [{"name": "Ahtulaima", "jumps": 1, "score": wg["safest"]["score"],
+                                 "level": wg["safest"]["level"], "label": wg["safest"]["label"]}]
+        assert wg["nearest_place"] == wg["places"][0]
+        veld = fam["Veldspar"]["places"]
+        assert [p["jumps"] for p in veld] == sorted(p["jumps"] for p in veld)
+        assert fam["Veldspar"]["nearest_name"] == veld[0]["name"]
         assert fam["Veldspar"]["systems"] >= 3
         assert fam["Ducinium"]["sources"] == ["rare"]                # border 0.5 only
         fleet = [{"yield": {"ore": 9600}, "system_id": FAR},
@@ -891,3 +896,9 @@ def test_mining_mode_bar_matches_industry():
     sites_js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
     assert "function mineApplyMode" in mining_js and "_mineViewSeg" not in mining_js + sites_js
     assert "mineApplyMode()" in (_ROOT / "static" / "js" / "shared.js").read_text()
+
+
+def test_frontend_names_nearest_system():
+    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
+    assert ">Nearest system</th>" in js and ">Safest system</th>" in js
+    assert "_msitePlaceCell(x.f.nearest_place)" in js and "function _msitePlacesTip" in js

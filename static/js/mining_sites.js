@@ -208,8 +208,10 @@ function _msiteGradesHtml(d){
       <td class="lg-item">${_mineKindDot(x.kind)}<b>${authEsc(x.n)}</b></td>
       <td class="lg-item msite-grades">${x.g.map(v=>`<span class="${v===x.best?"msite-gbest":""}${v.thin?" msite-thin":""}" data-tip="${authEsc(_msiteGradeTip(v))}">${v.grade==="base"?"base":v.grade} ${fmtNum(Math.round(v.isk_m3))}${v.thin?"?":""}${v.mined?" ✓":""}</span>`).join("")}</td>
       <td class="num ${x.iskh&&x.iskh===topIsk?"mine-best":""}">${x.iskh!=null?fmtISK(x.iskh):"—"}</td>
-      <td class="lg-item">${x.f.systems} system${x.f.systems===1?"":"s"} · nearest ${x.f.nearest} jump${x.f.nearest===1?"":"s"}${_msiteOnlyIn(x.f.sources)}
-        ${x.f.safest?`<div class="mine-sub">safest: ${authEsc(x.f.safest.name)} <span class="msite-dg msite-dg-${x.f.safest.level} msite-dg-sm">${authEsc(x.f.safest.label)}</span></div>`:""}</td>
+      <td class="lg-item">${_msitePlaceCell(x.f.nearest_place)}</td>
+      <td class="lg-item">${x.f.safest&&x.f.nearest_place&&x.f.safest.name===x.f.nearest_place.name
+          ?`<span class="lg-dimval">same as nearest</span>`:_msitePlaceCell(x.f.safest)}</td>
+      <td class="num"><span data-tip="${authEsc(_msitePlacesTip(x.n, x.f))}">${x.f.systems}</span>${_msiteOnlyIn(x.f.sources)}</td>
       <td class="lg-item">${x.ship?`${authEsc(_msiteShipLabel(x.ship.s))}<div class="lg-dimval mine-sub">${_mineM3(x.ship.y)}/h</div>`:(d.fleet_known?`<span class="msite-warn">none fitted</span>`:"—")}</td>
     </tr>`).join("");
   const more=!d.resource && rows.length>8?`<button class="secondary mine-more" id="msite-grades-more">${MSITE.gradesAll?"Show top 8":`Show all ${rows.length}`}</button>`:"";
@@ -218,15 +220,29 @@ function _msiteGradesHtml(d){
     <table class="ledger-table mine-table msite-gtable"><thead><tr>
       <th class="lg-item">Resource</th><th class="lg-item" data-tip="ISK per m³ for each grade, from the average price it traded at in Jita over 14 days. Grades don't always sell for more: check here. ? = thin market. ✓ = a grade you've mined">ISK/m³ by grade</th>
       <th class="num" data-tip="Best grade's ISK/m³ × your measured m³/hour for this kind of resource">Your ISK/h</th>
-      <th class="lg-item">Within ${d.jumps} jumps</th><th class="lg-item" data-tip="Your ship that mines the most of it per hour as fitted (hull role bonus counted, skills not)">Your best ship</th>
+      <th class="lg-item" data-tip="The closest system to Jita that should have it (the safer one on a tie)">Nearest system</th>
+      <th class="lg-item" data-tip="The least dangerous system in range that should have it">Safest system</th>
+      <th class="num" data-tip="How many systems within ${d.jumps} jumps of Jita should have it; hover a number for the list">Systems</th>
+      <th class="lg-item" data-tip="Your ship that mines the most of it per hour as fitted (hull role bonus counted, skills not)">Your best ship</th>
     </tr></thead><tbody>${body}</tbody></table>${more}</section>`;
 }
 
 function _msiteOnlyIn(src){
   const s=new Set(src||[]);
   if(!s.size || s.has("belt") || s.has("ice") || s.has("mined")) return "";
-  return s.has("anomaly") ? ` <span class="msite-warn" data-tip="Not in belts: only in Agency ore sites, which come and go">· ore sites only</span>`
-                          : ` <span class="msite-warn" data-tip="Only in rare Agency sites, which are often not up">· rare sites only</span>`;
+  return s.has("anomaly") ? `<div class="mine-sub msite-warn" data-tip="Not in belts: only in Agency ore sites, which come and go">ore sites only</div>`
+                          : `<div class="mine-sub msite-warn" data-tip="Only in rare Agency sites, which are often not up">rare sites only</div>`;
+}
+function _msitePlaceCell(p){
+  if(!p) return "—";
+  return `<b>${authEsc(p.name)}</b><div class="mine-sub"><span class="lg-dimval">${_msiteJumps(p.jumps)}</span> <span class="msite-dg msite-dg-${p.level} msite-dg-sm">${authEsc(p.label)}</span></div>`;
+}
+function _msiteJumps(n){ return n===0?"in Jita":`${n} jump${n===1?"":"s"}`; }
+// Every system in range with the resource, nearest first, for the tooltip.
+function _msitePlacesTip(name, f){
+  const p=(f.places||[]).slice(0,25).map(x=>`${x.name} (${_msiteJumps(x.jumps)}, ${x.label})`);
+  const more=(f.places||[]).length>25?`, and ${f.places.length-25} more`:"";
+  return p.length?`${name} within range: ${p.join(", ")}${more}. Click the row to see them all.`:"";
 }
 function _msiteGradeTip(v){
   const per=v.units_per_day?`${fmtNum(Math.round(v.units_per_day))} units/day`:"no trades";

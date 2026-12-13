@@ -634,24 +634,32 @@ def grade_sort_key(grade):
 
 
 def family_presence(rows):
-    """{resource name: {systems, nearest, safest}} over a finder result:
-    how many systems in range should hold it, the fewest jumps to one, and the
-    least dangerous of them."""
+    """{resource name: {systems, nearest, nearest_name, safest, places}} over a
+    finder result: how many systems in range should hold it, the fewest jumps
+    to one and which system that is (the safer one on a tie), the least
+    dangerous of them, and every one of them nearest first (`places`, for the
+    tooltip)."""
     out = {}
     for r in rows:
         for res in r.get("resources") or []:
-            e = out.setdefault(res["name"], {"systems": 0, "nearest": None, "safest": None,
-                                             "sources": []})
+            e = out.setdefault(res["name"], {"systems": 0, "nearest": None, "nearest_name": None,
+                                             "safest": None, "sources": [], "places": []})
             e["systems"] += 1
             if res["source"] not in e["sources"]:
                 e["sources"].append(res["source"])
-            if e["nearest"] is None or r["jumps"] < e["nearest"]:
-                e["nearest"] = r["jumps"]
+            e["places"].append({"name": r["name"], "jumps": r["jumps"],
+                                "score": r["danger"]["score"], "level": r["danger"]["level"],
+                                "label": r["danger"]["label"]})
             s = e["safest"]
             if s is None or (r["danger"]["score"], r["jumps"]) < (s["score"], s["jumps"]):
                 e["safest"] = {"name": r["name"], "jumps": r["jumps"],
                                "score": r["danger"]["score"], "level": r["danger"]["level"],
                                "label": r["danger"]["label"]}
+    for e in out.values():
+        e["places"].sort(key=lambda p: (p["jumps"], p["score"], p["name"]))
+        e["nearest"] = e["places"][0]["jumps"]
+        e["nearest_name"] = e["places"][0]["name"]
+        e["nearest_place"] = e["places"][0]
     return out
 
 

@@ -78,7 +78,7 @@ function _msiteNeedHtml(r){
   const need=`<div class="lg-dimval mine-sub" data-tip="${authEsc((how.modules?`Mine it with ${how.modules}. Skill: ${how.skill}.`:""))}">Needs: ${authEsc(how.short||"mining laser")}</div>`;
   const fleet=d.fleet||[];
   if(r.ship && fleet[r.ship.i]) return need+_msiteBestShip(r, fleet[r.ship.i]);
-  if(d.fleet_known) return need+`<div class="mine-sub msite-warn">None of your ships is fitted for it</div>`;
+  if(d.fleet_known) return need+`<div class="mine-sub msite-warn" data-tip="${authEsc(_msiteFitsAge(d)+" Refitted since? It shows up once EVE refreshes your assets.")}">None of your ships is fitted for it</div>`;
   return need;
 }
 function _msiteShipLabel(s){ return s.name?`${s.name} (${s.hull})`:s.hull; }
@@ -89,9 +89,12 @@ function _msiteBestShip(r, s){
   const others=fleet.filter(x=>x!==s && (x.yield||{})[r.need])
     .sort((a,b)=>b.yield[r.need]-a.yield[r.need]).map(x=>`${_msiteShipLabel(x)}: ${_mineM3(x.yield[r.need])}/h (${x.place})`);
   const far=r.ship.jumps==null?"":(r.ship.jumps===0?" · already in this system":` · ${r.ship.jumps} jump${r.ship.jumps===1?"":"s"} away`);
-  const tip=`${_msiteShipLabel(s)} (${s.character_name}, ${s.place}) mines about ${_mineM3(r.ship.yield)} per hour of it as fitted, counting the hull's role bonus but not pilot skills.`+
+  const rate=r.ship.yield?`${_mineM3(r.ship.yield)}/h`:"m³/h unknown";
+  const tip=(r.ship.yield
+      ? `${_msiteShipLabel(s)} (${s.character_name}, ${s.place}) mines about ${_mineM3(r.ship.yield)} per hour of it as fitted, counting the hull's role bonus but not pilot skills.`
+      : `${_msiteShipLabel(s)} (${s.character_name}, ${s.place}) is fitted for it; its m³/hour couldn't be worked out.`)+
     (others.length?` Your other ships: ${others.join("; ")}.`:"");
-  return `<div class="mine-sub msite-have" data-tip="${authEsc(tip)}">Best ship: <b>${authEsc(_msiteShipLabel(s))}</b> · ${_mineM3(r.ship.yield)}/h${far}${r.ships>1?` <span class="lg-dimval">(+${r.ships-1} more)</span>`:""}</div>`;
+  return `<div class="mine-sub msite-have" data-tip="${authEsc(tip)}">Best ship: <b>${authEsc(_msiteShipLabel(s))}</b> · ${rate}${far}${r.ships>1?` <span class="lg-dimval">(+${r.ships-1} more)</span>`:""}</div>`;
 }
 function _msiteSort(rows){
   const key={
@@ -232,6 +235,21 @@ function _msiteGradeTip(v){
     (v.thin?". Thin market: hard to sell much at this price":"")+(v.mined?". You've mined this grade":"");
 }
 
+// When EVE last reported the fits we're reading, and when it will next: the
+// assets API is cached for up to an hour, so a ship refitted just now still
+// shows its old fit until then.
+function _msiteFitsAge(d){
+  const f=(d.fleet||[]).filter(s=>s.as_of);
+  if(!f.length) return "Fits are as EVE last reported them (it updates up to an hour after a change).";
+  const t=x=>new Date(x*1000).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
+  const asOf=Math.min(...f.map(s=>s.as_of));
+  const nxt=f.map(s=>s.next).filter(Boolean);
+  const due=nxt.length?Math.max(...nxt):null;
+  return `Fits as EVE reported them at ${t(asOf)}`+
+    (due && due*1000>Date.now()?`; next update by ${t(due)}`:"")+
+    `. EVE refreshes this up to an hour after you refit.`;
+}
+
 function _msiteFleetHtml(d){
   const how=d.how||{};
   const guide=`<details class="msite-guide"><summary>What you need to mine each resource</summary>
@@ -252,7 +270,8 @@ function _msiteFleetHtml(d){
       <td class="lg-item lg-dimval">${s.modules.length?s.modules.map(m=>`${m.count}× ${authEsc(m.name)}`).join(", "):"no mining modules fitted"}</td>
       <td class="lg-item">${s.can.length?s.can.map(k=>`<span class="msite-src">${authEsc((how[k]||{}).label||k)}${(s.yield||{})[k]?` ${_mineM3(s.yield[k])}/h`:""}</span>`).join(" "):`<span class="msite-warn">nothing as fitted</span>`}</td>
     </tr>`).join("")}</tbody></table>`;
-  return `<section class="stats-card msite-fleet-card"><div class="stats-card-head"><span class="stats-card-title">Your mining ships</span></div>${list}${guide}</section>`;
+  const age=(d.fleet_known && fleet.length)?`<div class="lg-dimval mine-sub msite-cardsub">${authEsc(_msiteFitsAge(d))}</div>`:"";
+  return `<section class="stats-card msite-fleet-card"><div class="stats-card-head"><span class="stats-card-title">Your mining ships</span>${age}</div>${list}${guide}</section>`;
 }
 
 function renderMineSites(){

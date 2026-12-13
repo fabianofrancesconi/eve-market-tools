@@ -83,6 +83,12 @@ pytest tests/
 
 All changes need corresponding tests in `tests/`.
 
+Tests cannot reach the internet: `tests/conftest.py` refuses every non-loopback
+connection, so a test that forgets to stub an ESI/Fuzzwork/zKillboard fetch fails at
+once, naming the host (that is what made `TestIndDetailSimMeTe` flaky). Stub the fetch
+helper with `monkeypatch`. To find who's calling out when a test is slow or fails
+oddly, run it with `NET_TRACE=1 pytest … -s` to print each attempt's stack.
+
 ## Git / push
 
 The `origin` remote uses **SSH** (`git@github.com:fabianofrancesconi/eve-market-tools.git`),

@@ -12,7 +12,7 @@ Three apps in one local server:
     python lp-web.py            # opens http://localhost:8765
     python lp-web.py --port 9000 --no-browser
 """
-__version__ = "1.163.4"
+__version__ = "1.163.5"
 
 import argparse
 import base64
@@ -3944,14 +3944,18 @@ MINING_GRADES_PATH = CACHE_DIR / "mining_grades.json"
 MINING_GRADES_TTL = 30 * 24 * 3600
 
 
-def _mining_dogma(type_ids):
+def _mining_dogma(type_ids, modules=()):
     """{type_id: {attr name: value}} for the mining-relevant dogma attributes
-    (module yield and cycle, hull role bonuses), cached on disk for good: type
-    stats only change with game patches, and a stale cache just means a slightly
-    off comparison."""
+    (module yield and cycle, hull role bonuses), cached on disk: type stats only
+    change with game patches, and a stale cache just means a slightly off
+    comparison. A mining module cached without its yield or cycle (a bad ESI
+    answer) is fetched again rather than kept for good."""
     cache = {int(k): v for k, v in load_json(MINING_DOGMA_PATH, {}).items()}
     changed = False
-    for tid in sorted(set(type_ids) - set(cache)):
+    modules = set(modules)
+    todo = {t for t in type_ids if t not in cache or (
+        t in modules and not (cache[t].get("miningAmount") and cache[t].get("duration")))}
+    for tid in sorted(todo):
         try:
             r = SESSION.get(f"{ESI}/universe/types/{tid}/", headers=HEADERS, timeout=30)
             if r.status_code != 200:
@@ -4067,12 +4071,19 @@ def _mining_fleet(acct, world):
     with acct.lock:
         chars = [dict(c) for c in acct.characters.values()]
     ships, tokens, ok = [], {}, False
+    entries = []
     for c in chars:
         entry = _mining_assets(acct, c["character_id"])
-        if not entry or entry.get("assets") is None:
-            continue
+        if entry and entry.get("assets") is not None:
+            entries.append((c, entry))
+    hi = set()
+    for _, entry in entries:
+        hi |= mining_sites.high_slot_types(entry["assets"])
+    hi_info = mining.resolve_type_info(hi, SESSION, CACHE_DIR) if hi else {}
+    mining_mods = {t for t in hi if mining_sites.module_mines(hi_info.get(t))}
+    for c, entry in entries:
         ok = True
-        mine = mining_sites.fleet_from_assets(entry["assets"], c["character_id"])
+        mine = mining_sites.fleet_from_assets(entry["assets"], c["character_id"], mining_mods)
         try:
             tokens[c["character_id"]] = _access_token(acct, c["character_id"])
         except (LPError, requests.RequestException):
@@ -4082,10 +4093,17 @@ def _mining_fleet(acct, world):
         for sh in mine:
             sh["character_name"] = c.get("name")
             sh["name"] = names.get(sh["item_id"])
+            sh["as_of"] = entry.get("last_modified")
+            sh["next"] = entry.get("expires")
             ships.append(sh)
     mod_ids = {t for sh in ships for t in sh["modules"]}
-    mod_info = mining.resolve_type_info(mod_ids, SESSION, CACHE_DIR) if mod_ids else {}
-    dogma = _mining_dogma(mod_ids | {sh["type_id"] for sh in ships}) if ships else {}
+    mod_info = {t: hi_info[t] for t in mod_ids if t in hi_info}
+    hull_info = {}
+    unknown_hulls = {sh["type_id"] for sh in ships} - set(mining_sites.MINING_HULLS)
+    if unknown_hulls:
+        hull_info = mining.resolve_type_info(unknown_hulls, SESSION, CACHE_DIR)
+    dogma = _mining_dogma(mod_ids | {sh["type_id"] for sh in ships},
+                          modules=mod_ids & mining_mods) if ships else {}
     mod_stats = {t: {**(mod_info.get(t) or {}), **(dogma.get(t) or {})} for t in mod_ids}
     name_to_sys = world.get("name_index")
     if name_to_sys is None:
@@ -4125,9 +4143,11 @@ def _mining_fleet(acct, world):
             mining_sites.system_of_place(place, name_to_sys)
         out.append({"character_name": sh["character_name"], "type_id": sh["type_id"],
                     "name": sh.get("name"), "yield": yields, "system_id": system_id,
-                    "hull": mining_sites.MINING_HULLS[sh["type_id"]], "place": place,
+                    "hull": mining_sites.MINING_HULLS.get(sh["type_id"]) or
+                    (hull_info.get(sh["type_id"]) or {}).get("name") or str(sh["type_id"]),
+                    "place": place,
                     "undocked": sh["loc_kind"] == "space", "modules": mods,
-                    "can": sorted(can)})
+                    "can": sorted(can), "as_of": sh.get("as_of"), "next": sh.get("next")})
     out.sort(key=lambda x: (not x["can"], x["hull"], x["character_name"] or ""))
     return out, ok
 
@@ -5646,9 +5666,16 @@ def do_ind_detail(q):
     # extra ESI call). The client compares the optimistic list price (lowest ask,
     # which may be an aspirational relist) against this and flags a list price the
     # market has essentially never paid.
-    detail["hist_high"] = fetch_history_highs(
-        [bp["product_id"]], TRADE_HUBS[station_id]["region_id"],
-        SESSION, CACHE_DIR).get(bp["product_id"])
+    # Both enrichments below are optional: if ESI hiccups, the detail still
+    # loads (no ceiling flag, no instant-sell gate) rather than failing whole.
+    try:
+        detail["hist_high"] = fetch_history_highs(
+            [bp["product_id"]], TRADE_HUBS[station_id]["region_id"],
+            SESSION, CACHE_DIR).get(bp["product_id"])
+    except requests.RequestException as e:
+        print(f"[ind] history highs for {bp['product_id']} failed: {type(e).__name__}: {e}",
+              file=sys.stderr)
+        detail["hist_high"] = None
     detail["esi_prices"] = refresh_prices
     # Live buy-order book for the product so the client can value an instant
     # ("dump now") sale HONESTLY for the current batch size: each buy order carries
@@ -5656,8 +5683,13 @@ def do_ind_detail(q):
     # it at all. The aggregate bid/buy_volume above ignore that, so a 60k-min buyer
     # would otherwise mint a phantom instant-sell price for a 4k batch. Batch size
     # changes client-side (no refetch), so we ship the book and gate there.
-    detail["buy_book"] = fetch_orderbook_jita(
-        bp["product_id"], "buy", SESSION, station_id=station_id, region_id=region_id)
+    try:
+        detail["buy_book"] = fetch_orderbook_jita(
+            bp["product_id"], "buy", SESSION, station_id=station_id, region_id=region_id)
+    except requests.RequestException as e:
+        print(f"[ind] buy book for {bp['product_id']} failed: {type(e).__name__}: {e}",
+              file=sys.stderr)
+        detail["buy_book"] = None
     return detail
 
 

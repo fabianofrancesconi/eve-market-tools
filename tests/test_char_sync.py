@@ -21,6 +21,16 @@ _spec = importlib.util.spec_from_file_location(
 lp_web = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(lp_web)
 
+@pytest.fixture(autouse=True)
+def _no_live_wallet(monkeypatch):
+    """The char sweep also reads wallet transactions and the wallet journal;
+    tests that don't care about them get empty ones instead of a live ESI call.
+    A test's own monkeypatch overrides these."""
+    monkeypatch.setattr(lp_web.sso_core, "fetch_wallet_transactions",
+                        lambda *a, **k: ([], {}))
+    monkeypatch.setattr(lp_web.sso_core, "fetch_wallet_journal", lambda *a, **k: [])
+
+
 
 @pytest.fixture(autouse=True)
 def _legacy_mode(monkeypatch):

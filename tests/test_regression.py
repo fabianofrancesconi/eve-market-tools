@@ -1469,6 +1469,15 @@ class TestCharDataOrdersIsolation:
         resp = MagicMock(status_code=status)
         return requests.HTTPError(response=resp)
 
+    @pytest.fixture(autouse=True)
+    def _no_live_wallet(self, monkeypatch):
+        # Not under test here: keep the sweep's wallet reads off live ESI.
+        monkeypatch.setattr(lp_web.sso_core, "fetch_wallet_transactions",
+                            lambda *a, **k: ([], {}))
+        monkeypatch.setattr(lp_web.sso_core, "fetch_wallet_journal", lambda *a, **k: [])
+        monkeypatch.setattr(lp_web, "_refresh_char_blueprints", lambda a, cid: None)
+        monkeypatch.setattr(lp_web, "_refresh_skill_profile", lambda a, cid: None)
+
     def test_orders_failure_does_not_break_rest_of_bundle(self, tmp_path, monkeypatch):
         self._login(monkeypatch)
         monkeypatch.setattr(lp_web, "JOBS_TRACK_PATH", tmp_path / "jobs.json")
@@ -1712,6 +1721,12 @@ class TestIndDetailSimMeTe:
                             lambda tids, *a, **k: {list(tids)[0]: 100.0})
         monkeypatch.setattr(lp_web.arb_core, "fetch_type_orders",
                             lambda *a, **k: [])
+        # The two live-market enrichments: these used to reach real ESI, which
+        # made the class flaky (and slow) whenever the network was.
+        monkeypatch.setattr(lp_web, "fetch_history_highs",
+                            lambda tids, *a, **k: {t: 120.0 for t in tids})
+        monkeypatch.setattr(lp_web, "fetch_orderbook_jita",
+                            lambda *a, **k: [[90.0, 1000, 1]])
         return acct
 
     def test_no_sim_uses_baseline_and_flag_false(self, tmp_path, monkeypatch):
@@ -1755,6 +1770,24 @@ class TestIndDetailSimMeTe:
 # Industry detail: T2 (invention) blueprint with prices NOT refreshed
 # ---------------------------------------------------------------------------
 
+class TestIndDetailSurvivesMarketHiccups:
+    """The price ceiling (history highs) and the live buy book are optional
+    extras on the Industry detail: an ESI failure there must not fail the whole
+    detail."""
+
+    def test_detail_loads_when_history_and_book_fail(self, tmp_path, monkeypatch):
+        import requests
+        TestIndDetailSimMeTe()._setup(tmp_path, monkeypatch)
+
+        def boom(*a, **k):
+            raise requests.ConnectionError("ESI down")
+        monkeypatch.setattr(lp_web, "fetch_history_highs", boom)
+        monkeypatch.setattr(lp_web, "fetch_orderbook_jita", boom)
+        d = lp_web.do_ind_detail({"blueprint_id": ["681"]})
+        assert d["hist_high"] is None and d["buy_book"] is None
+        assert d["me_used"] == 0
+
+
 class TestIndDetailT2RegionId:
     """v1.110.2: do_ind_detail assigned `region_id` only inside two branches —
     `if refresh_prices:` and `if not bp.get("invention"):`. For a T2 item (which
@@ -1790,6 +1823,9 @@ class TestIndDetailT2RegionId:
                             lambda tids, *a, **k: {t: 1.0 for t in tids})
         monkeypatch.setattr(lp_web, "fetch_history_volumes",
                             lambda tids, *a, **k: {list(tids)[0]: 100.0})
+        monkeypatch.setattr(lp_web, "fetch_history_highs",
+                            lambda tids, *a, **k: {t: 1.0 for t in tids})
+        monkeypatch.setattr(lp_web, "fetch_orderbook_jita", lambda *a, **k: [])
 
         # Blueprint 700 makes T2 product 12005 (Ishtar) — it is invented, so the
         # BPO region branch is skipped; refresh_prices defaults off.

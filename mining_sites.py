@@ -444,6 +444,8 @@ MINING_HULLS = {
     17480: "Procurer", 17478: "Retriever", 17476: "Covetor",
     22546: "Skiff", 22548: "Mackinaw", 22544: "Hulk",
     42244: "Porpoise", 28606: "Orca", 28352: "Rorqual",
+    89648: "Venture Consortium Issue", 89240: "Pioneer", 89647: "Pioneer Consortium Issue",
+    91174: "Perseverance", 89607: "Odysseus",
 }
 HOW_TO = {
     "ore": {"label": "Ore", "skill": "Mining",
@@ -499,15 +501,28 @@ def module_mines(info):
     return {"ore"}
 
 
-def fleet_from_assets(assets, cid):
-    """Your mining hulls in one character's assets: [{cid, item_id, type_id,
-    loc_id, loc_kind, modules {type_id: count}}]. loc_kind is station,
-    structure, space (being flown / undocked) or other. Modules are what's
-    fitted in high slots."""
+def high_slot_types(assets):
+    """Type ids of everything fitted in a high slot, so the caller can look up
+    which of them are mining modules."""
+    return {a["type_id"] for a in assets or []
+            if str(a.get("location_flag") or "").startswith("HiSlot") and a.get("type_id")}
+
+
+def fleet_from_assets(assets, cid, mining_modules=()):
+    """Your mining ships in one character's assets: [{cid, item_id, type_id,
+    loc_id, loc_kind, modules {type_id: count}}]. A ship counts if its hull is a
+    known mining hull, or if it has a mining module (type ids in
+    `mining_modules`) in a high slot, so a hull we don't list is still found.
+    loc_kind is station, structure, space (being flown / undocked) or other.
+    Modules are what's fitted in high slots."""
     by_id = {a.get("item_id"): a for a in assets or [] if a.get("item_id") is not None}
+    mining_modules = set(mining_modules or ())
+    fitted_mining = {a.get("location_id") for a in assets or []
+                     if a.get("type_id") in mining_modules
+                     and str(a.get("location_flag") or "").startswith("HiSlot")}
     ships = []
     for a in assets or []:
-        if a.get("type_id") not in MINING_HULLS:
+        if a.get("type_id") not in MINING_HULLS and a.get("item_id") not in fitted_mining:
             continue
         loc, hops = a, 0
         while loc.get("location_type") == "item" and loc.get("location_id") in by_id and hops < 12:
@@ -623,9 +638,11 @@ def family_presence(rows):
 
 def attach_best_ships(rows, fleet, adj, max_hops=40):
     """Tag every resource in every row with your best ship for it: the highest
-    m³/hour fit that can mine it, nearer ships winning ties. Adds
-    resource["ship"] = {"i": fleet index, "yield", "jumps" (ship → system, or
-    None if unknown)} and resource["ships"] = how many of yours can mine it."""
+    m³/hour fit that can mine it, nearer ships winning ties. A ship whose fit
+    can mine it but whose m³/hour isn't known (stats unavailable) still counts,
+    ranked after the measured ones. Adds resource["ship"] = {"i": fleet index,
+    "yield" (or None), "jumps" (ship → system, or None if unknown)} and
+    resource["ships"] = how many of yours can mine it."""
     dists = [bfs(adj, s["system_id"], max_hops) if s.get("system_id") else {} for s in fleet]
     for r in rows:
         for res in r.get("resources") or []:
@@ -634,11 +651,11 @@ def attach_best_ships(rows, fleet, adj, max_hops=40):
             n = 0
             for i, s in enumerate(fleet):
                 y = (s.get("yield") or {}).get(need)
-                if not y:
+                if not y and need not in (s.get("can") or ()):
                     continue
                 n += 1
                 j = dists[i].get(r["system_id"])
-                key = (y, -(j if j is not None else 999))
+                key = (y or 0, -(j if j is not None else 999))
                 if best is None or key > best[0]:
                     best = (key, {"i": i, "yield": y, "jumps": j})
             res["ship"] = best[1] if best else None

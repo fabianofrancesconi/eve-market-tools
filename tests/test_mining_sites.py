@@ -669,7 +669,7 @@ def test_fleet_reports_yield_and_system(monkeypatch):
     monkeypatch.setattr(lp_web.mining, "resolve_type_info", lambda ids, *a: {
         16278: {"name": "Ice Harvester I", "group_name": "Strip Miner"},
         483: {"name": "Miner I", "group_name": "Mining Laser"}})
-    monkeypatch.setattr(lp_web, "_mining_dogma", lambda ids: {
+    monkeypatch.setattr(lp_web, "_mining_dogma", lambda ids, modules=(): {
         16278: {"miningAmount": 1000.0, "duration": 240000.0},
         483: {"miningAmount": 10.0, "duration": 15000.0},
         17478: RETRIEVER, 32880: VENTURE})
@@ -709,3 +709,134 @@ def test_endpoint_grades_use_traded_prices(glue, monkeypatch):
     wg = out["grades"]["White Glaze"][0]
     assert wg["isk_m3"] == pytest.approx(900) and wg["basis"] == "traded"
     assert out["families"]["White Glaze"]["systems"] == 1
+
+
+class TestFleetGaps:
+    """A Retriever with ice harvesters read as "none of your ships is fitted":
+    ships off the hull list, unknown yields and bad cached lookups must not
+    hide a ship that is fitted for the job."""
+
+    def test_unlisted_hull_with_mining_module_counts(self):
+        assets = [
+            {"item_id": 1, "type_id": 99999, "location_id": STATION, "location_type": "station",
+             "location_flag": "Hangar", "quantity": 1, "is_singleton": True},
+            {"item_id": 2, "type_id": 16278, "location_id": 1, "location_type": "item",
+             "location_flag": "HiSlot0", "quantity": 1},
+            # an unlisted hull with only a gun fitted is not a mining ship
+            {"item_id": 3, "type_id": 88888, "location_id": STATION, "location_type": "station",
+             "location_flag": "Hangar", "quantity": 1, "is_singleton": True},
+            {"item_id": 4, "type_id": 2873, "location_id": 3, "location_type": "item",
+             "location_flag": "HiSlot0", "quantity": 1},
+        ]
+        assert ms.high_slot_types(assets) == {16278, 2873}
+        ships = ms.fleet_from_assets(assets, 7, mining_modules={16278})
+        assert [s["type_id"] for s in ships] == [99999]
+        assert ships[0]["modules"] == {16278: 1}
+        assert ms.fleet_from_assets(assets, 7) == []
+
+    def test_new_ore_hulls_listed(self):
+        for tid in (91174, 89240, 89647, 89648):
+            assert tid in ms.MINING_HULLS
+
+    def test_fitted_ship_without_known_yield_still_counts(self):
+        adj = {1: [2], 2: [1]}
+        fleet = [{"yield": {}, "can": ["ice"], "system_id": 1},
+                 {"yield": {"ore": 9600.0}, "can": ["ore"], "system_id": 1}]
+        rows = [{"system_id": 2, "resources": [{"name": "White Glaze", "need": "ice"},
+                                               {"name": "Veldspar", "need": "ore"}]}]
+        ms.attach_best_ships(rows, fleet, adj)
+        ice, ore = rows[0]["resources"]
+        assert ice["ship"] == {"i": 0, "yield": None, "jumps": 1} and ice["ships"] == 1
+        assert ore["ship"]["i"] == 1 and ore["ships"] == 1
+
+    def test_measured_yield_beats_unknown(self):
+        fleet = [{"yield": {}, "can": ["ice"], "system_id": None},
+                 {"yield": {"ice": 34000.0}, "can": ["ice"], "system_id": None}]
+        rows = [{"system_id": 2, "resources": [{"name": "White Glaze", "need": "ice"}]}]
+        ms.attach_best_ships(rows, fleet, {})
+        assert rows[0]["resources"][0]["ship"]["i"] == 1
+        assert rows[0]["resources"][0]["ships"] == 2
+
+    def test_dogma_refetches_module_cached_without_stats(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(lp_web, "MINING_DOGMA_PATH", tmp_path / "d.json")
+        lp_web.save_json(tmp_path / "d.json", {"16278": {}, "17478": {}})
+        calls = []
+
+        class R:
+            status_code = 200
+
+            def __init__(self, tid):
+                self.tid = tid
+
+            def json(self):
+                return {"dogma_attributes": [{"attribute_id": 77, "value": 1000.0},
+                                             {"attribute_id": 73, "value": 240000.0}]}
+
+        monkeypatch.setattr(lp_web.SESSION, "get",
+                            lambda url, **k: calls.append(url) or R(url))
+        out = lp_web._mining_dogma({16278, 17478}, modules={16278})
+        assert out[16278] == {"miningAmount": 1000.0, "duration": 240000.0}
+        assert len(calls) == 1 and "/16278/" in calls[0]      # the hull's {} is kept
+
+    def test_type_info_retries_failed_group(self, tmp_path, monkeypatch):
+        import mining
+        lp_web.save_json(tmp_path / "mining_types.json",
+                         {"16278": {"name": "Ice Harvester I", "group_id": 464,
+                                    "group_name": None, "volume": 25, "kind": "other"}})
+
+        class R:
+            status_code = 200
+
+            def __init__(self, body):
+                self.body = body
+
+            def json(self):
+                return self.body
+
+        def get(url, **k):
+            if "/groups/" in url:
+                return R({"name": "Strip Miner"})
+            return R({"name": "Ice Harvester I", "group_id": 464, "volume": 25})
+        sess = type("S", (), {"get": staticmethod(get)})()
+        info = mining.resolve_type_info({16278}, sess, tmp_path)
+        assert info[16278]["group_name"] == "Strip Miner"
+        assert ms.module_mines(info[16278]) == {"ice"}
+
+    def test_type_info_does_not_cache_failed_group(self, tmp_path):
+        import mining
+
+        class R:
+            def __init__(self, code, body):
+                self.status_code, self.body = code, body
+
+            def json(self):
+                return self.body
+
+        def get(url, **k):
+            if "/groups/" in url:
+                return R(503, {})
+            return R(200, {"name": "Ice Harvester I", "group_id": 464, "volume": 25})
+        sess = type("S", (), {"get": staticmethod(get)})()
+        assert 16278 not in mining.resolve_type_info({16278}, sess, tmp_path)
+
+
+def test_fleet_reports_fit_age(monkeypatch):
+    acct = type("A", (), {"lock": __import__("threading").Lock(),
+                          "characters": {7: {"character_id": 7, "name": "Ore Hauler"}}})()
+    monkeypatch.setattr(lp_web, "_mining_assets", lambda a, cid: {
+        "assets": FLEET_ASSETS, "last_modified": 1000.0, "expires": 4600.0})
+    monkeypatch.setattr(lp_web, "_access_token", lambda a, cid: None)
+    monkeypatch.setattr(lp_web, "_mining_ship_names", lambda *a: {})
+    monkeypatch.setattr(lp_web.mining, "resolve_type_info", lambda ids, *a: {
+        16278: {"name": "Ice Harvester I", "group_name": "Strip Miner"},
+        483: {"name": "Miner I", "group_name": "Mining Laser"}})
+    monkeypatch.setattr(lp_web, "_mining_dogma", lambda ids, modules=(): {})
+    monkeypatch.setattr(lp_web, "resolve_station_names", lambda *a, **k: {})
+    ships, ok = lp_web._mining_fleet(acct, {"systems": {}, "name_index": {}})
+    retr = next(s for s in ships if s["hull"] == "Retriever")
+    assert retr["can"] == ["ice"] and retr["as_of"] == 1000.0 and retr["next"] == 4600.0
+
+
+def test_frontend_shows_fit_age():
+    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
+    assert "function _msiteFitsAge" in js and "m³/h unknown" in js

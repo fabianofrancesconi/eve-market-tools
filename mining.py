@@ -159,11 +159,13 @@ def resolve_type_info(type_ids, session, cache_dir):
     cache = {int(k): v for k, v in load_json(path, {}).items()}
     groups = {}
     for v in cache.values():
-        if v.get("group_id") is not None:
+        if v.get("group_id") is not None and v.get("group_name"):
             groups[v["group_id"]] = v.get("group_name")
     changed = False
     for tid in sorted(set(type_ids)):
-        if tid in cache:
+        hit = cache.get(tid)
+        # An entry whose group lookup failed is fetched again, not kept for good.
+        if hit and (hit.get("group_id") is None or hit.get("group_name")):
             continue
         try:
             r = session.get(f"{ESI}/universe/types/{tid}/", headers=HEADERS, timeout=30)
@@ -173,7 +175,9 @@ def resolve_type_info(type_ids, session, cache_dir):
             gid = t.get("group_id")
             if gid is not None and gid not in groups:
                 g = session.get(f"{ESI}/universe/groups/{gid}/", headers=HEADERS, timeout=30)
-                groups[gid] = g.json().get("name") if g.status_code == 200 else None
+                if g.status_code != 200 or not g.json().get("name"):
+                    continue
+                groups[gid] = g.json()["name"]
             info = {"name": t.get("name"), "volume": t.get("volume"),
                     "group_id": gid, "group_name": groups.get(gid)}
         except Exception:  # noqa: BLE001

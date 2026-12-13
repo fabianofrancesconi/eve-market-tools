@@ -267,6 +267,8 @@ function openCharStream(){
         // The same stream carries live journal changes (system entered, auto-pause);
         // refresh the exploration journal when it's the visible tab.
         if(ACTIVE_TAB==="exp" && typeof trackOnLivePush==="function") trackOnLivePush();
+        // …and the mining tab when a new mining-ledger snapshot changed something.
+        if(m.type==="sync" && m.changed && typeof mineOnLivePush==="function") mineOnLivePush();
       }
     };
     es.onerror=()=>{ /* EventSource auto-reconnects; nothing to do */ };

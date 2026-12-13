@@ -185,6 +185,7 @@ async function loadSettings(){
       // switch below triggers their first load, so the saved range is fetched.
       if(typeof statsApplyStored==="function") statsApplyStored(s.ind_stats_view);
       if(typeof abyApplyStored==="function") abyApplyStored(s.aby_state);
+      if(typeof mineApplyStored==="function") mineApplyStored(s.mine_view);
       // Restore the last-used tab saved server-side. A tab URL overrides this
       // just below; don't re-push history for either.
       if(s.active_tab==="arb") switchTab("arb", {url:false});
@@ -192,6 +193,7 @@ async function loadSettings(){
       else if(s.active_tab==="notes") switchTab("notes", {url:false});
       else if(s.active_tab==="exp") switchTab("exp", {url:false});
       else if(s.active_tab==="aby") switchTab("aby", {url:false});
+      else if(s.active_tab==="mine") switchTab("mine", {url:false});
   }
   // A deep link / refresh on a tab URL wins over the saved pref. "/" is not an
   // explicit choice, so it defers to the pref restored above.

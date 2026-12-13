@@ -1,0 +1,391 @@
+"""
+Tests for the Mining tab.
+
+  * ``mining.ingest`` — the ledger only grows, the first snapshot is an untimed
+    baseline, stale snapshots are ignored, and deltas across a long gap count
+    toward totals without being timed.
+  * ``mining.build_sessions`` / ``mining.summarize`` — sessions split on idle
+    gaps, time is split across resources by m³, coverage, alts overlapping in
+    wall-clock time, the date range, and the "potential ISK/h" ranking.
+  * ``sso_core.fetch_mining_ledger`` — pagination plus the cache headers.
+  * the ``lp-web.py`` glue — polling respects ESI's Expires and the scope,
+    persists the ledger + state, and ``do_mining_summary`` puts it together.
+  * frontend wiring — tab, route and script are shipped.
+"""
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+import mining
+import sso_core
+
+_spec = importlib.util.spec_from_file_location(
+    "lp_web", Path(__file__).resolve().parent.parent / "lp-web.py")
+lp_web = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(lp_web)
+
+VELD, SCORD, ICE = 1230, 1228, 16264          # Veldspar, Scordite, Blue Ice
+SYS_A, SYS_B = 30000142, 30000144
+T0 = 1_765_000_000.0                          # an arbitrary epoch
+
+
+def _row(date, tid, qty, system=SYS_A):
+    return {"date": date, "solar_system_id": system, "type_id": tid, "quantity": qty}
+
+
+TYPES = {
+    VELD: {"name": "Veldspar", "volume": 0.1, "kind": "ore"},
+    SCORD: {"name": "Scordite", "volume": 0.15, "kind": "ore"},
+    ICE: {"name": "Blue Ice", "volume": 1000.0, "kind": "ice"},
+}
+PRICES = {VELD: 10.0, SCORD: 20.0, ICE: 500_000.0}
+
+
+# ── ingest ────────────────────────────────────────────────────────────────────
+
+class TestIngest:
+    def test_first_snapshot_is_an_untimed_baseline(self):
+        led = mining.empty_ledger()
+        changed, ticks = mining.ingest(led, 1, [_row("2026-12-01", VELD, 5000)], T0)
+        assert (changed, ticks) == (1, 0)
+        assert led["chars"]["1"]["rows"] == {f"2026-12-01|{SYS_A}|{VELD}": 5000}
+        assert led["ticks"] == []
+
+    def test_growth_within_window_is_a_timed_tick(self):
+        led = mining.empty_ledger()
+        mining.ingest(led, 1, [_row("2026-12-01", VELD, 5000)], T0)
+        changed, ticks = mining.ingest(
+            led, 1, [_row("2026-12-01", VELD, 7000), _row("2026-12-01", SCORD, 300)], T0 + 600)
+        assert (changed, ticks) == (2, 2)
+        veld = next(t for t in led["ticks"] if t["y"] == VELD)
+        assert veld == {"c": 1, "t": T0 + 600, "w": T0, "d": "2026-12-01",
+                        "s": SYS_A, "y": VELD, "u": 2000}
+
+    def test_same_or_older_snapshot_is_ignored(self):
+        led = mining.empty_ledger()
+        mining.ingest(led, 1, [_row("2026-12-01", VELD, 5000)], T0)
+        assert mining.ingest(led, 1, [_row("2026-12-01", VELD, 9000)], T0) == (0, 0)
+        assert mining.ingest(led, 1, [_row("2026-12-01", VELD, 9000)], T0 - 5) == (0, 0)
+        assert led["chars"]["1"]["rows"][f"2026-12-01|{SYS_A}|{VELD}"] == 5000
+
+    def test_growth_after_long_gap_counts_but_is_not_timed(self):
+        led = mining.empty_ledger()
+        mining.ingest(led, 1, [_row("2026-12-01", VELD, 5000)], T0)
+        changed, ticks = mining.ingest(led, 1, [_row("2026-12-01", VELD, 50_000)],
+                                       T0 + mining.MAX_CONTIG_GAP + 1)
+        assert (changed, ticks) == (1, 0)
+        assert led["chars"]["1"]["rows"][f"2026-12-01|{SYS_A}|{VELD}"] == 50_000
+
+    def test_rows_outlive_esi_retention(self):
+        """ESI drops days older than 30; our copy must not shrink with it."""
+        led = mining.empty_ledger()
+        mining.ingest(led, 1, [_row("2026-11-01", VELD, 100), _row("2026-12-01", VELD, 5)], T0)
+        mining.ingest(led, 1, [_row("2026-12-01", VELD, 5)], T0 + 600)
+        assert f"2026-11-01|{SYS_A}|{VELD}" in led["chars"]["1"]["rows"]
+
+    def test_quantity_never_decreases(self):
+        led = mining.empty_ledger()
+        mining.ingest(led, 1, [_row("2026-12-01", VELD, 5000)], T0)
+        assert mining.ingest(led, 1, [_row("2026-12-01", VELD, 10)], T0 + 600) == (0, 0)
+        assert led["chars"]["1"]["rows"][f"2026-12-01|{SYS_A}|{VELD}"] == 5000
+
+    def test_malformed_rows_skipped(self):
+        led = mining.empty_ledger()
+        changed, _ = mining.ingest(led, 1, [{"date": "x"}, _row("2026-12-01", VELD, 1)], T0)
+        assert changed == 1
+
+    def test_normalize_handles_garbage(self):
+        assert mining.normalize_ledger(None) == mining.empty_ledger()
+        assert mining.normalize_ledger({"chars": []})["chars"] == {}
+
+
+def test_classify():
+    assert mining.classify({"group_id": 465, "group_name": "Ice"}) == "ice"
+    assert mining.classify({"group_id": 711, "group_name": "Harvestable Cloud"}) == "gas"
+    assert mining.classify({"group_id": 1884, "group_name": "Ubiquitous Moon Asteroids"}) == "moon"
+    assert mining.classify({"group_id": 462, "group_name": "Veldspar"}) == "ore"
+    assert mining.classify(None) == "ore"
+
+
+# ── sessions + summary ────────────────────────────────────────────────────────
+
+def _tick(c, t, tid, u, w=None, d="2026-12-01", s=SYS_A):
+    return {"c": c, "t": t, "w": t - 600 if w is None else w, "d": d, "s": s, "y": tid, "u": u}
+
+
+class TestSessions:
+    def test_split_on_idle_gap(self):
+        ticks = [_tick(1, T0, VELD, 1), _tick(1, T0 + 600, VELD, 1),
+                 _tick(1, T0 + 600 + mining.SESSION_GAP + 1, VELD, 1)]
+        ss = mining.build_sessions(ticks)
+        assert len(ss) == 2
+        assert len(ss[0]["ticks"]) == 2
+
+    def test_duration_is_span_plus_half_first_window(self):
+        ss = mining.build_sessions([_tick(1, T0, VELD, 1), _tick(1, T0 + 1500, VELD, 1)])
+        assert len(ss) == 1
+        assert ss[0]["start"] == T0 - 300
+        assert ss[0]["hours"] == pytest.approx(1800 / 3600)
+
+    def test_single_tick_session_has_nonzero_duration(self):
+        ss = mining.build_sessions([_tick(1, T0, VELD, 1)])
+        assert ss[0]["hours"] == pytest.approx(300 / 3600)
+
+    def test_characters_never_share_a_session(self):
+        ss = mining.build_sessions([_tick(1, T0, VELD, 1), _tick(2, T0, VELD, 1)])
+        assert len(ss) == 2
+
+
+def _ledger(rows_by_char, ticks):
+    led = mining.empty_ledger()
+    for cid, rows in rows_by_char.items():
+        led["chars"][str(cid)] = {
+            "rows": {mining.row_key(d, s, t): q for (d, s, t), q in rows.items()},
+            "last_obs": T0}
+    led["ticks"] = ticks
+    return led
+
+
+class TestSummarize:
+    def test_totals_coverage_and_isk_per_hour(self):
+        # 10k Veldspar total that day, 6k of it timed over one 1h session.
+        ticks = [_tick(1, T0 + i * 600, VELD, 1000) for i in range(6)]
+        led = _ledger({1: {("2026-12-01", SYS_A, VELD): 10_000}}, ticks)
+        out = mining.summarize(led, TYPES, PRICES)
+        tot = out["totals"]
+        assert tot["isk"] == pytest.approx(100_000)
+        assert tot["timed_isk"] == pytest.approx(60_000)
+        assert tot["coverage"] == pytest.approx(0.6)
+        hours = (5 * 600 + 300) / 3600
+        assert tot["char_hours"] == pytest.approx(hours)
+        assert tot["isk_per_hour"] == pytest.approx(60_000 / hours)
+        assert out["types"][0]["isk_per_hour"] == pytest.approx(60_000 / hours)
+        assert out["sessions"][0]["isk_per_hour"] == pytest.approx(60_000 / hours)
+
+    def test_session_time_split_by_m3(self):
+        # One session, equal m³ of two ores → each gets half the time.
+        ticks = [_tick(1, T0, VELD, 1500), _tick(1, T0, SCORD, 1000),
+                 _tick(1, T0 + 600, VELD, 1500), _tick(1, T0 + 600, SCORD, 1000)]
+        led = _ledger({1: {("2026-12-01", SYS_A, VELD): 3000,
+                           ("2026-12-01", SYS_A, SCORD): 2000}}, ticks)
+        out = mining.summarize(led, TYPES, PRICES)
+        by = {t["type_id"]: t for t in out["types"]}
+        assert by[VELD]["hours"] == pytest.approx(by[SCORD]["hours"])
+        assert by[VELD]["m3_per_hour"] == pytest.approx(by[SCORD]["m3_per_hour"])
+        # Scordite is worth more per m³ → higher ISK/h at the same pace.
+        assert by[SCORD]["isk_per_hour"] > by[VELD]["isk_per_hour"]
+
+    def test_potential_uses_kind_rate(self):
+        ticks = [_tick(1, T0, VELD, 3600), _tick(1, T0 + 600, VELD, 3600)]
+        led = _ledger({1: {("2026-12-01", SYS_A, VELD): 7200,
+                           ("2026-11-30", SYS_A, SCORD): 100}}, ticks)
+        out = mining.summarize(led, TYPES, PRICES)
+        by = {t["type_id"]: t for t in out["types"]}
+        ore_rate = out["rate_by_kind"]["ore"]
+        assert ore_rate == pytest.approx(720 / (900 / 3600))
+        # Scordite was never timed, but at the ore pace it would earn:
+        assert by[SCORD]["hours"] == 0
+        assert by[SCORD]["potential_isk_per_hour"] == pytest.approx(ore_rate * 20.0 / 0.15)
+        # Ice has its own pace; no ice timed → no potential for ice types.
+        assert out["rate_by_kind"]["ice"] is None
+
+    def test_alts_overlap_in_wall_clock(self):
+        ticks = [_tick(1, T0, VELD, 100), _tick(1, T0 + 600, VELD, 100),
+                 _tick(2, T0, VELD, 100), _tick(2, T0 + 600, VELD, 100)]
+        led = _ledger({1: {("2026-12-01", SYS_A, VELD): 200},
+                       2: {("2026-12-01", SYS_A, VELD): 200}}, ticks)
+        tot = mining.summarize(led, TYPES, PRICES)["totals"]
+        assert tot["char_hours"] == pytest.approx(2 * tot["wall_hours"])
+        assert tot["isk_per_hour"] == pytest.approx(2 * tot["isk_per_char_hour"])
+
+    def test_since_date_filters_rows_and_ticks(self):
+        ticks = [_tick(1, T0, VELD, 100, d="2026-11-01"), _tick(1, T0 + 99_999, VELD, 100)]
+        led = _ledger({1: {("2026-11-01", SYS_A, VELD): 100,
+                           ("2026-12-01", SYS_A, VELD): 100}}, ticks)
+        out = mining.summarize(led, TYPES, PRICES, since_date="2026-11-15")
+        assert out["totals"]["m3"] == pytest.approx(10)
+        assert out["totals"]["sessions"] == 1
+        assert [d["date"] for d in out["daily"]] == ["2026-12-01"]
+
+    def test_daily_split_by_kind_and_systems(self):
+        led = _ledger({1: {("2026-12-01", SYS_A, VELD): 100,
+                           ("2026-12-01", SYS_B, ICE): 2}}, [])
+        out = mining.summarize(led, TYPES, PRICES, system_names={SYS_A: "Jita"})
+        day = out["daily"][0]
+        assert day["by_kind"]["ore"] == pytest.approx(1000)
+        assert day["by_kind"]["ice"] == pytest.approx(1_000_000)
+        assert out["systems"][0]["name"] == str(SYS_B)   # unnamed falls back to id
+        assert out["systems"][1]["name"] == "Jita"
+        assert out["totals"]["coverage"] == 0
+        assert out["totals"]["isk_per_hour"] is None
+
+    def test_unpriced_resource_is_zero_not_crash(self):
+        led = _ledger({1: {("2026-12-01", SYS_A, 999): 10}}, [_tick(1, T0, 999, 10)])
+        out = mining.summarize(led, {}, {})
+        assert out["totals"]["isk"] == 0
+        assert out["types"][0]["name"] == "999"
+
+
+# ── ESI fetch ─────────────────────────────────────────────────────────────────
+
+class _Resp:
+    def __init__(self, body, headers=None, status=200):
+        self._body, self.headers, self.status_code = body, headers or {}, status
+
+    def json(self):
+        return self._body
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import requests
+            raise requests.HTTPError(response=self)
+
+
+class _Session:
+    def __init__(self, pages):
+        self.pages, self.calls = pages, []
+
+    def get(self, url, params=None, headers=None, timeout=None):
+        self.calls.append((url, params))
+        return self.pages[(params or {}).get("page", 1) - 1]
+
+
+def test_mining_scope_requested():
+    assert sso_core.MINING_SCOPE in sso_core.SCOPES
+
+
+def test_fetch_mining_ledger_pages_and_headers():
+    hdr = {"X-Pages": "2", "Last-Modified": "Sat, 12 Dec 2026 10:00:00 GMT",
+           "Expires": "Sat, 12 Dec 2026 10:10:00 GMT"}
+    sess = _Session([_Resp([_row("2026-12-12", VELD, 1)], hdr),
+                     _Resp([_row("2026-12-11", VELD, 2)], {"X-Pages": "2"})])
+    rows, lm, exp = sso_core.fetch_mining_ledger("tok", 7, sess)
+    assert len(rows) == 2
+    assert exp - lm == 600
+    assert sess.calls[0][0].endswith("/characters/7/mining/")
+
+
+# ── lp-web glue ───────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def host(monkeypatch, tmp_path):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(lp_web, "MINING_LEDGER_PATH", tmp_path / "ml.json")
+    monkeypatch.setattr(lp_web, "MINING_STATE_PATH", tmp_path / "ms.json")
+    monkeypatch.setattr(lp_web, "_MINING_NEXT_FETCH", {})
+    monkeypatch.setattr(lp_web, "_MINING_HEALTH", {})
+    monkeypatch.setattr(lp_web, "_access_token", lambda acct, cid=None: "tok")
+    acct = lp_web.Account(1)
+    acct.characters = {
+        1: {"character_id": 1, "name": "Miner", "scopes": [sso_core.MINING_SCOPE],
+            "refresh_token": "x"},
+        2: {"character_id": 2, "name": "Old Login", "scopes": [], "refresh_token": "x"},
+    }
+    acct.active_char_id = 1
+    lp_web._REQUEST.account = acct
+    feed = {"rows": [], "lm": T0, "exp": None, "calls": []}
+
+    def fake_fetch(token, cid, session):
+        feed["calls"].append(cid)
+        return list(feed["rows"]), feed["lm"], feed["exp"]
+
+    monkeypatch.setattr(lp_web.sso_core, "fetch_mining_ledger", fake_fetch)
+    yield acct, feed
+    lp_web._REQUEST.account = None
+
+
+def test_poll_records_and_times_mining(host):
+    acct, feed = host
+    feed["rows"] = [_row("2026-12-01", VELD, 100)]
+    lp_web._poll_mining_char(acct, 1, force=True)
+    feed["rows"], feed["lm"] = [_row("2026-12-01", VELD, 400)], T0 + 600
+    assert lp_web._poll_mining_char(acct, 1, force=True) == 1
+    led = lp_web._load_mining_ledger(acct)
+    assert led["ticks"][0]["u"] == 300
+    assert led["chars"]["1"]["name"] == "Miner"
+    assert led["chars"]["1"]["last_obs"] == T0 + 600
+
+
+def test_idle_snapshots_advance_state_without_rewriting_ledger(host):
+    """Nothing mined → only the small state blob moves, and the next mining
+    delta is still timed against the latest (idle) snapshot."""
+    acct, feed = host
+    feed["rows"] = [_row("2026-12-01", VELD, 100)]
+    lp_web._poll_mining_char(acct, 1, force=True)
+    before = lp_web.MINING_LEDGER_PATH.read_text()
+    for i in range(1, 6):                       # an hour of idle snapshots
+        feed["lm"] = T0 + i * 600
+        lp_web._poll_mining_char(acct, 1, force=True)
+    assert lp_web.MINING_LEDGER_PATH.read_text() == before
+    feed["rows"], feed["lm"] = [_row("2026-12-01", VELD, 300)], T0 + 6 * 600
+    lp_web._poll_mining_char(acct, 1, force=True)
+    assert len(lp_web._load_mining_ledger(acct)["ticks"]) == 1
+
+
+def test_poll_respects_expires_and_scope(host):
+    acct, feed = host
+    import time
+    feed["exp"] = time.time() + 500
+    lp_web._poll_mining_account(acct)
+    lp_web._poll_mining_account(acct)           # cache still fresh → no 2nd call
+    assert feed["calls"] == [1]                 # char 2 lacks the scope
+
+
+def test_poll_failure_is_recorded_not_raised(host, monkeypatch):
+    acct, _ = host
+    import requests
+
+    def boom(*a, **k):
+        raise requests.ConnectionError("down")
+    monkeypatch.setattr(lp_web.sso_core, "fetch_mining_ledger", boom)
+    assert lp_web._poll_mining_char(acct, 1, force=True) == 0
+    assert lp_web._MINING_HEALTH[1]["err"] == "ConnectionError"
+
+
+def test_summary_endpoint(host, monkeypatch):
+    acct, feed = host
+    monkeypatch.setattr(lp_web.mining, "resolve_type_info", lambda ids, s, c: TYPES)
+    monkeypatch.setattr(lp_web, "_mining_prices", lambda ids, st, basis: PRICES)
+    monkeypatch.setattr(lp_web.arb_core, "resolve_system",
+                        lambda sid, cache, s: {"name": "Jita"})
+    import datetime as _dt
+    today = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d")
+    feed["rows"] = [_row(today, VELD, 100)]
+    out = lp_web.do_mining_summary({"days": ["7"], "hub": ["123"], "basis": ["buy"]})
+    assert out["hub"] == lp_web.JITA_STATION_ID          # unknown hub → Jita
+    assert out["basis"] == "buy" and out["days"] == "7"
+    assert out["totals"]["isk"] == pytest.approx(1000)
+    assert out["systems"][0]["name"] == "Jita"
+    st = {s["character_id"]: s for s in out["status"]}
+    assert st[1]["has_scope"] and not st[2]["has_scope"]
+
+
+def test_since_date():
+    now = 1_765_584_000.0   # 2025-12-13 00:00 UTC
+    assert lp_web._mining_since_date(None, now) is None
+    assert lp_web._mining_since_date(1, now) == "2025-12-13"
+    assert lp_web._mining_since_date(7, now) == "2025-12-07"
+
+
+def test_mining_prices_side_and_fallback(monkeypatch):
+    monkeypatch.setattr(lp_web, "_MINING_PRICES", {})
+    monkeypatch.setattr(lp_web, "fetch_prices", lambda ids, s, st: {
+        VELD: {"sell_min": 12.0, "buy_max": 10.0},
+        SCORD: {"sell_min": None, "buy_max": 18.0}})
+    assert lp_web._mining_prices([VELD, SCORD], 1, "sell") == {VELD: 12.0, SCORD: 18.0}
+    assert lp_web._mining_prices([VELD, SCORD], 1, "buy") == {VELD: 10.0, SCORD: 18.0}
+
+
+# ── frontend wiring ───────────────────────────────────────────────────────────
+
+def test_mining_tab_wired():
+    html = lp_web.INDEX_HTML
+    assert 'data-tab="mine"' in html
+    assert 'id="mine-tablewrap"' in html
+    assert "/static/js/mining.js" in html
+    assert "/mining" in lp_web.TAB_ROUTES
+    assert "/api/mining/summary" in lp_web._GET_ROUTES
+    src = lp_web.FRONTEND_SOURCE
+    assert "function mineOnEnterTab" in src
+    assert 'mine:"/mining"' in src

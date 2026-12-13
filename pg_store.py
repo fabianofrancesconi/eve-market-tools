@@ -90,6 +90,15 @@ def kv_get(key, default=None):
     return row[0] if row else default
 
 
+def kv_keys_with_prefix(prefix):
+    """Every mono_kv key starting with ``prefix`` (e.g. "mining_ledger:")."""
+    with _get_pool().connection() as conn:
+        rows = conn.execute("SELECT key FROM mono_kv WHERE key LIKE %s",
+                            (prefix.replace("%", r"\%").replace("_", r"\_") + "%",)
+                            ).fetchall()
+    return [r[0] for r in rows]
+
+
 def kv_set(key, value):
     from psycopg.types.json import Jsonb
     with _get_pool().connection() as conn:

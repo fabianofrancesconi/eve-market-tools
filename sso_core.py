@@ -46,7 +46,12 @@ SCOPES = [
     "esi-location.read_online.v1",
     "esi-location.read_ship_type.v1",
     "esi-assets.read_assets.v1",
+    "esi-industry.read_character_mining.v1",
 ]
+
+# The scope the Mining tab needs. Characters logged in before it was added lack
+# it until they log in again; the tab detects that per character.
+MINING_SCOPE = "esi-industry.read_character_mining.v1"
 
 AUTH_FILE = "eve_auth.json"
 
@@ -324,6 +329,34 @@ def fetch_assets(token, character_id, session):
     out, page, last_modified, expires = [], 1, None, None
     while page <= 100:
         r = session.get(f"{ESI}/characters/{character_id}/assets/",
+                        params={"page": page},
+                        headers=_auth_headers(token), timeout=30)
+        r.raise_for_status()
+        if page == 1:
+            last_modified = _http_date_to_epoch(r.headers.get("Last-Modified"))
+            expires = _http_date_to_epoch(r.headers.get("Expires"))
+        batch = r.json()
+        if not batch:
+            break
+        out.extend(batch)
+        if page >= int(r.headers.get("X-Pages", 1)):
+            break
+        page += 1
+    return out, last_modified, expires
+
+
+def fetch_mining_ledger(token, character_id, session):
+    """([{date, solar_system_id, type_id, quantity}, …], last_modified, expires).
+
+    The personal mining ledger: one row per UTC day × solar system × resource,
+    holding that day's running total. ESI keeps the last 30 days and regenerates
+    its cache about every 10 minutes. last_modified is when CCP regenerated the
+    snapshot (the real data age, used to time mining); expires is the earliest a
+    re-fetch can return newer data. Requires esi-industry.read_character_mining.v1.
+    Paginated (X-Pages)."""
+    out, page, last_modified, expires = [], 1, None, None
+    while page <= 50:
+        r = session.get(f"{ESI}/characters/{character_id}/mining/",
                         params={"page": page},
                         headers=_auth_headers(token), timeout=30)
         r.raise_for_status()

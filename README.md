@@ -16,7 +16,7 @@ points, blueprints and running jobs.
 ## Tools
 
 The app is a single-page shell with tabs across the top: **LP Store**,
-**Arbitrage**, **Industry**, **Exploration**, **Abyss**, **Overview** (shown once
+**Arbitrage**, **Industry**, **Exploration**, **Mining**, **Abyss**, **Overview** (shown once
 you log in) and **Notes**.
 
 ### LP Store Scanner
@@ -65,6 +65,17 @@ site: what it is, the key facts, and a step-by-step "how to hack it" walkthrough
 including the escalation special event. A pinned "How hacking works" rulebook
 overlay explains the minigame from scratch. Mechanics and numbers are sourced from
 the EVE University wiki.
+
+### Mining tracker
+Keeps your characters' mining ledgers for good: ESI forgets after 30 days, this tab
+doesn't. It values what you mined at a hub's sell or buy price and **measures how
+long it took**. The server reads each ledger every time EVE refreshes it (about
+every 10 minutes), and the quantities that grow between two reads become timed
+mining ticks, grouped into sessions. That gives a real ISK/hour per session, per
+character and per resource, plus an **At your pace** column: your measured m³/hour
+for that kind of resource (ore, moon ore, ice, gas) × what a m³ of it is worth.
+Mining the server couldn't time, from before tracking started or while it was down,
+still counts in the totals, and the **Coverage** figure shows how much was timed.
 
 ### Abyss guide
 A combat companion for Abyssal Deadspace. Pick your **Tier** and **Weather** to see
@@ -135,7 +146,7 @@ entered in the UI:
 
 This uses the OAuth2 **PKCE** native-app flow, so there is **no client secret**. The
 scopes requested are read-only: skills, skill queue, wallet, loyalty points, market
-orders, blueprints and industry jobs.
+orders, blueprints, industry jobs and the mining ledger.
 
 ## Deployment modes
 

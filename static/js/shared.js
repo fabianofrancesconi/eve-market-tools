@@ -333,11 +333,12 @@ function markSettingsApplied(){ _settingsReady=true; }
 // ── Tab switching ─────────────────────────────────────────────────────────
 let ACTIVE_TAB = "lp";
 // Each tab has a clean URL so a refresh/bookmark reopens the same module.
-const TAB_PATH = { lp:"/", arb:"/arbitrage", ind:"/industry", char:"/character", notes:"/notes", exp:"/exploration", aby:"/abyss" };
+const TAB_PATH = { lp:"/", arb:"/arbitrage", ind:"/industry", char:"/character", notes:"/notes", exp:"/exploration", mine:"/mining", aby:"/abyss" };
 const PATH_TAB = { "/":"lp", "/lp":"lp", "/arbitrage":"arb", "/arb":"arb",
                    "/industry":"ind", "/ind":"ind",
                    "/character":"char", "/char":"char",
                    "/notes":"notes", "/exploration":"exp", "/exp":"exp",
+                   "/mining":"mine", "/mine":"mine",
                    "/abyss":"aby", "/aby":"aby" };
 function switchTab(tab, opts){
   opts = opts || {};
@@ -349,7 +350,7 @@ function switchTab(tab, opts){
     if(location.pathname !== p) history.pushState({tab}, "", p);
   }
   document.querySelectorAll(".tab").forEach(t=>t.classList.toggle("active", t.dataset.tab===tab));
-  $("#global-costs").classList.toggle("hidden", tab==="notes"||tab==="char"||tab==="exp"||tab==="aby");
+  $("#global-costs").classList.toggle("hidden", tab==="notes"||tab==="char"||tab==="exp"||tab==="aby"||tab==="mine");
   $("#lp-controls").classList.toggle("hidden", tab!=="lp");
   $("#arb-controls").classList.toggle("hidden", tab!=="arb");
   $("#lp-tablewrap").classList.toggle("hidden", tab!=="lp");
@@ -358,6 +359,7 @@ function switchTab(tab, opts){
   $("#notes-tablewrap").classList.toggle("hidden", tab!=="notes");
   $("#exp-tablewrap").classList.toggle("hidden", tab!=="exp");
   $("#aby-tablewrap").classList.toggle("hidden", tab!=="aby");
+  $("#mine-tablewrap").classList.toggle("hidden", tab!=="mine");
   updateIndGate();
   if(tab!=="lp") closeDetail();
   setStatus("");
@@ -366,9 +368,11 @@ function switchTab(tab, opts){
                 : tab==="char" ? "EVE Character Overview"
                 : tab==="notes" ? "EVE Notes"
                 : tab==="exp" ? "EVE Exploration Guide"
-                : tab==="aby" ? "EVE Abyssal Deadspace Guide" : "EVE Industry Planner";
+                : tab==="aby" ? "EVE Abyssal Deadspace Guide"
+                : tab==="mine" ? "EVE Mining Tracker" : "EVE Industry Planner";
   setPref('active_tab', tab);
   if(tab==="aby" && typeof abyInit==="function") abyInit();
+  if(tab==="mine" && typeof mineOnEnterTab==="function") mineOnEnterTab();
   if(tab==="ind" && AUTH.loggedIn){
     if(!IND.groupsLoaded) loadIndGroups();
     if(!IND.buildsLoaded) loadIndBuilds(); else reconcileBuilds();

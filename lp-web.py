@@ -55,6 +55,7 @@ import arb_core
 import ind_core
 import ind_track
 import ind_research
+import mining
 import sso_core
 import pg_store
 from lp_core import (
@@ -3470,6 +3471,219 @@ for _name in _exploration.EXPORTS:
 del _name
 
 
+# ── mining tracker (pure logic in mining.py) ──────────────────────────────────
+# The ledger itself is one durable blob per account (mono_kv
+# "mining_ledger:<aid>"), rewritten only when a quantity actually grows. The
+# "last snapshot seen" per character moves every ~10 minutes even when nobody is
+# mining, so it lives in its own tiny blob ("mining_state:<aid>") to keep those
+# frequent writes small. Timing mining depends on it: see mining.py.
+MINING_LEDGER_PATH = CACHE_DIR / "mining_ledger.json"
+MINING_STATE_PATH = CACHE_DIR / "mining_state.json"
+MINING_POLL_INTERVAL = 60        # loop tick; ESI's Expires gates the real fetches
+MINING_PRICE_TTL = 600
+_MINING_LOCKS: dict = {}
+_MINING_LOCKS_GUARD = threading.Lock()
+_MINING_NEXT_FETCH: dict = {}    # cid -> epoch ESI's cache can next hold new data
+_MINING_HEALTH: dict = {}        # cid -> {ok_at, err_at, err, last_modified, expires}
+_MINING_PRICES: dict = {}        # station_id -> (fetched_at, {type_id: entry})
+_MINING_PRICES_LOCK = threading.Lock()
+_MINING_DAYS = {"7": 7, "30": 30, "90": 90, "365": 365, "all": None}
+
+
+def _mining_lock(acct):
+    with _MINING_LOCKS_GUARD:
+        return _MINING_LOCKS.setdefault(_acct_id(acct), threading.Lock())
+
+
+def _load_mining_ledger(acct):
+    ledger = mining.normalize_ledger(
+        _acct_kv_load(acct, "mining_ledger", MINING_LEDGER_PATH, None))
+    state = _acct_kv_load(acct, "mining_state", MINING_STATE_PATH, None) or {}
+    for cid_s, last_obs in state.items():
+        ch = ledger["chars"].setdefault(cid_s, {"rows": {}, "last_obs": None})
+        if last_obs and (ch.get("last_obs") or 0) < last_obs:
+            ch["last_obs"] = last_obs
+    return ledger
+
+
+def _save_mining_state(acct, ledger):
+    _acct_kv_save(acct, "mining_state", MINING_STATE_PATH,
+                  {cid_s: ch.get("last_obs") for cid_s, ch in ledger["chars"].items()})
+
+
+def _char_has_mining_scope(char):
+    return sso_core.MINING_SCOPE in ((char or {}).get("scopes") or [])
+
+
+def _poll_mining_char(acct, cid, force=False):
+    """Fetch one character's mining ledger and fold it in. Skipped while ESI's
+    cache can't hold anything newer (unless force). Returns the rows changed."""
+    now = time.time()
+    if not force and now < _MINING_NEXT_FETCH.get(cid, 0):
+        return 0
+    with acct.lock:
+        char = acct.characters.get(cid)
+        name = (char or {}).get("name")
+    if not _char_has_mining_scope(char):
+        return 0
+    try:
+        rows, last_modified, expires = sso_core.fetch_mining_ledger(
+            _access_token(acct, cid), cid, SESSION)
+    except (LPError, requests.RequestException) as e:
+        resp = getattr(e, "response", None)
+        status = getattr(resp, "status_code", None)
+        print(f"[mining] ledger fetch failed for {name} ({cid}): "
+              f"status={status} {type(e).__name__}: {e}", file=sys.stderr)
+        _MINING_HEALTH[cid] = {**(_MINING_HEALTH.get(cid) or {}),
+                               "err_at": now, "err": str(status or type(e).__name__)}
+        _MINING_NEXT_FETCH[cid] = now + 300   # back off a little before retrying
+        return 0
+    _MINING_NEXT_FETCH[cid] = ((expires + 5) if expires and expires > now
+                               else now + mining.WINDOW_SECS)
+    _MINING_HEALTH[cid] = {"ok_at": now, "err_at": None, "err": None,
+                           "last_modified": last_modified, "expires": expires}
+    with _mining_lock(acct):
+        ledger = _load_mining_ledger(acct)
+        prev = (ledger["chars"].get(str(cid)) or {}).get("last_obs")
+        changed, _ticks = mining.ingest(ledger, cid, rows, last_modified or now)
+        ch = ledger["chars"][str(cid)]
+        if name and ch.get("name") != name:
+            ch["name"] = name
+            changed = changed or 1
+        if changed or prev is None:
+            _acct_kv_save(acct, "mining_ledger", MINING_LEDGER_PATH, ledger)
+        if ch.get("last_obs") != prev:
+            _save_mining_state(acct, ledger)
+    if changed:
+        _CHAR_PUBSUB.bump(id(acct))
+    return changed
+
+
+def _poll_mining_account(acct, force=False):
+    with acct.lock:
+        cids = [cid for cid, c in acct.characters.items() if _char_has_mining_scope(c)]
+    for cid in cids:
+        try:
+            _poll_mining_char(acct, cid, force=force)
+        except Exception as e:  # noqa: BLE001 — never let one char stop the sweep
+            print(f"[mining] poll error for {cid}: {type(e).__name__}: {e}", file=sys.stderr)
+
+
+def _hydrate_mining_accounts():
+    """Load every account that has a mining ledger, so its ledger keeps being
+    polled (and its mining timed) after a restart, even before its owner opens
+    the app. Without this, every deploy would leave a gap in the timing."""
+    if not pg_store.enabled():
+        return
+    try:
+        keys = pg_store.kv_keys_with_prefix("mining_ledger:")
+    except Exception as e:  # noqa: BLE001
+        print(f"[mining] could not list ledgers: {type(e).__name__}: {e}", file=sys.stderr)
+        return
+    for key in keys:
+        try:
+            _get_account_by_id(int(key.split(":", 1)[1]))
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _bg_mining_poll_loop():
+    """Poll every scoped character's mining ledger as soon as ESI can serve a
+    new snapshot. Separate from the 5-min char sweep: tight, regular snapshots
+    are what make the mining time measurable."""
+    time.sleep(15)
+    _hydrate_mining_accounts()
+    while True:
+        try:
+            for acct in _snapshot_accounts():
+                _poll_mining_account(acct)
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(MINING_POLL_INTERVAL)
+
+
+def _mining_prices(type_ids, station_id, basis):
+    """{type_id: ISK/unit} at a hub, on the sell (lowest ask) or buy (highest
+    bid) side, falling back to the other side when one is empty."""
+    now = time.time()
+    with _MINING_PRICES_LOCK:
+        fetched_at, cache = _MINING_PRICES.get(station_id, (0, {}))
+    missing = [t for t in type_ids if t not in cache]
+    if missing or now - fetched_at > MINING_PRICE_TTL:
+        try:
+            fresh = fetch_prices(sorted(set(type_ids) | set(cache)), SESSION, station_id)
+            cache = {**cache, **fresh}
+            with _MINING_PRICES_LOCK:
+                _MINING_PRICES[station_id] = (now, cache)
+        except requests.RequestException as e:
+            print(f"[mining] price fetch failed: {type(e).__name__}: {e}", file=sys.stderr)
+    first, second = ("buy_max", "sell_min") if basis == "buy" else ("sell_min", "buy_max")
+    out = {}
+    for t in type_ids:
+        e = cache.get(t) or {}
+        out[t] = e.get(first) or e.get(second)
+    return out
+
+
+def _mining_since_date(days, now=None):
+    """First UTC date (YYYY-MM-DD) inside a trailing ``days``-day range."""
+    if days is None:
+        return None
+    now = now or time.time()
+    d = datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc).date()
+    return (d - datetime.timedelta(days=days - 1)).isoformat()
+
+
+def do_mining_summary(q):
+    """The Mining tab: totals, daily chart, sessions and the resource ranking."""
+    acct = require_account()
+    days_key = (q.get("days", ["30"])[0] or "30")
+    if days_key not in _MINING_DAYS:
+        days_key = "30"
+    try:
+        station_id = int(q.get("hub", [JITA_STATION_ID])[0])
+    except (TypeError, ValueError):
+        station_id = JITA_STATION_ID
+    if station_id not in TRADE_HUBS:
+        station_id = JITA_STATION_ID
+    basis = "buy" if q.get("basis", ["sell"])[0] == "buy" else "sell"
+    # Opening the tab pulls anything new right away (a no-op while ESI's cache is
+    # still fresh), so a newly enabled character shows data without waiting.
+    _poll_mining_account(acct, force=q.get("refresh", ["0"])[0] == "1")
+    with _mining_lock(acct):
+        ledger = _load_mining_ledger(acct)
+    type_ids = mining.type_ids_in(ledger)
+    types = mining.resolve_type_info(type_ids, SESSION, CACHE_DIR) if type_ids else {}
+    prices = _mining_prices(type_ids, station_id, basis) if type_ids else {}
+    system_names = {}
+    for sid in mining.system_ids_in(ledger):
+        try:
+            info = arb_core.resolve_system(sid, _TRACK_SYSTEM_CACHE, SESSION)
+        except requests.RequestException:
+            info = None
+        system_names[sid] = (info or {}).get("name") or str(sid)
+    with acct.lock:
+        chars = [dict(c) for c in acct.characters.values()]
+    char_names = {int(k): v.get("name") for k, v in ledger["chars"].items() if v.get("name")}
+    char_names.update({c["character_id"]: c["name"] for c in chars})
+    summary = mining.summarize(ledger, types, prices, char_names=char_names,
+                               system_names=system_names,
+                               since_date=_mining_since_date(_MINING_DAYS[days_key]))
+    status = []
+    for c in chars:
+        cid = c["character_id"]
+        status.append({
+            "character_id": cid, "character_name": c["name"],
+            "has_scope": _char_has_mining_scope(c),
+            "last_obs": (ledger["chars"].get(str(cid)) or {}).get("last_obs"),
+            "health": _MINING_HEALTH.get(cid),
+        })
+    return {**summary, "status": status, "days": days_key, "hub": station_id,
+            "basis": basis, "kind_labels": mining.KIND_LABELS,
+            "hubs": [{"station_id": sid, "name": h.get("name")}
+                     for sid, h in TRADE_HUBS.items()]}
+
+
 
 def _all_type_ids(offers):
     ids = set()
@@ -4926,7 +5140,7 @@ def do_notes_delete(q):
 # or bookmark on any module reloads straight back into it.
 TAB_ROUTES = {"/lp", "/arbitrage", "/arb", "/industry", "/ind",
               "/character", "/char", "/notes", "/exploration", "/exp",
-              "/abyss", "/aby"}
+              "/abyss", "/aby", "/mining", "/mine"}
 
 _GET_ROUTES = {
     "/api/corps": lambda q: get_npc_corps(),
@@ -4949,6 +5163,7 @@ _GET_ROUTES = {
     "/api/track/sessions": do_track_sessions,
     "/api/track/session": do_track_session,
     "/api/notes": do_notes_list,
+    "/api/mining/summary": do_mining_summary,
     "/api/settings": do_settings,
     # Auth login/status/logout are handled explicitly in do_GET so they can
     # issue, refresh, or clear browser cookies.
@@ -5458,6 +5673,7 @@ def main():
     threading.Thread(target=_sweep_loop, daemon=True).start()
     threading.Thread(target=_bg_char_refresh_loop, daemon=True).start()
     threading.Thread(target=_bg_location_poll_loop, daemon=True).start()
+    threading.Thread(target=_bg_mining_poll_loop, daemon=True, name="mining-poll").start()
     print(f"EVE Market Tools running at {url}", file=sys.stderr)
     print("Press Ctrl+C to stop.", file=sys.stderr)
     if not args.no_browser:

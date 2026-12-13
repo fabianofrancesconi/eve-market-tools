@@ -3278,3 +3278,26 @@
   .ph-table td { padding:4px 10px; border-top:1px solid var(--line); color:var(--fg); }
   .ph-table .num { text-align:right; font-family:"IBM Plex Mono",monospace; font-variant-numeric:tabular-nums; }
   .ph-foot { margin-top:8px; font-size:10.5px; color:var(--dim2); }
+
+  /* ── Mining (mining.js) — reuses the Statistics cards, strip and tables ── */
+  .mine-ctrls { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .mine-ctrl-label { font-size:11px; font-weight:700; color:var(--dim);
+    text-transform:uppercase; letter-spacing:.5px; margin-left:4px; }
+  .mine-hub { background:var(--panel); color:var(--fg); border:1px solid var(--line2);
+    border-radius:7px; padding:4px 8px; font-size:12px; }
+  .mine-refresh { padding:5px 10px; font-size:12px; }
+  .mine-banner { display:flex; align-items:center; justify-content:space-between; gap:12px;
+    margin:12px 16px 0; padding:10px 14px; border:1px solid var(--accent2); border-radius:8px;
+    background:rgba(36,113,200,.12); color:var(--fg); font-size:12.5px; }
+  .mine-banner.warn { border-color:var(--yellow); background:rgba(240,192,64,.08); }
+  .mine-kind { display:inline-flex; align-items:center; gap:6px; white-space:nowrap; color:var(--fg); }
+  .mine-swatch { width:10px; height:10px; border-radius:2px; flex:none; }
+  .mine-best { color:var(--green2); font-weight:700; }
+  .mine-split { display:grid; grid-template-columns:3fr 2fr; gap:0; }
+  .mine-split .stats-card { min-width:0; }
+  .mine-split .stats-card + .stats-card { margin-left:0; }
+  @media (max-width:1000px){ .mine-split { grid-template-columns:1fr; }
+    .mine-split .stats-card + .stats-card { margin-left:16px; } }
+  .mine-body .ledger-table th:not(.num), .mine-body .ledger-table td:not(.num) { text-align:left; }
+  .mine-body .ledger-table tbody tr { cursor:default; }
+  .mine-when { white-space:nowrap; color:var(--dim); }

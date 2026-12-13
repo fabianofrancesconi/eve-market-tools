@@ -508,6 +508,25 @@ def high_slot_types(assets):
             if str(a.get("location_flag") or "").startswith("HiSlot") and a.get("type_id")}
 
 
+def fitted_items(assets):
+    """Every item with something in a high slot (in practice: every fitted
+    ship), whatever its hull: [{item_id, type_id, location_id, location_type,
+    location_flag, hi {type_id: count}}]. For the "what EVE reports" check."""
+    hi = {}
+    for a in assets or []:
+        if str(a.get("location_flag") or "").startswith("HiSlot"):
+            slot = hi.setdefault(a.get("location_id"), {})
+            slot[a["type_id"]] = slot.get(a["type_id"], 0) + (a.get("quantity") or 1)
+    out = []
+    for a in assets or []:
+        if a.get("item_id") in hi:
+            out.append({"item_id": a["item_id"], "type_id": a.get("type_id"),
+                        "location_id": a.get("location_id"),
+                        "location_type": a.get("location_type"),
+                        "location_flag": a.get("location_flag"), "hi": hi[a["item_id"]]})
+    return out
+
+
 def fleet_from_assets(assets, cid, mining_modules=()):
     """Your mining ships in one character's assets: [{cid, item_id, type_id,
     loc_id, loc_kind, modules {type_id: count}}]. A ship counts if its hull is a

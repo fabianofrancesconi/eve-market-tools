@@ -840,3 +840,40 @@ def test_fleet_reports_fit_age(monkeypatch):
 def test_frontend_shows_fit_age():
     js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
     assert "function _msiteFitsAge" in js and "m³/h unknown" in js
+
+
+def test_fitted_items_lists_every_fitted_hull():
+    items = {f["item_id"]: f for f in ms.fitted_items(FLEET_ASSETS)}
+    assert set(items) == {1, 10}                       # packaged Procurer has nothing fitted
+    assert items[1]["hi"] == {16278: 2} and items[1]["location_type"] == "station"
+    assert items[10]["hi"] == {483: 2} and items[10]["location_type"] == "solar_system"
+
+
+def test_fleet_diag_reports_chars_and_fits(monkeypatch):
+    acct = type("A", (), {"lock": __import__("threading").Lock(), "characters": {
+        7: {"character_id": 7, "name": "Ore Hauler"}, 8: {"character_id": 8, "name": "Alt"}}})()
+    monkeypatch.setattr(lp_web, "_mining_assets", lambda a, cid: {
+        "assets": FLEET_ASSETS, "last_modified": 1000.0, "expires": 4600.0, "err": None}
+        if cid == 7 else None)
+    monkeypatch.setattr(lp_web, "_access_token", lambda a, cid: None)
+    monkeypatch.setattr(lp_web, "_mining_ship_names", lambda *a: {})
+    monkeypatch.setattr(lp_web.mining, "resolve_type_info", lambda ids, *a: {
+        16278: {"name": "Ice Harvester I", "group_name": "Strip Miner"},
+        483: {"name": "Miner I", "group_name": "Mining Laser"},
+        17478: {"name": "Retriever"}, 32880: {"name": "Venture"}})
+    monkeypatch.setattr(lp_web, "_mining_dogma", lambda ids, modules=(): {})
+    monkeypatch.setattr(lp_web, "resolve_station_names", lambda *a, **k: {})
+    diag = {}
+    lp_web._mining_fleet(acct, {"systems": {}, "name_index": {}}, diag)
+    chars = {c["name"]: c for c in diag["chars"]}
+    assert chars["Ore Hauler"]["status"] == "ok" and chars["Ore Hauler"]["items"] == len(FLEET_ASSETS)
+    assert chars["Alt"]["status"] == "no assets permission"
+    retr = next(f for f in diag["fitted"] if f["ship"] == "Retriever")
+    assert retr["listed"] and retr["hi"] == [{"name": "Ice Harvester I", "type_id": 16278,
+                                              "group": "Strip Miner", "count": 2,
+                                              "mines": ["ice"]}]
+
+
+def test_frontend_has_fleet_diag():
+    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
+    assert "function _msiteDiagHtml" in js and "What EVE reports" in js

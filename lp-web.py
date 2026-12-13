@@ -12,7 +12,7 @@ Three apps in one local server:
     python lp-web.py            # opens http://localhost:8765
     python lp-web.py --port 9000 --no-browser
 """
-__version__ = "1.163.5"
+__version__ = "1.163.6"
 
 import argparse
 import base64
@@ -4064,7 +4064,7 @@ def _mining_ship_names(entry, cid, token, item_ids):
     return names
 
 
-def _mining_fleet(acct, world):
+def _mining_fleet(acct, world, diag=None):
     """(ships, assets_ok): your mining hulls across characters, with what each
     can mine as fitted and where it is. assets_ok is False when no character
     shares its assets, so the page can say why the list is empty."""
@@ -4076,11 +4076,35 @@ def _mining_fleet(acct, world):
         entry = _mining_assets(acct, c["character_id"])
         if entry and entry.get("assets") is not None:
             entries.append((c, entry))
+        if diag is not None:
+            diag.setdefault("chars", []).append({
+                "name": c.get("name"),
+                "status": "no assets permission" if not entry else
+                          (f"can't read assets ({entry.get('err')})"
+                           if entry.get("assets") is None else "ok"),
+                "items": len(entry["assets"]) if entry and entry.get("assets") is not None else None,
+                "as_of": (entry or {}).get("last_modified"),
+                "next": (entry or {}).get("expires"),
+                "err": (entry or {}).get("err")})
     hi = set()
     for _, entry in entries:
         hi |= mining_sites.high_slot_types(entry["assets"])
     hi_info = mining.resolve_type_info(hi, SESSION, CACHE_DIR) if hi else {}
     mining_mods = {t for t in hi if mining_sites.module_mines(hi_info.get(t))}
+    if diag is not None:
+        fitted = [(c, f) for c, entry in entries
+                  for f in mining_sites.fitted_items(entry["assets"])]
+        tinfo = mining.resolve_type_info({f["type_id"] for _, f in fitted}, SESSION,
+                                         CACHE_DIR) if fitted else {}
+        diag["fitted"] = [{
+            "pilot": c.get("name"),
+            "ship": (tinfo.get(f["type_id"]) or {}).get("name") or str(f["type_id"]),
+            "type_id": f["type_id"], "listed": f["type_id"] in mining_sites.MINING_HULLS,
+            "where": f"{f['location_type']} {f['location_id']} ({f['location_flag']})",
+            "hi": [{"name": (hi_info.get(t) or {}).get("name") or str(t), "type_id": t,
+                    "group": (hi_info.get(t) or {}).get("group_name"), "count": n,
+                    "mines": sorted(mining_sites.module_mines(hi_info.get(t)))}
+                   for t, n in sorted(f["hi"].items())]} for c, f in fitted]
     for c, entry in entries:
         ok = True
         mine = mining_sites.fleet_from_assets(entry["assets"], c["character_id"], mining_mods)
@@ -4200,8 +4224,9 @@ def do_mining_sites(q):
     store = _sites_stats_store()
     with _SITES_LOCK:
         stats, hours = mining_sites.system_stats(store, time.time())
+    fleet_diag = {}
     try:
-        fleet, fleet_ok = _mining_fleet(acct, world) if acct else ([], False)
+        fleet, fleet_ok = _mining_fleet(acct, world, fleet_diag) if acct else ([], False)
     except Exception as e:  # noqa: BLE001 — the finder works without it
         print(f"[mining-sites] fleet failed: {type(e).__name__}: {e}", file=sys.stderr)
         fleet, fleet_ok = [], False
@@ -4232,7 +4257,7 @@ def do_mining_sites(q):
                        "isk_m3": isk_m3.get(n), "mined": any(n in e for e in evidence.values())}
                       for n in names],
         "pace": pace,
-        "fleet": fleet, "fleet_known": fleet_ok,
+        "fleet": fleet, "fleet_known": fleet_ok, "fleet_diag": fleet_diag,
         "grades": grade_out, "families": families,
         "how": mining_sites.HOW_TO, "where": mining_sites.WHERE,
         "zkill": {"regions": len(region_ids), "pending": len(zk_pending)},

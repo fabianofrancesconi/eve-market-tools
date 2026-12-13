@@ -3346,5 +3346,10 @@
   .msite-warn { color:#e8904a; }
   .ledger-table td.msite-res { min-width:220px; max-width:340px; white-space:normal; }
   .msite-ctrls, .msite-status, .msite-legend, .msite-note { padding:0 16px; }
+  .msite-dgf { cursor:pointer; background:none; font-family:inherit; transition:opacity .12s; }
+  .msite-dgf:hover { filter:brightness(1.2); }
+  .msite-dgf.off { opacity:.35; }
+  .msite-dgf.on { background:rgba(255,255,255,.07); box-shadow:inset 0 0 0 1px currentColor; }
+  .msite-dg-all { padding:2px 8px; font-size:11px; }
   .msite-how { text-decoration:underline dotted; cursor:help; }
   .msite-note { font-size:11px; margin:8px 2px 0; max-width:900px; }

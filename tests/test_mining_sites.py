@@ -373,3 +373,11 @@ def test_frontend_wiring():
     assert '["sites","Find a location"]' in mining_js
     assert "msiteApplyStored(s.mine_sites_view)" in (_ROOT / "static/js/init.js").read_text()
     assert "mining_sites.py" in (_ROOT / "Dockerfile").read_text()
+
+
+def test_danger_quick_filter_wiring():
+    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
+    assert 'class="msite-dg msite-dg-${l.key} msite-dgf' in js      # chips are buttons
+    assert "msite-dg-all" in js and '"danger"' in js                # reset + saved
+    assert "msite-maxdanger" not in js                              # old dropdown gone
+    assert "v.maxDanger" in js                                      # old pref migrated

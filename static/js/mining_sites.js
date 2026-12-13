@@ -7,10 +7,11 @@
 // ESI's hourly kill / jump counts.
 
 let MSITE = { data:null, loading:false, seq:0, err:null, resource:"", jumps:5,
-              spaces:["high","low","null"], maxDanger:"", sort:"isk", dir:-1, timer:null };
+              spaces:["high","low","null"], danger:[], sort:"isk", dir:-1, timer:null };
 
 const _MSITE_KIND={ore:"ore", ice:"ice", gas:"gas", moon:"moon ore"};
-const _MSITE_SAVED=["resource","jumps","spaces","maxDanger","sort","dir"];
+const _MSITE_SAVED=["resource","jumps","spaces","danger","sort","dir"];
+const _MSITE_LEVELS=["afk","low","alert","danger","extreme"];
 const _MSITE_SOURCE={belt:"belts", anomaly:"ore site", rare:"rare site", ice:"ice field",
                      mined:"you mined here"};
 const _MSITE_SOURCE_TIP={
@@ -29,7 +30,9 @@ function msiteApplyStored(v){
   if(typeof v.resource==="string") MSITE.resource=v.resource;
   if(Number.isInteger(v.jumps) && v.jumps>=1 && v.jumps<=15) MSITE.jumps=v.jumps;
   if(Array.isArray(v.spaces) && v.spaces.length) MSITE.spaces=v.spaces.filter(s=>["high","low","null"].includes(s));
-  if(typeof v.maxDanger==="string") MSITE.maxDanger=v.maxDanger;
+  if(Array.isArray(v.danger)) MSITE.danger=v.danger.filter(k=>_MSITE_LEVELS.includes(k));
+  else if(typeof v.maxDanger==="string" && v.maxDanger)        // older "up to" setting
+    MSITE.danger=_MSITE_LEVELS.slice(0, _MSITE_LEVELS.indexOf(v.maxDanger)+1);
   if(typeof v.sort==="string") MSITE.sort=v.sort;
   if(v.dir===1||v.dir===-1) MSITE.dir=v.dir;
 }
@@ -92,12 +95,10 @@ function _msiteControls(d){
   const jumps=Array.from({length:15},(_,i)=>i+1).map(n=>`<option value="${n}" ${n===MSITE.jumps?"selected":""}>${n}</option>`).join("");
   const sp=[["high","High-sec"],["low","Low-sec"],["null","Null-sec"]].map(([k,l])=>
     `<button class="stats-seg-btn msite-space ${MSITE.spaces.includes(k)?"active":""}" data-s="${k}">${l}</button>`).join("");
-  const levels=((d&&d.levels)||[]).map(l=>`<option value="${l.key}" ${l.key===MSITE.maxDanger?"selected":""}>up to ${authEsc(l.label)}</option>`).join("");
   return `<div class="msite-ctrls">
       <label>Resource <select id="msite-resource"><option value="">Anything: best per system</option>${groups}</select></label>
       <label>Within <select id="msite-jumps">${jumps}</select> jumps of Jita</label>
       <div class="stats-seg msite-spaces">${sp}</div>
-      <label>Danger <select id="msite-maxdanger"><option value="">any</option>${levels}</select></label>
     </div>`;
 }
 
@@ -154,12 +155,16 @@ function renderMineSites(){
   if(MSITE.loading && !d){ body.innerHTML=head+ctrls+`<div class="sum-loading">Finding systems… (the first load fetches the star map)</div>`; return; }
   if(!d){ body.innerHTML=head+ctrls+`<div class="sum-empty-note">Couldn't load locations${MSITE.err?`: ${authEsc(MSITE.err)}`:""}.</div>`; return; }
 
-  const levelIdx=k=>(d.levels||[]).findIndex(l=>l.key===k);
-  const cap=MSITE.maxDanger?levelIdx(MSITE.maxDanger):Infinity;
-  const rows=_msiteSort((d.rows||[]).filter(r=>levelIdx(r.danger.level)<=cap));
+  const all=d.rows||[];
+  const sel=MSITE.danger.filter(k=>(d.levels||[]).some(l=>l.key===k));
+  const rows=_msiteSort(sel.length?all.filter(r=>sel.includes(r.danger.level)):all);
+  const count={}; all.forEach(r=>count[r.danger.level]=(count[r.danger.level]||0)+1);
   const chosen=d.resource||"";
-  const legend=`<div class="msite-legend">${(d.levels||[]).map(l=>
-      `<span class="msite-dg msite-dg-${l.key}">${authEsc(l.label)}</span>`).join("")}
+  const legend=`<div class="msite-legend"><span class="lg-dimval">Show</span>${(d.levels||[]).map(l=>{
+      const on=sel.includes(l.key);
+      return `<button class="msite-dg msite-dg-${l.key} msite-dgf ${sel.length?(on?"on":"off"):""}" data-lv="${l.key}"
+        data-tip="${on?"Hide":"Show only"} ${authEsc(l.label)} systems${sel.length&&!on?" (adds to the selection)":""}">${authEsc(l.label)} <b>${count[l.key]||0}</b></button>`;}).join("")}
+      ${sel.length?`<button class="secondary msite-dg-all">Show all</button>`:""}
       <span class="lg-dimval msite-how" data-tip="Security sets the floor (0.5 high-sec is where gankers work; low and null have no CONCORD). Mining ships killed in the system over the last 7 days (zKillboard) weigh the most; next-door miner kills, ship kills in the last 24h and, outside high-sec, traffic add to it.">How it's scored</span></div>`;
   const th=(k,l,cls,tip)=>`<th class="${cls||""}" data-sort="${k}"${tip?` data-tip="${authEsc(tip)}"`:""}>${l}${MSITE.sort===k?(MSITE.dir<0?" ▾":" ▴"):""}</th>`;
   const table=rows.length?`<div class="mine-tablewrap-inner"><table class="ledger-table mine-table msite-table">
@@ -174,7 +179,7 @@ function renderMineSites(){
         <th class="lg-item">Why</th>
       </tr></thead>
       <tbody>${rows.map(r=>_msiteRow(r, chosen)).join("")}</tbody></table></div>`
-    : `<div class="sum-empty-note">No system within ${d.jumps} jumps matches${chosen?` for ${authEsc(chosen)}`:""}. Try more jumps, another security band or a higher danger limit.</div>`;
+    : `<div class="sum-empty-note">No system within ${d.jumps} jumps matches${chosen?` for ${authEsc(chosen)}`:""}. Try more jumps, another security band${sel.length?" or more danger levels":""}.</div>`;
   const note=`<div class="lg-dimval msite-note">What each system holds is predicted from EVE University's spawn rules
       (belts by security and empire, the empire ice-field list, Agency ore sites); the Agency itself has no API, so check it in game
       for live sites. * = rare site. ✓ = you've mined it there. Gas and moon ore show only where your ledger has them.</div>`;
@@ -189,10 +194,16 @@ function renderMineSites(){
     const id=e.target.id;
     if(id==="msite-resource"){ MSITE.resource=e.target.value; MSITE.sort="isk"; MSITE.dir=-1; _msiteSave(); msiteLoad(); }
     else if(id==="msite-jumps"){ MSITE.jumps=parseInt(e.target.value,10)||5; _msiteSave(); msiteLoad(); }
-    else if(id==="msite-maxdanger"){ MSITE.maxDanger=e.target.value; _msiteSave(); renderMineSites(); }
   });
   body.addEventListener("click", e=>{
     if(MINE.view!=="sites") return;
+    const lv=e.target.closest&&e.target.closest(".msite-dgf");
+    if(lv){
+      const k=lv.dataset.lv;
+      MSITE.danger=MSITE.danger.includes(k)?MSITE.danger.filter(x=>x!==k):MSITE.danger.concat([k]);
+      _msiteSave(); renderMineSites(); return;
+    }
+    if(e.target.closest&&e.target.closest(".msite-dg-all")){ MSITE.danger=[]; _msiteSave(); renderMineSites(); return; }
     const sp=e.target.closest&&e.target.closest(".msite-space");
     if(sp){
       const s=sp.dataset.s, on=MSITE.spaces.includes(s);

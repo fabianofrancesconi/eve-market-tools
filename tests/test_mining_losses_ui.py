@@ -46,6 +46,14 @@ const q = {...p, kills:[], types:[{...row, lost_units:0, lost_isk:0}],
            totals:{...p.totals, lost_isk:0}};
 const h2 = _mineFlowHtml(q);
 assert.doesNotMatch(h2, />Lost</);
+// The ship's own value (zKillboard's hull + fit), per kill and in total.
+const withShip = {...p, kills:[{...p.kills[0], ship_isk:50700000, total_isk:54200000}]};
+const ks = _mineKillsHtml(withShip);
+assert.match(ks, /\\(ships: 50700000\\)/);
+assert.match(ks, /<b>1200000<\\/b> mined \\+ <b>50700000<\\/b> ship/);
+assert.match(ks, /The Retriever itself \\(hull \\+ fitted modules\\) was worth 50700000; the whole wreck 54200000/);
+// No value known (old kill, zKillboard not asked again yet): just the mined loss.
+assert.doesNotMatch(_mineKillsHtml(p), /ship<\\/|ships:/);
 // Couldn't check: say so.
 assert.match(_mineKillsHtml({...q, losses_known:false}), /Couldn't check your losses/);
 """

@@ -407,10 +407,15 @@ function _mineKillsHtml(p){
     return p.losses_known===false?`<div class="sum-none">Couldn't check your losses on zKillboard yet, so anything lost in a kill is still counted under Other.</div>`:"";
   }
   const when=t=>t?new Date(t).toLocaleString(undefined,{day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"}):"";
-  return `<div class="mine-kills"><span class="mine-lost">Lost in ${kills.length} kill${kills.length===1?"":"s"}:</span>
+  const ships=kills.reduce((a,k)=>a+(k.ship_isk||0),0);
+  const tip=k=>`${fmtNum(k.units)} units of mined resources destroyed or dropped, worth ${fmtISK(k.isk)}`+
+    (k.ship_isk!=null?`. The ${k.ship_name||"ship"} itself (hull + fitted modules) was worth ${fmtISK(k.ship_isk)}`:"")+
+    (k.total_isk!=null?`; the whole wreck ${fmtISK(k.total_isk)}`:"")+
+    (k.ship_isk!=null||k.total_isk!=null?" (zKillboard's estimate)":"");
+  return `<div class="mine-kills"><span class="mine-lost">Lost in ${kills.length} kill${kills.length===1?"":"s"}${ships?` <span class="lg-dimval" data-tip="Hull + fitted modules of the ships lost in these kills, zKillboard's estimate">(ships: ${fmtISK(ships)})</span>`:""}:</span>
     ${kills.slice(0,5).map(k=>`<a class="mine-kill" href="https://zkillboard.com/kill/${encodeURIComponent(k.id)}/" target="_blank" rel="noopener"
-      data-tip="${authEsc(`${fmtNum(k.units)} units of mined resources destroyed or dropped`)}">${authEsc(k.ship_name||"Ship")}${k.system_name?` in ${authEsc(k.system_name)}`:""}
-      · ${authEsc(when(k.t))} · <b>${fmtISK(k.isk)}</b></a>`).join("")}
+      data-tip="${authEsc(tip(k))}">${authEsc(k.ship_name||"Ship")}${k.system_name?` in ${authEsc(k.system_name)}`:""}
+      · ${authEsc(when(k.t))} · <b>${fmtISK(k.isk)}</b> mined${k.ship_isk!=null?` + <b>${fmtISK(k.ship_isk)}</b> ship`:""}</a>`).join("")}
     ${kills.length>5?`<span class="lg-dimval">and ${kills.length-5} more</span>`:""}</div>`;
 }
 

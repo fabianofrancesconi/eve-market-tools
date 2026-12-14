@@ -12,7 +12,7 @@ Three apps in one local server:
     python lp-web.py            # opens http://localhost:8765
     python lp-web.py --port 9000 --no-browser
 """
-__version__ = "1.165.4"
+__version__ = "1.165.5"
 
 import argparse
 import base64
@@ -3728,7 +3728,9 @@ KILLMAIL_HEADERS = {"User-Agent": "eve-market-tools (mining losses)",
 
 
 def _zkill_char_losses(cid):
-    """[(killmail_id, hash)] newest first, from zKillboard. Raises on failure."""
+    """[(killmail_id, hash, values)] newest first, from zKillboard. values is
+    zKillboard's ISK estimate: {"ship": hull + fitted modules (its fittedValue),
+    "total": everything in the wreck, cargo included}. Raises on failure."""
     wait = MINING_ZKILL_SPACING - (time.time() - _SITES["zkill_last"])
     if wait > 0:
         time.sleep(wait)
@@ -3739,7 +3741,9 @@ def _zkill_char_losses(cid):
     out = []
     for km in r.json() or []:
         if isinstance(km, dict) and km.get("killmail_id") and (km.get("zkb") or {}).get("hash"):
-            out.append((int(km["killmail_id"]), km["zkb"]["hash"]))
+            zkb = km["zkb"]
+            out.append((int(km["killmail_id"]), zkb["hash"],
+                        {"ship": zkb.get("fittedValue"), "total": zkb.get("totalValue")}))
     out.sort(key=lambda x: -x[0])     # killmail ids grow with time
     return out
 
@@ -3766,7 +3770,7 @@ def _mining_losses(acct, chars, ledger):
         if now - (st.get("at") or 0) > MINING_LOSSES_TTL and first is not None:
             try:
                 fetched = 0
-                for kid, h in _zkill_char_losses(cid):
+                for kid, h, *zv in _zkill_char_losses(cid):
                     known = store["kills"].get(str(kid))
                     if known is None:
                         if fetched >= MINING_LOSSES_MAX_FETCH:
@@ -3778,6 +3782,14 @@ def _mining_losses(acct, chars, ledger):
                             "items": {}}
                         store["kills"][str(kid)] = known
                         changed = True
+                    # zKillboard's value of the ship (and of the whole wreck);
+                    # also fills in kills stored before values were kept.
+                    vals = (zv[0] if zv else None) or {}
+                    for key, v in (("ship_isk", vals.get("ship")),
+                                   ("total_isk", vals.get("total"))):
+                        if v is not None and known.get(key) != v:
+                            known[key] = v
+                            changed = True
                     if known.get("ts") is not None and known["ts"] < first:
                         break          # everything older predates your mining
                 st = {"at": now, "err": None, "ok": True}

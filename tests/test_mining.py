@@ -352,7 +352,8 @@ class TestPipeline:
         assert r["to_sell_units"] == 450               # listed + what's in assets
         assert out["totals"]["lost_isk"] == pytest.approx(2000)
         assert out["kills"] == [{"id": 9, "t": "2026-12-04T10:00:00Z", "isk": 2000.0,
-                                 "units": 200, "sys": SYS_A, "ship": 17480, "cid": 1}]
+                                 "units": 200, "sys": SYS_A, "ship": 17480, "cid": 1,
+                                 "ship_isk": None, "total_isk": None}]
         assert out["losses_known"] is True
 
     def test_killmail_of_someone_else_or_before_mining_ignored(self):
@@ -721,6 +722,19 @@ def test_losses_from_killmails_feed_the_flow(host, monkeypatch):
     # Cached: no second round of fetches within the TTL.
     lp_web._mining_losses(acct, chars, led)
     assert fetched == [30, 20]
+
+    # Kills stored before ship values were kept pick them up on the next check.
+    assert "ship_isk" not in losses[0]
+    zk[1] = [(30, "h30", {"ship": 50_700_000.0, "total": 54_200_000.0}), (20, "h20", {})]
+    st = lp_web._acct_kv_load(acct, "mining_losses", lp_web.MINING_LOSSES_PATH, None)
+    st["chars"]["1"]["at"] = 0                  # past the TTL
+    lp_web._acct_kv_save(acct, "mining_losses", lp_web.MINING_LOSSES_PATH, st)
+    losses, _ = lp_web._mining_losses(acct, chars, led)
+    assert fetched == [30, 20]                  # values come from the list: no refetch
+    assert (losses[0]["ship_isk"], losses[0]["total_isk"]) == (50_700_000.0, 54_200_000.0)
+    flow = mining.pipeline(led, TYPES, PRICES, {}, {}, {VELD: {"transit": 0, "stored": 0}}, losses)
+    assert flow["kills"][0]["ship_isk"] == 50_700_000.0
+    assert flow["totals"]["ships_lost_isk"] == 50_700_000.0
 
     # zKillboard down and nothing ever checked → unknown, not "no losses".
     monkeypatch.setattr(lp_web, "MINING_LOSSES_PATH", lp_web.MINING_LOSSES_PATH.with_name("x.json"))

@@ -497,8 +497,11 @@ def pipeline(ledger, types, prices, sales, listed, holdings=None, losses=None):
     kills = []
     for e in by_kill.values():
         km = meta.get(e["id"]) or {}
-        kills.append({**e, "sys": km.get("sys"), "ship": km.get("ship"), "cid": km.get("cid")})
+        kills.append({**e, "sys": km.get("sys"), "ship": km.get("ship"), "cid": km.get("cid"),
+                      "ship_isk": km.get("ship_isk"), "total_isk": km.get("total_isk")})
     kills.sort(key=lambda k: k.get("t") or "", reverse=True)
+    # What the ships themselves (hull + fit, zKillboard's estimate) cost.
+    tot["ships_lost_isk"] = sum(k["ship_isk"] or 0 for k in kills)
     return {"since": since_all, "totals": tot, "types": rows, "kills": kills,
             "holdings_known": holdings is not None,
             "losses_known": losses is not None}

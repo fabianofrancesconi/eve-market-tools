@@ -75,7 +75,7 @@ reply(0); await first;
 assert.equal(state.loading, false);
 assert.match(body.innerHTML, /Last updated/);
 assert.doesNotMatch(body.innerHTML, /role="progressbar"|disabled/);
-const results = SITES ? /0 systems within 5 jumps/ : /Nothing mined in this range/;
+const results = SITES ? /Nothing within 5 jumps matches/ : /Nothing mined in this range/;
 assert.match(body.innerHTML, results);
 
 const background = load(true);
@@ -197,10 +197,16 @@ MSITE.data={...sample,
 };
 render();
 assert.doesNotMatch(body.innerHTML, /Your mining ships|msite-fleet|Ship missing|Idle ship/);
-assert.match(body.innerHTML, /Which ore pays best/);
-assert.match(body.innerHTML, /Your best ship/);
-assert.match(body.innerHTML, /Best ship: <b>Ore Runner \\(Venture\\)<\\/b>/);
+// Overview: the top pick names the resource, the place and your ship.
+assert.match(body.innerHTML, /Top pick/);
+assert.match(body.innerHTML, /Mine <span[^>]*><\\/span><b>Veldspar<\\/b> in <b>Perimeter<\\/b> with <b>Ore Runner \\(Venture\\)<\\/b>/);
+assert.match(body.innerHTML, /Your options/);
 assert.match(body.innerHTML, /2 jumps away/);
+// The resource view lists its places, with the ship and what it needs.
+MSITE.resource = "Veldspar"; MSITE.data = {...MSITE.data, resource:"Veldspar"};
+render();
+assert.match(body.innerHTML, /Best place for it/);
+assert.match(body.innerHTML, /Best ship: <b>Ore Runner \\(Venture\\)<\\/b>/);
 assert.match(body.innerHTML, /Needs: mining laser/);
-assert.match(body.innerHTML, /1 system within 5 jumps/);
+assert.match(body.innerHTML, /1 place with Veldspar within 5 jumps/);
 """, sites=True)

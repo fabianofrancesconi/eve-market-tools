@@ -3462,3 +3462,23 @@
   .msite-grades span.msite-gprice:focus-visible { border-bottom-color:currentColor; color:var(--fg, #c8d8e8); opacity:1; outline:none; }
   .msite-dg-sm { font-size:10px; padding:0 5px; }
   .msite-note { font-size:11px; margin:8px 2px 0; max-width:900px; }
+  /* Locations flow: rank bar, the recommendation card, the options list. */
+  .msite-rankbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:10px 0 0; padding:0 16px; font-size:12px; }
+  .msite-hero { border-color:rgba(79,195,247,.35); background:linear-gradient(180deg, rgba(79,195,247,.07), var(--panel2) 60%); padding:14px 16px 12px; }
+  .msite-hero-kicker { font-size:11px; font-weight:700; letter-spacing:.5px; text-transform:uppercase; color:var(--cyan); }
+  .msite-hero-kicker .lg-dimval { text-transform:none; letter-spacing:0; font-weight:500; }
+  .msite-hero-title { font-size:18px; margin:4px 0 2px; color:var(--fg); }
+  .msite-hero-title b { font-weight:700; }
+  .msite-hero-sub { font-size:12px; color:var(--dim); }
+  .msite-hero-note { font-size:12px; margin-top:6px; }
+  .msite-facts { display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:8px; margin:12px 0 4px; }
+  .msite-fact { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:7px 10px; min-width:0; }
+  .msite-fact-on { border-color:var(--cyan2); box-shadow:inset 0 0 0 1px rgba(41,182,246,.35); }
+  .msite-fact-l { font-size:10.5px; text-transform:uppercase; letter-spacing:.4px; color:var(--dim); font-weight:700; }
+  .msite-fact-v { font-size:16px; font-weight:700; color:var(--fg); margin-top:2px; white-space:nowrap; }
+  .msite-fact-v small { font-size:11px; font-weight:500; color:var(--dim); }
+  .msite-fact-s { font-size:11px; color:var(--dim); margin-top:1px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .msite-gstrip { font-size:12px; margin:8px 0 2px; }
+  .msite-gstrip-l { margin-right:8px; }
+  .ledger-table td.msite-rk { background:rgba(79,195,247,.06); }
+  .ledger-table td.msite-rkn { color:var(--dim); width:1%; }

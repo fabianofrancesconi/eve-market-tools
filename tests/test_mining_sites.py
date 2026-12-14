@@ -507,7 +507,7 @@ def test_sites_endpoint_sends_guidance(glue, monkeypatch):
 def test_frontend_shows_where_and_needs():
     js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
     for needle in ("function _msiteNeedHtml", "None of your ships is fitted for it",
-                   "function _msiteBestShip", "Which ore pays best", "function _msiteTopGrade"):
+                   "function _msiteBestShip", "Top pick", "function _msiteTopGrade"):
         assert needle in js
 
 
@@ -893,18 +893,12 @@ def test_mining_mode_bar_matches_industry():
     assert "mineApplyMode()" in (_ROOT / "static" / "js" / "shared.js").read_text()
 
 
-def test_frontend_names_nearest_system():
-    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
-    assert ">Nearest system</th>" in js and ">Safest system</th>" in js
-    assert "_msitePlaceCell(x.f.nearest_place)" in js and "function _msitePlacesTip" in js
-
-
 def test_location_tables_sit_in_card_scroll_wrap():
     """Both Mining Locations tables sit in .stats-table-wrap like every other
     Mining card: with no wrapper their sticky header pinned to the whole tab's
     scroll area and floated over the rows as you scrolled."""
     js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
-    for cls in ("msite-table", "msite-gtable"):
+    for cls in ("msite-table", "msite-otable"):
         assert f'<div class="stats-table-wrap"><table class="ledger-table mine-table {cls}">' in js
     assert "mine-tablewrap-inner" not in js
     css = (_ROOT / "static" / "style.css").read_text()

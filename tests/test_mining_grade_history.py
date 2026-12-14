@@ -32,7 +32,7 @@ const d = {resources:[{name:"Kernite", kind:"ore"}], pace:{ore:1000}, fleet:[],
     {type_id:20, name:"Kernite", grade:"base", isk_m3:462, units_per_day:3e6, thin:false, basis:"traded"},
     {type_id:17452, name:"Luminous Kernite", grade:"II", isk_m3:171, units_per_day:6e4, thin:false, basis:"traded"},
   ]}};
-const html = _msiteGradesHtml(d);
+const html = _msiteGradeStrip("Kernite", d);
 assert.match(html, /class="msite-gprice msite-gbest"[^>]*data-tid="20" data-name="Kernite"/);
 assert.match(html, /data-tid="17452" data-name="Luminous Kernite"/);
 assert.match(html, /Click for its Jita price history/);
@@ -80,35 +80,39 @@ MINE.view = "sites";
 const fire = (ev, map) => handlers[ev].forEach(fn=>fn({target:{
   closest:sel=>map[sel]||null, id:map.id, value:map.value}}));
 
-// The all-resources view has no back button.
-MSITE.resource = ""; MSITE.sort = "danger"; MSITE.dir = 1;
+// The overview has no back button.
+MSITE.resource = ""; MSITE.sort = "name"; MSITE.dir = -1;
 renderMineSites();
 assert.doesNotMatch(body.innerHTML, /id="msite-back"/);
 
-// Picking a row shows it, sorted by ISK/h.
+// Picking an option opens its places, safest first.
 fire("click", {".msite-pick":{dataset:{res:"Kernite"}}});
 assert.equal(MSITE.resource, "Kernite");
-assert.equal(MSITE.sort, "isk");
-assert.match(body.innerHTML, /id="msite-back"[^>]*>← All resources/);
-
-// Picking another row from there keeps the original sort to go back to.
-fire("click", {".msite-pick":{dataset:{res:"Omber"}}});
-assert.deepEqual(MSITE.back, {sort:"danger", dir:1});
-
-// Back clears the resource and restores the sort.
-fire("click", {"#msite-back":{}});
-assert.equal(MSITE.resource, "");
 assert.equal(MSITE.sort, "danger");
 assert.equal(MSITE.dir, 1);
-assert.equal(MSITE.back, null);
+assert.match(body.innerHTML, /id="msite-back"[^>]*>← All options/);
+
+// "Closest" re-sorts the places.
+fire("click", {".msite-dsort":{dataset:{sort:"jumps"}}});
+assert.equal(MSITE.sort, "jumps");
+
+// Back returns to the overview.
+fire("click", {"#msite-back":{}});
+assert.equal(MSITE.resource, "");
 assert.doesNotMatch(body.innerHTML, /id="msite-back"/);
 
 // The dropdown: pick, then "Anything" goes back the same way.
 fire("change", {id:"msite-resource", value:"Veldspar"});
 assert.equal(MSITE.resource, "Veldspar");
+assert.equal(MSITE.sort, "danger");
 fire("change", {id:"msite-resource", value:""});
 assert.equal(MSITE.resource, "");
-assert.equal(MSITE.sort, "danger");
+
+// A rank button, or a ranked column's header, sets the ranking.
+fire("click", {".msite-rank":{dataset:{rank:"sells"}}});
+assert.equal(MSITE.rank, "sells");
+fire("click", {".msite-otable th[data-rank]":{dataset:{rank:"near"}}});
+assert.equal(MSITE.rank, "near");
 """
 
 
@@ -142,7 +146,8 @@ assert.deepEqual(_mgSeries(hist, 2, end, 2, false).map(p=>p[1]), [100, 200]);
 // 12-01 drops out of 12-09's 7-day window; 12-10 = (200*1 + 400*3) / 4
 assert.deepEqual(_mgSeries(hist, 2, end, 30, true).map(p=>p[1]), [50, 100, 175]);
 
-// Rows get "Where to mine" + "Compare grades"; one-grade resources no compare.
+// The top pick links to every place and to "Compare grades"; one-grade
+// resources get no compare, and the resource view no link to itself.
 const d = {resources:[{name:"Kernite", kind:"ore"}, {name:"White Glaze", kind:"ice"}],
   pace:{}, fleet:[],
   families:{Kernite:{systems:3, sources:["belt"]}, "White Glaze":{systems:1, sources:["ice"]}},
@@ -151,13 +156,19 @@ const d = {resources:[{name:"Kernite", kind:"ore"}, {name:"White Glaze", kind:"i
     {type_id:17452, name:"Kernite II-Grade", grade:"II", volume:1.2, isk_m3:171, thin:false},
     {type_id:17453, name:"Kernite III-Grade", grade:"III", volume:1.2, isk_m3:204, thin:true}],
    "White Glaze":[{type_id:16265, name:"White Glaze", grade:"base", volume:1000, isk_m3:182, thin:false}]}};
-const html = _msiteGradesHtml(d);
-assert.match(html, /msite-act-where" data-res="Kernite"/);
+const row = {name:"Aakari", region:"Lonetrek", sec:0.7, space:"high", jumps:4, hs_jumps:4,
+  danger:{level:"low", label:"Low risk", score:20, reasons:["High-sec"]}};
+const pk = (name, kind) => ({..._msitePick(row, {name, kind, need:kind, source:"belt", isk_m3:100, isk_h:null}, d), places:3});
+const html = _msiteHeroHtml(pk("Kernite", "ore"), d, "", false);
+assert.match(html, /msite-pick" data-res="Kernite"[^>]*>All 3 places with Kernite/);
 assert.match(html, /msite-act-cmp" data-res="Kernite"/);
-assert.doesNotMatch(html, /msite-act-cmp" data-res="White Glaze"/);
-assert.match(html, /msite-act-where" data-res="White Glaze"/);
-// Already narrowed to one resource: no "Where to mine".
-assert.doesNotMatch(_msiteGradesHtml({...d, resource:"Kernite"}), /msite-act-where/);
+const ice = _msiteHeroHtml(pk("White Glaze", "ice"), d, "", false);
+assert.doesNotMatch(ice, /msite-act-cmp/);
+assert.match(ice, /msite-pick" data-res="White Glaze"/);
+// The resource view: no link to itself, and the grade prices instead.
+const det = _msiteHeroHtml(pk("Kernite", "ore"), d, "", true);
+assert.doesNotMatch(det, /msite-pick/);
+assert.match(det, /msite-gstrip/);
 
 // "Compare grades" opens the comparison, not the row's filter.
 const compared = [];

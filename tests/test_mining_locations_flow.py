@@ -1,0 +1,97 @@
+"""Mining → Locations: the ranked options ("what to mine, where, with which
+ship"), exercised in node against the real mining_sites.js."""
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+
+HARNESS = """
+const assert = require("node:assert/strict");
+const body = {innerHTML:"", addEventListener:()=>{}};
+const $ = () => body;
+const document = {querySelectorAll:()=>[]};
+const AUTH = {loggedIn:true};
+const ACTIVE_TAB = "mine";
+const authEsc = s => String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+const fmtNum = String, fmtISK = String;
+const fetch = () => new Promise(()=>{});
+const setTimeout = () => 0, clearTimeout = () => {};
+"""
+
+CHECKS = """
+const lvl = (level, score) => ({level, score, label:level, reasons:["r"]});
+const R = (name, kind, source, isk_m3, isk_h, ship) => ({name, kind, need:kind, source, isk_m3, isk_h, ship, ships:ship?1:0});
+const ore = {i:0, yield:1450, jumps:0}, harv = {i:1, yield:120, jumps:3};
+const P = {name:"Perimeter", region:"The Forge", sec:1.0, space:"high", jumps:1, hs_jumps:1, danger:lvl("afk", 8),
+  resources:[R("Veldspar","ore","belt",10,14500,ore), R("Kernite","ore","anomaly",462,670000,ore), R("Omber","ore","rare",900,1300000,ore)]};
+const A = {name:"Aakari", region:"Lonetrek", sec:0.7, space:"high", jumps:4, hs_jumps:4, danger:lvl("low", 22),
+  resources:[R("Kernite","ore","belt",462,670000,ore), R("White Glaze","ice","ice",182,null,harv)]};
+const T = {name:"Tama", region:"The Citadel", sec:0.3, space:"low", jumps:6, hs_jumps:null, danger:lvl("danger", 62),
+  resources:[R("Veldspar","ore","belt",10,14500,ore)]};
+const d = {fleet:[{name:"Rocky", hull:"Retriever", place:"Jita"}, {name:"Glacier", hull:"Procurer", place:"Perimeter"}],
+  fleet_known:true, how:{}, where:{}, jumps:6, origin:{name:"Jita"},
+  grades:{Veldspar:[{grade:"base", units_per_day:9e7, isk_m3:10, volume:0.1, thin:false}],
+          Kernite:[{grade:"base", units_per_day:3e5, isk_m3:462, volume:1.2, thin:false}],
+          Omber:[{grade:"base", units_per_day:10, isk_m3:900, volume:0.6, thin:true}]}};
+const rows = [P, A, T];
+const names = rank => _msitePicks(d, rows, rank).map(p=>p.name);
+
+// ISK/hour: rare-site Omber pays most but goes last (those sites are often
+// not up); White Glaze has no measured pace, so its fit's yield stands in.
+assert.deepEqual(names("iskh"), ["Kernite", "White Glaze", "Veldspar", "Omber"]);
+const wg = _msitePicks(d, rows, "iskh").find(p=>p.name==="White Glaze");
+assert.equal(wg.iskh, 182*120); assert.equal(wg.basis, "fit");
+assert.equal(wg.ship.name, "Glacier");
+
+// Its recommended place: dependable belts in Aakari beat Perimeter's ore site...
+const k = _msitePicks(d, rows, "iskh")[0];
+assert.equal(k.row.name, "Aakari"); assert.equal(k.source, "belt"); assert.equal(k.places, 2);
+// ...unless you rank by distance, which takes the nearest.
+assert.equal(_msitePicks(d, rows, "near").find(p=>p.name==="Kernite").row.name, "Perimeter");
+// Veldspar's place is the safe one, not low-sec Tama.
+assert.equal(_msitePicks(d, rows, "iskh").find(p=>p.name==="Veldspar").row.name, "Perimeter");
+
+// Other ranks.
+assert.deepEqual(names("value"), ["Kernite", "White Glaze", "Veldspar", "Omber"]);
+assert.deepEqual(names("yield"), ["Kernite", "Veldspar", "White Glaze", "Omber"]);
+assert.deepEqual(names("sells"), ["Kernite", "Veldspar", "White Glaze", "Omber"]);
+assert.equal(_msiteSells("Kernite", d).iskDay, 3e5*462*1.2);
+assert.equal(_msiteSells("White Glaze", d), null);
+assert.deepEqual(names("safe"), ["Veldspar", "Kernite", "White Glaze", "Omber"]);
+
+// The danger filter narrows the places: only Perimeter left, so Kernite's
+// best place is its ore site there.
+const afk = _msitePicks(d, [P], "iskh");
+assert.equal(afk[0].name, "Kernite"); assert.equal(afk[0].source, "anomaly");
+
+// The overview renders the top pick and the options, ranked column marked.
+MINE.view = "sites";
+MSITE.resource = ""; MSITE.rank = "sells"; MSITE.danger = [];
+MSITE.data = {...d, rows, resources:[], pace:{}, zkill:{pending:0}, levels:[]};
+renderMineSites();
+assert.match(body.innerHTML, /Top pick <span class="lg-dimval">· the easiest to sell/);
+assert.match(body.innerHTML, /<b>Kernite<\\/b> in <b>Aakari<\\/b> with <b>Rocky \\(Retriever\\)<\\/b>/);
+assert.match(body.innerHTML, /data-rank="sells"[^>]*>Sells \\/ day ▾<\\/th>/);
+assert.match(body.innerHTML, /class="stats-seg-btn msite-rank active" data-rank="sells"/);
+assert.match(body.innerHTML, /msite-src msite-warn[^>]*>rare site/);
+
+// A saved ranking survives; an unknown one is ignored.
+MSITE.rank = "iskh";
+msiteApplyStored({rank:"safe", sort:"isk"});
+assert.equal(MSITE.rank, "safe");
+msiteApplyStored({rank:"bogus"});
+assert.equal(MSITE.rank, "safe");
+"""
+
+
+def test_locations_flow():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    sources = "\n".join((ROOT / "static" / "js" / n).read_text() for n in ("mining.js", "mining_sites.js"))
+    script = HARNESS + sources + "\n(()=>{\n" + CHECKS + "\n})();"
+    r = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr

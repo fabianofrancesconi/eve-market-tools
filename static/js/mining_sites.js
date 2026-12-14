@@ -225,14 +225,14 @@ function _msiteGradesHtml(d){
   const more=!d.resource && rows.length>8?`<button class="secondary mine-more" id="msite-grades-more">${MSITE.gradesAll?"Show top 8":`Show all ${rows.length}`}</button>`:"";
   return `<section class="stats-card"><div class="stats-card-head"><span class="stats-card-title">Which ore pays best</span>
       <div class="lg-dimval mine-sub msite-cardsub">What each grade actually traded for at Jita (14-day average), per m³; ISK/hour at your measured pace for the best-paying grade with a real market. ? = thin market. Click a price for its trend; "Compare grades" charts them together; "Where to mine" (or the row) lists the systems.</div></div>
-    <table class="ledger-table mine-table msite-gtable"><thead><tr>
+    <div class="stats-table-wrap"><table class="ledger-table mine-table msite-gtable"><thead><tr>
       <th class="lg-item">Resource</th><th class="lg-item" data-tip="ISK per m³ for each grade, from the average price it traded at in Jita over 14 days. Grades don't always sell for more: check here. ? = thin market. ✓ = a grade you've mined">ISK/m³ by grade</th>
       <th class="num" data-tip="Best grade's ISK/m³ × your measured m³/hour for this kind of resource">Your ISK/h</th>
       <th class="lg-item" data-tip="The closest system to Jita that should have it (the safer one on a tie)">Nearest system</th>
       <th class="lg-item" data-tip="The least dangerous system in range that should have it">Safest system</th>
       <th class="num" data-tip="How many systems within ${d.jumps} jumps of Jita should have it; hover a number for the list">Systems</th>
       <th class="lg-item" data-tip="Your ship that mines the most of it per hour as fitted (hull role bonus counted, skills not)">Your best ship</th>
-    </tr></thead><tbody>${body}</tbody></table>${more}</section>`;
+    </tr></thead><tbody>${body}</tbody></table></div>${more}</section>`;
 }
 
 // Leave a picked resource for the all-resources view, restoring the sort it
@@ -327,7 +327,7 @@ function renderMineSites(){
       ${sel.length?`<button class="secondary msite-dg-all">Show all</button>`:""}
       <span class="lg-dimval msite-how" data-tip="Security sets the floor (0.5 high-sec is where gankers work; low and null have no CONCORD). Mining ships killed in the system over the last 7 days (zKillboard) weigh the most; next-door miner kills, ship kills in the last 24h and, outside high-sec, traffic add to it.">How it's scored</span></div>`;
   const th=(k,l,cls,tip)=>`<th class="${cls||""}" data-sort="${k}"${tip?` data-tip="${authEsc(tip)}"`:""}>${l}${MSITE.sort===k?(MSITE.dir<0?" ▾":" ▴"):""}</th>`;
-  const table=rows.length?`<div class="mine-tablewrap-inner"><table class="ledger-table mine-table msite-table">
+  const table=rows.length?`<div class="stats-table-wrap"><table class="ledger-table mine-table msite-table">
       <thead><tr>
         ${th("name","System","lg-item")}
         ${th("sec","Sec","num")}

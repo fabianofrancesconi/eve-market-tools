@@ -897,3 +897,15 @@ def test_frontend_names_nearest_system():
     js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
     assert ">Nearest system</th>" in js and ">Safest system</th>" in js
     assert "_msitePlaceCell(x.f.nearest_place)" in js and "function _msitePlacesTip" in js
+
+
+def test_location_tables_sit_in_card_scroll_wrap():
+    """Both Mining Locations tables sit in .stats-table-wrap like every other
+    Mining card: with no wrapper their sticky header pinned to the whole tab's
+    scroll area and floated over the rows as you scrolled."""
+    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
+    for cls in ("msite-table", "msite-gtable"):
+        assert f'<div class="stats-table-wrap"><table class="ledger-table mine-table {cls}">' in js
+    assert "mine-tablewrap-inner" not in js
+    css = (_ROOT / "static" / "style.css").read_text()
+    assert ".stats-table-wrap { overflow:auto;" in css

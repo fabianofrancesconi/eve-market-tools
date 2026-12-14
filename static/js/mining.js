@@ -268,6 +268,21 @@ function renderMining(){
   _mineDrawChart(kindsPresent);
 }
 
+// Daily rows arrive only for days with mining; fill the calendar gaps with zero
+// days so a category axis keeps time evenly spaced.
+function _mineChartDays(daily){
+  if(!daily.length) return [];
+  const byDate=new Map(daily.map(x=>[x.date,x]));
+  const out=[], DAY=86400000;
+  const t0=Date.parse(daily[0].date+"T00:00:00Z"), t1=Date.parse(daily[daily.length-1].date+"T00:00:00Z");
+  if(!(t1>=t0) || (t1-t0)/DAY>730) return daily;
+  for(let t=t0; t<=t1; t+=DAY){
+    const d=new Date(t).toISOString().slice(0,10);
+    out.push(byDate.get(d)||{date:d, isk:0, m3:0, by_kind:{}});
+  }
+  return out;
+}
+
 function _mineDrawChart(kinds){
   const el=$("#mine-chart"); if(!el || !MINE.data) return;
   if(typeof ApexCharts==="undefined"){
@@ -275,20 +290,33 @@ function _mineDrawChart(kinds){
     return;
   }
   if(!el.clientWidth){ if(_mineChartRetry++<30) requestAnimationFrame(()=>_mineDrawChart(kinds)); return; }
-  const days=MINE.data.daily||[];
+  const days=_mineChartDays(MINE.data.daily||[]);
   const labels=(MINE.data.kind_labels||{});
   const ts=x=>Date.parse(x.date+"T00:00:00Z");
+  const dayLabel=x=>new Date(ts(x)).toLocaleDateString(undefined,{timeZone:"UTC", day:"numeric", month:"short"});
+  // One category per calendar day (gaps filled with zero days): a datetime axis
+  // with only a few days put hourly ticks under day-wide bars and drew the hover
+  // band off to the side of the bar it was describing.
   const opts={
     chart:{type:"bar", stacked:true, height:240, background:"transparent", fontFamily:"inherit",
       toolbar:{show:false}, zoom:{enabled:false}, animations:{enabled:false}},
     theme:{mode:"dark"},
-    series:kinds.map(k=>({name:labels[k]||k, data:days.map(x=>[ts(x), (x.by_kind||{})[k]||0])})),
+    series:kinds.map(k=>({name:labels[k]||k, data:days.map(x=>(x.by_kind||{})[k]||0)})),
     colors:kinds.map(k=>_MINE_KIND_COLOR[k]),
     stroke:{show:true, width:2, colors:[_MINE_INK.surface]},
-    plotOptions:{bar:{columnWidth:days.length>40?"85%":"60%", borderRadius:3,
+    plotOptions:{bar:{columnWidth:days.length>40?"85%":(days.length<6?"40%":"60%"), borderRadius:3,
       borderRadiusApplication:"end", borderRadiusWhenStacked:"last"}},
-    xaxis:{type:"datetime", labels:{datetimeUTC:true, style:{colors:_MINE_INK.axis, fontSize:"10px"}},
-      axisBorder:{color:_MINE_INK.grid}, axisTicks:{color:_MINE_INK.grid}},
+    // Hover: a faint full-column band behind the hovered day (snapped to its
+    // category) plus a slight lighten of the bar. Clicking selects nothing.
+    states:{hover:{filter:{type:"lighten", value:0.06}},
+      active:{allowMultipleDataPointsSelection:false, filter:{type:"none"}}},
+    xaxis:{type:"category", categories:days.map(dayLabel),
+      tickAmount:days.length>14?10:undefined,
+      labels:{rotate:0, hideOverlappingLabels:true, style:{colors:_MINE_INK.axis, fontSize:"10px"}},
+      axisBorder:{color:_MINE_INK.grid}, axisTicks:{color:_MINE_INK.grid},
+      crosshairs:{show:true, width:"tickWidth", position:"back", opacity:1,
+        fill:{type:"solid", color:"rgba(200,216,232,0.05)"}, stroke:{width:0}},
+      tooltip:{enabled:false}},
     yaxis:{forceNiceScale:true, labels:{style:{colors:_MINE_INK.axis, fontSize:"10px"}, formatter:v=>fmtISK(v)}},
     grid:{borderColor:_MINE_INK.grid, strokeDashArray:3},
     dataLabels:{enabled:false},

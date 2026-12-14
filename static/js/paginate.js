@@ -120,6 +120,24 @@ function _pageResize(size){
   paginateAll();
 }
 
+// Whether a DOM change can add, drop or reorder table rows: rows or tables
+// added or removed, or a table section's children changed. Everything else (a
+// chart redrawing its tooltip on every mouse move, a ticking countdown, our own
+// pager) is ignored, so the observer costs nothing while you hover a chart.
+const _PAGE_TAGS = new Set(["TABLE", "TBODY", "THEAD", "TFOOT", "TR"]);
+function _pageHasTable(n){
+  return n.nodeType===1 && (_PAGE_TAGS.has(n.tagName) || (n.firstElementChild && !!n.querySelector("table")));
+}
+function _pageRelevant(r){
+  if(r.type!=="childList") return false;
+  const t = r.target;
+  if(t.nodeType!==1 || (t.closest && t.closest(".tbl-pager, svg"))) return false;
+  if(_PAGE_TAGS.has(t.tagName)) return true;
+  for(const n of r.addedNodes) if(_pageHasTable(n)) return true;
+  for(const n of r.removedNodes) if(_pageHasTable(n)) return true;
+  return false;
+}
+
 (function wirePagination(){
   if(typeof document==="undefined" || !document.addEventListener) return;
   document.addEventListener("click", e => {
@@ -134,11 +152,7 @@ function _pageResize(size){
   const run = () => { queued = false; paginateAll(); };
   new MutationObserver(recs => {
     if(queued) return;
-    // Only DOM that can hold a table row matters; a ticking countdown's text
-    // node or our own pager re-render doesn't.
-    const relevant = recs.some(r => r.type==="childList" && r.target.nodeType===1
-      && !(r.target.closest && r.target.closest(".tbl-pager")));
-    if(!relevant) return;
+    if(!recs.some(_pageRelevant)) return;
     queued = true;
     requestAnimationFrame(run);
   }).observe(document.body || document.documentElement, {childList:true, subtree:true});

@@ -3482,3 +3482,8 @@
   .msite-gstrip-l { margin-right:8px; }
   .ledger-table td.msite-rk { background:rgba(79,195,247,.06); }
   .ledger-table td.msite-rkn { color:var(--dim); width:1%; }
+  .ledger-table td.msite-ores { white-space:normal; min-width:200px; }
+  .msite-gchips { margin-top:4px; display:flex; flex-wrap:wrap; align-items:center; gap:2px 0; }
+  .msite-gchips .msite-gprice { border:1px solid var(--line2); border-radius:4px; padding:0 5px; margin-right:4px; }
+  .msite-gchips .msite-gprice:hover, .msite-gchips .msite-gprice:focus-visible { border-color:var(--cyan2); }
+  .msite-act-sm { padding:0 6px; font-size:11px; line-height:16px; }

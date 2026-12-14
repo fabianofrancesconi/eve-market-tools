@@ -34,7 +34,8 @@ const T = {name:"Tama", region:"The Citadel", sec:0.3, space:"low", jumps:6, hs_
 const d = {fleet:[{name:"Rocky", hull:"Retriever", place:"Jita"}, {name:"Glacier", hull:"Procurer", place:"Perimeter"}],
   fleet_known:true, how:{}, where:{}, jumps:6, origin:{name:"Jita"},
   grades:{Veldspar:[{grade:"base", units_per_day:9e7, isk_m3:10, volume:0.1, thin:false}],
-          Kernite:[{grade:"base", units_per_day:3e5, isk_m3:462, volume:1.2, thin:false}],
+          Kernite:[{type_id:20, name:"Kernite", grade:"base", units_per_day:3e5, isk_m3:462, volume:1.2, thin:false},
+                   {type_id:17452, name:"Kernite II-Grade", grade:"II", units_per_day:0, isk_m3:510, volume:1.2, thin:true}],
           Omber:[{grade:"base", units_per_day:10, isk_m3:900, volume:0.6, thin:true}]}};
 const rows = [P, A, T];
 const names = rank => _msitePicks(d, rows, rank).map(p=>p.name);
@@ -77,6 +78,13 @@ assert.match(body.innerHTML, /<b>Kernite<\\/b> in <b>Aakari<\\/b> with <b>Rocky 
 assert.match(body.innerHTML, /data-rank="sells"[^>]*>Sells \\/ day ▾<\\/th>/);
 assert.match(body.innerHTML, /class="stats-seg-btn msite-rank active" data-rank="sells"/);
 assert.match(body.innerHTML, /msite-src msite-warn[^>]*>rare site/);
+// Each option carries its Jita grade prices (each opens its price history)
+// and, with two or more grades, "Compare".
+const opts = body.innerHTML.slice(body.innerHTML.indexOf("msite-otable"));
+assert.match(opts, /class="msite-gprice msite-gbest"[^>]*data-tid="20" data-name="Kernite"[^>]*>base 462/);
+assert.match(opts, /data-tid="17452"[^>]*>II 510\\?/);
+assert.match(opts, /msite-act-cmp msite-act-sm" data-res="Kernite"/);
+assert.doesNotMatch(opts, /msite-act-cmp msite-act-sm" data-res="Veldspar"/);
 
 // A saved ranking survives; an unknown one is ignored.
 MSITE.rank = "iskh";

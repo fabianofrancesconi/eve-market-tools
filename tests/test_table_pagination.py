@@ -89,6 +89,20 @@ const CSS = fs.readFileSync(process.argv[3], "utf8"), JSRC = fs.readFileSync(pro
       Array.from({length:n}, (_, i) => `<tr><td>b${i}</td></tr>`).join("")}</tbody></table>`; };
     led(11); await tick(); led(11); await tick();
     r.ledgerPagers = document.querySelectorAll("#ledger .tbl-pager").length;
+    // DOM churn that can't touch a table (a chart's tooltip on every mouse
+    // move, a countdown) doesn't rescan the page; a new table does.
+    let scans = 0; const orig = window.paginateAll;
+    window.paginateAll = (...a) => { scans++; return orig(...a); };
+    const junk = document.createElement("div"); document.body.appendChild(junk); await tick();
+    scans = 0;
+    for(let i = 0; i < 5; i++){
+      junk.innerHTML = `<svg><g><text>${i}</text></g></svg><span>${i}</span>`; await tick();
+    }
+    r.idleScans = scans;
+    junk.innerHTML = `<table class="ledger-table"><thead><tr><th>N</th></tr></thead><tbody>${"<tr><td>z</td></tr>".repeat(7)}</tbody></table>`;
+    await tick();
+    r.tableScans = scans; r.newTablePaged = !!junk.querySelector("table").nextElementSibling;
+    window.paginateAll = orig;
     return r;
   });
   console.log(JSON.stringify(out));
@@ -130,3 +144,5 @@ def test_paging_in_browser(tmp_path):
     assert r["fewRows"] is None and r["many"] == "1–5 of 12"
     assert r["orphanRemoved"]
     assert r["ledgerPagers"] == 1
+    assert r["idleScans"] == 0
+    assert r["tableScans"] == 1 and r["newTablePaged"]

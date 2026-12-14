@@ -275,13 +275,16 @@ function _msiteHeroHtml(p, d, why, detail){
 }
 
 // "Jita price by grade": each grade's ISK/m³, clickable for its history.
-function _msiteGradeStrip(name, d){
+// Compact (in the options list), it drops the label and adds "Compare".
+function _msiteGradeStrip(name, d, compact){
   const g=((d.grades||{})[name])||[];
   if(!g.length) return "";
   const best=_msiteBestGrade(g);
-  return `<div class="lg-dimval msite-gstrip msite-grades"><span class="msite-gstrip-l">Jita ISK/m³ by grade:</span>${g.map(v=>v.isk_m3==null
+  const cmp=compact && g.filter(x=>x.type_id && x.volume).length>=2
+    ? `<button class="msite-act msite-act-cmp msite-act-sm" data-res="${authEsc(name)}" data-tip="Chart every grade's Jita price per m³ over time">Compare</button>` : "";
+  return `<div class="lg-dimval msite-grades ${compact?"mine-sub msite-gchips":"msite-gstrip"}">${compact?"":`<span class="msite-gstrip-l">Jita ISK/m³ by grade:</span>`}${g.map(v=>v.isk_m3==null
       ?`<span>${v.grade==="base"?"base":v.grade} —</span>`
-      :`<span class="msite-gprice${v===best?" msite-gbest":""}${v.thin?" msite-thin":""}" role="button" tabindex="0" data-tid="${v.type_id}" data-name="${authEsc(v.name)}" data-tip="${authEsc(_msiteGradeTip(v))}. Click for its Jita price history">${v.grade==="base"?"base":v.grade} ${fmtNum(Math.round(v.isk_m3))}${v.thin?"?":""}${v.mined?" ✓":""}</span>`).join("")}</div>`;
+      :`<span class="msite-gprice${v===best?" msite-gbest":""}${v.thin?" msite-thin":""}" role="button" tabindex="0" data-tid="${v.type_id}" data-name="${authEsc(v.name)}" data-tip="${authEsc(_msiteGradeTip(v))}. Click for its Jita price history">${v.grade==="base"?"base":v.grade} ${fmtNum(Math.round(v.isk_m3))}${v.thin?"?":""}${v.mined?" ✓":""}</span>`).join("")}${cmp}</div>`;
 }
 
 function _msiteRankBar(){
@@ -300,7 +303,7 @@ function _msiteOptionsHtml(picks, d){
     const src=p.avail>0?` <span class="msite-src msite-warn" data-tip="${authEsc(((d.where||{})[p.source])||"")}">${_MSITE_SRC_SHORT[p.source]}</span>`:"";
     return `<tr class="msite-pick" data-res="${authEsc(p.name)}" data-tip="Every place in range with ${authEsc(p.name)}">
       <td class="num msite-rkn">${i+1}</td>
-      <td class="lg-item">${_msiteResName(p.res)}${p.res.mined?` <span class="msite-mined">✓</span>`:""}${src}</td>
+      <td class="lg-item msite-ores">${_msiteResName(p.res)}${p.res.mined?` <span class="msite-mined">✓</span>`:""}${src}${_msiteGradeStrip(p.name, d, true)}</td>
       <td class="lg-item${c("near")}"><b>${authEsc(r.name)}</b> ${_msiteSec(r.sec)}<div class="lg-dimval mine-sub">${_msiteTrip(r)} · ${_MSITE_SRC_SHORT[p.source]||authEsc(p.source)}${p.places>1?` · +${p.places-1} more`:""}</div></td>
       <td class="lg-item">${ship}</td>
       <td class="num${c("iskh")}">${p.iskh!=null?`<b>${fmtISK(p.iskh)}</b>${p.basis==="fit"?`<div class="lg-dimval mine-sub">from fit</div>`:""}`:"—"}</td>
@@ -581,6 +584,22 @@ function _mgSeries(hist, vol, end, days, smooth){
   return out;
 }
 
+// Every grade on the same days, so the shared tooltip reads them all at the
+// hovered day (and the chart has one x to look up per move, not one per
+// grade). A grade with no trade that day shows its last smoothed value, which
+// is still its trailing 7-day average; unsmoothed, the day is a gap.
+function _mgAlign(data, smooth){
+  const xs=[...new Set(data.flatMap(s=>s.map(p=>p[0])))].sort((a,b)=>a-b);
+  return data.map(s=>{
+    const at=new Map(s), first=s.length?s[0][0]:Infinity, last=s.length?s[s.length-1][0]:-Infinity;
+    let prev=null;
+    return xs.map(t=>{
+      if(at.has(t)){ prev=at.get(t); return [t, prev]; }
+      return [t, smooth && t>first && t<last ? prev : null];
+    });
+  });
+}
+
 // Y range for the chart. A few odd trades (2,499 ISK days between 250 ones) can
 // tower over every other line, so the top sits a margin above the 95th
 // percentile of what's drawn; anything higher runs off the chart (the tooltip
@@ -746,7 +765,8 @@ function _mgDraw(tries){
   const shown=_mgShown();
   const end=Math.max(...shown.map(s=>_mgT(s.hist[s.hist.length-1].date)));
   const days=parseInt(MG.range,10)||90;
-  const series=shown.map(s=>({name:_mgLabel(s.x), data:_mgSeries(s.hist, s.x.volume, end, days, MG.smooth)}));
+  const aligned=_mgAlign(shown.map(s=>_mgSeries(s.hist, s.x.volume, end, days, MG.smooth)), MG.smooth);
+  const series=shown.map((s,i)=>({name:_mgLabel(s.x), data:aligned[i]}));
   const dom=_mgDomain(series.map(s=>s.data));
   const note=document.getElementById("mgClipNote");
   if(note) note.textContent=dom.clipped?`A few spikes run off the top; hover for their value`:"";

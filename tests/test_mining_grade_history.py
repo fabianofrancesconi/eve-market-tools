@@ -194,6 +194,14 @@ MG.off = new Set([17452]);
 assert.deepEqual(_mgShown().map(s=>s.x.grade), ["base", "III"]);
 assert.deepEqual(_mgLegendItems().map(s=>[s.x.grade, s.on]), [["base",true],["II",false],["III",true]]);
 
+// Grades share one set of days, so the shared tooltip reads them all. A day a
+// grade didn't trade: its last smoothed value inside its range, else a gap.
+const A = [[1, 10], [3, 30]], B = [[2, 200], [3, 300], [4, 400]];
+assert.deepEqual(_mgAlign([A, B], true), [
+  [[1,10],[2,10],[3,30],[4,null]],
+  [[1,null],[2,200],[3,300],[4,400]]]);
+assert.deepEqual(_mgAlign([A, B], false)[0], [[1,10],[2,null],[3,30],[4,null]]);
+
 // Y axis: a few spikes are capped above the 95th percentile, on round steps.
 const flat = Array.from({length:100}, (_, i)=>[i, 150 + (i % 3) * 100]);   // 150..350
 let dom = _mgDomain([flat]);

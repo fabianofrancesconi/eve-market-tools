@@ -211,7 +211,7 @@ function _msiteGradesHtml(d){
   const limit=MSITE.gradesAll||d.resource?rows.length:8;
   const body=rows.slice(0,limit).map(x=>`<tr class="msite-pick" data-res="${authEsc(x.n)}" data-tip="Show where to mine ${authEsc(x.n)}">
       <td class="lg-item">${_mineKindDot(x.kind)}<b>${authEsc(x.n)}</b></td>
-      <td class="lg-item msite-grades">${x.g.map(v=>`<span class="${v===x.best?"msite-gbest":""}${v.thin?" msite-thin":""}" data-tip="${authEsc(_msiteGradeTip(v))}">${v.grade==="base"?"base":v.grade} ${fmtNum(Math.round(v.isk_m3))}${v.thin?"?":""}${v.mined?" ✓":""}</span>`).join("")}</td>
+      <td class="lg-item msite-grades">${x.g.map(v=>`<span class="msite-gprice${v===x.best?" msite-gbest":""}${v.thin?" msite-thin":""}" role="button" tabindex="0" data-tid="${v.type_id}" data-name="${authEsc(v.name)}" data-tip="${authEsc(_msiteGradeTip(v))}. Click for its Jita price history">${v.grade==="base"?"base":v.grade} ${fmtNum(Math.round(v.isk_m3))}${v.thin?"?":""}${v.mined?" ✓":""}</span>`).join("")}</td>
       <td class="num ${x.iskh&&x.iskh===topIsk?"mine-best":""}">${x.iskh!=null?fmtISK(x.iskh):"—"}</td>
       <td class="lg-item">${_msitePlaceCell(x.f.nearest_place)}</td>
       <td class="lg-item">${x.f.safest&&x.f.nearest_place&&x.f.safest.name===x.f.nearest_place.name
@@ -221,7 +221,7 @@ function _msiteGradesHtml(d){
     </tr>`).join("");
   const more=!d.resource && rows.length>8?`<button class="secondary mine-more" id="msite-grades-more">${MSITE.gradesAll?"Show top 8":`Show all ${rows.length}`}</button>`:"";
   return `<section class="stats-card"><div class="stats-card-head"><span class="stats-card-title">Which ore pays best</span>
-      <div class="lg-dimval mine-sub msite-cardsub">What each grade actually traded for at Jita (14-day average), per m³; ISK/hour at your measured pace for the best-paying grade with a real market. ? = thin market. Click a row to see where to mine it.</div></div>
+      <div class="lg-dimval mine-sub msite-cardsub">What each grade actually traded for at Jita (14-day average), per m³; ISK/hour at your measured pace for the best-paying grade with a real market. ? = thin market. Click a price for its trend, or a row to see where to mine it.</div></div>
     <table class="ledger-table mine-table msite-gtable"><thead><tr>
       <th class="lg-item">Resource</th><th class="lg-item" data-tip="ISK per m³ for each grade, from the average price it traded at in Jita over 14 days. Grades don't always sell for more: check here. ? = thin market. ✓ = a grade you've mined">ISK/m³ by grade</th>
       <th class="num" data-tip="Best grade's ISK/m³ × your measured m³/hour for this kind of resource">Your ISK/h</th>
@@ -230,6 +230,14 @@ function _msiteGradesHtml(d){
       <th class="num" data-tip="How many systems within ${d.jumps} jumps of Jita should have it; hover a number for the list">Systems</th>
       <th class="lg-item" data-tip="Your ship that mines the most of it per hour as fitted (hull role bonus counted, skills not)">Your best ship</th>
     </tr></thead><tbody>${body}</tbody></table>${more}</section>`;
+}
+
+// The price history of one grade at Jita (The Forge), in the shared modal.
+const _MSITE_JITA_REGION=10000002;
+function _msiteOpenGradeHistory(el){
+  const typeId=parseInt(el.dataset.tid,10);
+  if(!typeId || typeof openPriceHistory!=="function") return;
+  openPriceHistory({typeId, regionId:_MSITE_JITA_REGION, name:el.dataset.name||"", hub:"Jita"});
 }
 
 function _msiteOnlyIn(src){
@@ -319,6 +327,11 @@ function renderMineSites(){
 
 (function wireMineSites(){
   const body=$("#mine-body"); if(!body) return;
+  body.addEventListener("keydown", e=>{
+    if(MINE.view!=="sites" || (e.key!=="Enter" && e.key!==" ")) return;
+    const gp=e.target.closest&&e.target.closest(".msite-gprice");
+    if(gp){ e.preventDefault(); _msiteOpenGradeHistory(gp); }
+  });
   body.addEventListener("change", e=>{
     if(MINE.view!=="sites") return;
     const id=e.target.id;
@@ -335,6 +348,10 @@ function renderMineSites(){
       _msiteSave(); renderMineSites(); return;
     }
     if(e.target.closest&&e.target.closest(".msite-dg-all")){ MSITE.danger=[]; _msiteSave(); renderMineSites(); return; }
+    // A grade's price opens its Jita history (checked before the row, which
+    // would otherwise search for the resource).
+    const gp=e.target.closest&&e.target.closest(".msite-gprice");
+    if(gp){ _msiteOpenGradeHistory(gp); return; }
     const pick=e.target.closest&&e.target.closest(".msite-pick");
     if(pick){ MSITE.resource=pick.dataset.res; MSITE.sort="isk"; MSITE.dir=-1; _msiteSave(); msiteLoad(); return; }
     if(e.target.closest&&e.target.closest("#msite-grades-more")){ MSITE.gradesAll=!MSITE.gradesAll; renderMineSites(); return; }

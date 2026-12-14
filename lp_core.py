@@ -32,7 +32,8 @@ TRADE_HUBS = {
     60005686: {"name": "Hek 8-12",     "region_id": 10000042},
 }
 COMPAT_DATE = "2025-08-26"
-USER_AGENT = "eve-market-tools/1.0 (fabiano.francesconi@gmail.com)"
+# Names the app only: no personal contact details go out with ESI requests.
+USER_AGENT = "eve-market-tools (+https://github.com/fabianofrancesconi/eve-market-tools)"
 HEADERS = {
     "X-Compatibility-Date": COMPAT_DATE,
     "User-Agent": USER_AGENT,

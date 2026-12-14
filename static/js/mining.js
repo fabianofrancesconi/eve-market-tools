@@ -357,8 +357,7 @@ function _mineFlowHtml(p){
       <b>${fmtISK(t[k+"_isk"]||0)}</b></span>`).join("");
   const parts=r=>({sold:r.sold_isk, listed:r.listed_isk, transit:r.transit_isk, stored:r.stored_isk,
     lost:r.lost_isk, other:r.other_isk});
-  const rows=(p.types||[]).slice();
-  const shown=MINE.flowAll?rows:rows.slice(0,10);
+  const shown=p.types||[];
   return `<section class="stats-card" id="mine-flow">
     <div class="stats-card-head"><h3>Where it went</h3>
       <span class="stats-card-note">all time, since ${since}: sold at what buyers paid, everything else at Jita sell</span></div>
@@ -398,7 +397,6 @@ function _mineFlowHtml(p){
           transit:r.transit_units, stored:r.stored_units, lost:r.lost_units, other:r.other_units}, r.mined_units)}</td>
       </tr>`;}).join("")}</tbody>
     </table></div>
-    ${rows.length>10?`<button class="secondary mine-more" id="mine-flow-toggle">${MINE.flowAll?"Show top 10":`Show all ${rows.length}`}</button>`:""}
   </section>${_mineSellHtml(p)}${known?_mineWhereHtml(MINE.data.locations||[], MINE.data.status||[]):""}`;
 }
 
@@ -494,7 +492,7 @@ function _mineTypesHtml(types){
 
 function _mineSessionsHtml(sessions){
   if(!sessions.length) return `<div class="sum-none">No timed sessions yet. Time is measured from your next mining onwards.</div>`;
-  const shown=sessions.slice(0,50);
+  const shown=sessions;
   return `<table class="ledger-table stats-table">
     <thead><tr><th>Started</th><th class="lg-item">Character</th><th class="num">Duration</th>
       <th>System</th><th class="num">Volume</th><th class="num">Value</th><th class="num">ISK / h</th><th class="lg-item">Mined</th></tr></thead>
@@ -508,7 +506,7 @@ function _mineSessionsHtml(sessions){
       <td class="num">${_mineRate(s.isk_per_hour)}</td>
       <td class="lg-item lg-dimval">${(s.resources||[]).slice(0,3).map(r=>authEsc(r.name)).join(", ")}${(s.resources||[]).length>3?` +${s.resources.length-3}`:""}</td>
     </tr>`).join("")}</tbody>
-  </table>${sessions.length>shown.length?`<div class="sum-none">Showing the latest ${shown.length} of ${sessions.length} sessions.</div>`:""}`;
+  </table>`;
 }
 
 function _mineCharsHtml(chars){
@@ -523,7 +521,7 @@ function _mineCharsHtml(chars){
 }
 
 function _mineSystemsHtml(systems){
-  const shown=systems.slice(0,15);
+  const shown=systems;
   return `<table class="ledger-table stats-table">
     <thead><tr><th class="lg-item">System</th><th class="num">Volume</th><th class="num">Value</th></tr></thead>
     <tbody>${shown.map(s=>`<tr><td class="lg-item">${authEsc(s.name)}</td>
@@ -774,8 +772,6 @@ function _mineSellHtml(p){
       return;
     }
     if(e.target.closest&&e.target.closest("#mine-relogin")){ if(typeof doLogin==="function") doLogin(); return; }
-    const fl=e.target.closest&&e.target.closest("#mine-flow-toggle");
-    if(fl){ MINE.flowAll=!MINE.flowAll; renderMining(); return; }
     const th=e.target.closest&&e.target.closest(".mine-table th[data-sort]");
     if(th && MINE.data){
       const col=th.dataset.sort;

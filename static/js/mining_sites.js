@@ -211,8 +211,7 @@ function _msiteGradesHtml(d){
     return {n,kind,g,best,iskh,ship,f:fam[n]};
   }).sort((a,b)=>(b.iskh??-1)-(a.iskh??-1) || (b.best?b.best.isk_m3:0)-(a.best?a.best.isk_m3:0));
   const topIsk=rows[0] && rows[0].iskh;
-  const limit=MSITE.gradesAll||d.resource?rows.length:8;
-  const body=rows.slice(0,limit).map(x=>`<tr class="msite-pick" data-res="${authEsc(x.n)}" data-tip="Show where to mine ${authEsc(x.n)}">
+  const body=rows.map(x=>`<tr class="msite-pick" data-res="${authEsc(x.n)}" data-tip="Show where to mine ${authEsc(x.n)}">
       <td class="lg-item">${_mineKindDot(x.kind)}<b>${authEsc(x.n)}</b>${_msiteRowActs(x.n, d)}</td>
       <td class="lg-item msite-grades">${x.g.map(v=>`<span class="msite-gprice${v===x.best?" msite-gbest":""}${v.thin?" msite-thin":""}" role="button" tabindex="0" data-tid="${v.type_id}" data-name="${authEsc(v.name)}" data-tip="${authEsc(_msiteGradeTip(v))}. Click for its Jita price history">${v.grade==="base"?"base":v.grade} ${fmtNum(Math.round(v.isk_m3))}${v.thin?"?":""}${v.mined?" ✓":""}</span>`).join("")}</td>
       <td class="num ${x.iskh&&x.iskh===topIsk?"mine-best":""}">${x.iskh!=null?fmtISK(x.iskh):"—"}</td>
@@ -222,7 +221,6 @@ function _msiteGradesHtml(d){
       <td class="num"><span data-tip="${authEsc(_msitePlacesTip(x.n, x.f))}">${x.f.systems}</span>${_msiteOnlyIn(x.f.sources)}</td>
       <td class="lg-item">${x.ship?`${authEsc(_msiteShipLabel(x.ship.s))}<div class="lg-dimval mine-sub">${_mineM3(x.ship.y)}/h</div>`:(d.fleet_known?`<span class="msite-warn">none fitted</span>`:"—")}</td>
     </tr>`).join("");
-  const more=!d.resource && rows.length>8?`<button class="secondary mine-more" id="msite-grades-more">${MSITE.gradesAll?"Show top 8":`Show all ${rows.length}`}</button>`:"";
   return `<section class="stats-card"><div class="stats-card-head"><span class="stats-card-title">Which ore pays best</span>
       <div class="lg-dimval mine-sub msite-cardsub">What each grade actually traded for at Jita (14-day average), per m³; ISK/hour at your measured pace for the best-paying grade with a real market. ? = thin market. Click a price for its trend; "Compare grades" charts them together; "Where to mine" (or the row) lists the systems.</div></div>
     <div class="stats-table-wrap"><table class="ledger-table mine-table msite-gtable"><thead><tr>
@@ -232,7 +230,7 @@ function _msiteGradesHtml(d){
       <th class="lg-item" data-tip="The least dangerous system in range that should have it">Safest system</th>
       <th class="num" data-tip="How many systems within ${d.jumps} jumps of Jita should have it; hover a number for the list">Systems</th>
       <th class="lg-item" data-tip="Your ship that mines the most of it per hour as fitted (hull role bonus counted, skills not)">Your best ship</th>
-    </tr></thead><tbody>${body}</tbody></table></div>${more}</section>`;
+    </tr></thead><tbody>${body}</tbody></table></div></section>`;
 }
 
 // Leave a picked resource for the all-resources view, restoring the sort it
@@ -386,7 +384,6 @@ function renderMineSites(){
       MSITE.resource=pick.dataset.res; MSITE.sort="isk"; MSITE.dir=-1; _msiteSave(); msiteLoad(); return;
     }
     if(e.target.closest&&e.target.closest("#msite-back")){ _msiteBack(); return; }
-    if(e.target.closest&&e.target.closest("#msite-grades-more")){ MSITE.gradesAll=!MSITE.gradesAll; renderMineSites(); return; }
     const sp=e.target.closest&&e.target.closest(".msite-space");
     if(sp){
       const s=sp.dataset.s, on=MSITE.spaces.includes(s);

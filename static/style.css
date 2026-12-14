@@ -2263,6 +2263,18 @@
   .ledger-table td { padding:8px 12px; border-bottom:1px solid var(--line);
     white-space:nowrap; }
   .ledger-table td.num { text-align:right; }
+  /* Table pagination (paginate.js): rows off the current page, and the pager. */
+  tr.pg-off { display:none !important; }
+  .tbl-pager { display:flex; align-items:center; justify-content:flex-end; gap:4px;
+    padding:8px 2px 4px; font-size:12px; color:var(--dim); font-variant-numeric:tabular-nums; }
+  .tbl-pg-btn { min-width:26px; height:24px; padding:0 6px; border-radius:5px; cursor:pointer;
+    background:var(--panel); color:var(--fg); border:1px solid var(--line2); font:inherit; line-height:1; }
+  .tbl-pg-btn:hover:not(:disabled), .tbl-pg-btn:focus-visible { border-color:var(--cyan2); outline:none; }
+  .tbl-pg-btn:disabled { opacity:.35; cursor:default; }
+  .tbl-pg-info { min-width:96px; text-align:center; color:var(--fg); }
+  .tbl-pg-of { color:var(--dim); }
+  .tbl-pg-size { display:flex; align-items:center; gap:5px; margin-left:12px; }
+  .tbl-pg-sel { padding:2px 4px; font-size:12px; }
   .ledger-table tbody tr { cursor:pointer; transition:background .08s; }
   .ledger-table tbody tr:hover { background:rgba(80,200,255,.07); }
   .ledger-table tbody tr:last-child td { border-bottom:none; }
@@ -3366,7 +3378,6 @@
   .mine-flow-col { width:140px; }
   .mine-dot { display:inline-block; margin-right:8px; vertical-align:middle; }
   .mine-extra { color:var(--yellow); font-size:11px; }
-  .mine-more { margin:8px 0 6px; padding:4px 10px; font-size:12px; }
   .mine-risk { color:#e8904a; font-weight:600; }
   .mine-lost { color:#f06a7a; font-weight:600; }
   .mine-kills { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 14px; font-size:12px;

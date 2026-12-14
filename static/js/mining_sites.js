@@ -323,7 +323,7 @@ function renderMineSites(){
       <div class="stats-head-title">Where to mine
         <span class="stats-head-sub">systems near Jita: what each pays and how risky it is</span></div>
       <button id="msite-refresh" class="secondary mine-refresh" ${MSITE.loading?"disabled":""}
-        data-tip="Check locations, prices, ships and danger again. EVE and killboard cache times still apply.">&#8635; ${MSITE.loading?"Refreshing…":"Refresh"}</button>
+        data-tip="Check locations, prices, ships and danger again. EVE and killboard cache times still apply."><span class="mine-refresh-icon" aria-hidden="true">&#8635;</span> ${MSITE.loading?"Refreshing…":"Refresh"}</button>
     </div>`;
   const ctrls=_msiteControls(d);
   const status=_mineLoadStatus(MSITE, true);

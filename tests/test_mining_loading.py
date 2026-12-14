@@ -66,25 +66,27 @@ def test_initial_load_and_background_refresh_keep_feedback_and_results(sites):
     _run("""
 const first = load();
 assert.equal(state.loading, true);
-assert.match(body.innerHTML, /<progress aria-label=/);
-assert.doesNotMatch(body.innerHTML, /<progress[^>]*value=/);
+assert.match(body.innerHTML, /role="progressbar" aria-label="[^"]+"/);
+assert.doesNotMatch(body.innerHTML, /aria-valuenow=/);
+assert.match(body.innerHTML, /aria-label="Data sources"/);
 assert.match(body.innerHTML, /disabled/);
 assert.match(body.innerHTML, SITES ? /star map/ : /mining ledgers/);
 reply(0); await first;
 assert.equal(state.loading, false);
 assert.match(body.innerHTML, /Last updated/);
-assert.doesNotMatch(body.innerHTML, /<progress|disabled/);
+assert.doesNotMatch(body.innerHTML, /role="progressbar"|disabled/);
 const results = SITES ? /0 systems within 5 jumps/ : /Nothing mined in this range/;
 assert.match(body.innerHTML, results);
 
 const background = load(true);
-assert.match(body.innerHTML, /<progress/);
+assert.match(body.innerHTML, /role="progressbar"/);
+assert.match(body.innerHTML, /mine-load-status is-refresh/);
 assert.match(body.innerHTML, /Showing previous results/);
 assert.match(body.innerHTML, results);
 await load(true);
 assert.equal(pending.length, 2, "background updates must not supersede an active request");
 reply(1); await background;
-assert.doesNotMatch(body.innerHTML, /<progress/);
+assert.doesNotMatch(body.innerHTML, /role="progressbar"/);
 assert.match(body.innerHTML, /Last updated/);
 """, sites)
 
@@ -105,7 +107,7 @@ assert.equal(state.data, sample);
 assert.match(body.innerHTML, /role="alert"/);
 assert.match(body.innerHTML, /upstream &lt;unavailable>/);
 assert.match(body.innerHTML, /Previous results are still shown/);
-assert.doesNotMatch(body.innerHTML, /<progress|disabled/);
+assert.doesNotMatch(body.innerHTML, /role="progressbar"|disabled/);
 
 click(refreshId);
 reply(1);
@@ -129,7 +131,7 @@ await first;
 assert.equal(state.loading, false);
 assert.match(body.innerHTML, /Couldn't load/);
 assert.match(body.innerHTML, /Use Refresh to try again/);
-assert.doesNotMatch(body.innerHTML, /<progress|disabled/);
+assert.doesNotMatch(body.innerHTML, /role="progressbar"|disabled/);
 click(refreshId);
 reply(1);
 await new Promise(resolve=>setImmediate(resolve));
@@ -147,7 +149,7 @@ const current = load();
 reply(0); await old;
 assert.equal(state.loading, true);
 assert.equal(state.data, null);
-assert.match(body.innerHTML, /<progress/);
+assert.match(body.innerHTML, /role="progressbar"/);
 assert.match(pending[1].url, SITES ? /jumps=8/ : /days=90/);
 reply(1); await current;
 assert.equal(state.loading, false);
@@ -165,8 +167,8 @@ assert.match(body.innerHTML, /danger ratings may change/);
 assert.equal(timers.length, 1);
 assert.equal(timers[0].delay, 8000);
 timers[0].fn();
-assert.match(body.innerHTML, /<progress/);
+assert.match(body.innerHTML, /role="progressbar"/);
 reply(1);
 await new Promise(resolve=>setImmediate(resolve));
-assert.doesNotMatch(body.innerHTML, /regions ready|<progress/);
+assert.doesNotMatch(body.innerHTML, /regions ready|role="progressbar"/);
 """, sites=True)

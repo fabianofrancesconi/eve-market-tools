@@ -151,13 +151,23 @@ function _mineLoadStatus(state, sites){
     const detail=sites
       ?"Checking the star map, resource prices, ship fittings and system danger. The first load can take a while."
       :"Reading your characters' mining ledgers, prices, sales and assets. EVE requests can take a while.";
-    return `<div class="mine-load-status" role="status">
-      <div><b>${label}…</b>${state.data?" Showing previous results until this finishes.":""}</div>
-      <progress aria-label="${label}"></progress><div class="lg-dimval">${detail}</div>
+    const sources=sites?["Star map","Market prices","Ship fittings","System danger"]
+      :["Mining ledgers","Market prices","Sales & assets"];
+    return `<div class="mine-load-status${state.data?" is-refresh":""}" role="status">
+      <div class="mine-load-heading">
+        <span class="mine-load-orbit" aria-hidden="true"></span>
+        <div class="mine-load-copy"><div class="mine-load-eyebrow">${sites?"Location finder":"Mining tracker"}</div>
+          <div class="mine-load-title">${label}…</div></div>
+        <span class="mine-load-badge">${state.data?"Updating":"Connecting to EVE"}</span>
+      </div>
+      <div class="mine-load-rail" role="progressbar" aria-label="${label}"><span></span></div>
+      <div class="mine-load-detail">${detail}</div>
+      <div class="mine-load-sources" aria-label="Data sources">${sources.map(s=>`<span>${s}</span>`).join("")}</div>
+      ${state.data?`<div class="mine-load-retained">Showing previous results until this finishes.</div>`:""}
     </div>`;
   }
   if(state.err) return `<div class="mine-banner warn" role="alert">Couldn't ${state.data?"refresh":"load"} ${sites?"locations":"the mining tracker"}: ${authEsc(state.err)}${state.data?" Previous results are still shown.":""} Use Refresh to try again.</div>`;
-  if(state.updated) return `<div class="lg-dimval mine-load-status">Last updated ${authEsc(new Date(state.updated).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}))}. ${sites?"Refresh checks for updates; EVE and killboard cache times still apply.":"EVE updates the mining ledger about every 10 minutes."}</div>`;
+  if(state.updated) return `<div class="mine-update-note"><span class="mine-update-dot" aria-hidden="true"></span><span>Last updated <b>${authEsc(new Date(state.updated).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}))}</b><span class="mine-update-context"> · ${sites?"EVE and killboard cache times still apply.":"EVE updates the mining ledger about every 10 minutes."}</span></span></div>`;
   return "";
 }
 
@@ -175,7 +185,7 @@ function renderMining(){
         <span class="stats-head-sub">what you mined, what it's worth, and how long it took</span></div>
       <div class="mine-ctrls">
         ${_mineSeg("days", _MINE_RANGES, MINE.days)}
-        <button id="mine-refresh" class="secondary mine-refresh" ${MINE.loading?"disabled":""} data-tip="Pull the mining ledger from EVE now (ESI refreshes it about every 10 minutes).">&#8635; ${MINE.loading?"Refreshing…":"Refresh"}</button>
+        <button id="mine-refresh" class="secondary mine-refresh" ${MINE.loading?"disabled":""} data-tip="Pull the mining ledger from EVE now (ESI refreshes it about every 10 minutes)."><span class="mine-refresh-icon" aria-hidden="true">&#8635;</span> ${MINE.loading?"Refreshing…":"Refresh"}</button>
       </div>
     </div>`+_mineLoadStatus(MINE, false);
   if(!d){ body.innerHTML=head; return; }

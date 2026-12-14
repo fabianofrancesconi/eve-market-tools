@@ -3283,10 +3283,64 @@
   .mine-ctrls { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
   .mine-ctrl-label { font-size:11px; font-weight:700; color:var(--dim);
     text-transform:uppercase; letter-spacing:.5px; margin-left:4px; }
-  .mine-refresh { padding:5px 10px; font-size:12px; }
-  .mine-load-status { margin:12px 0; font-size:12px; line-height:1.6; }
-  .mine-load-status progress { display:block; width:100%; height:6px; margin:8px 0;
-    accent-color:var(--cyan); }
+  .mine-refresh { display:inline-flex; align-items:center; justify-content:center; gap:7px;
+    padding:6px 12px; font-size:12px; border-radius:6px; }
+  .mine-refresh-icon { display:inline-block; font-size:17px; line-height:1; }
+  .mine-refresh:disabled { cursor:wait; }
+  .mine-refresh:disabled .mine-refresh-icon { animation:spin 1.5s linear infinite; }
+  .mine-load-status { margin:16px; padding:24px; border:1px solid rgba(79,195,247,.22);
+    border-radius:12px; color:var(--fg); font-size:12px; line-height:1.6;
+    background:radial-gradient(ellipse at top right, rgba(79,195,247,.07), transparent 65%),
+      linear-gradient(135deg, var(--panel2), var(--panel));
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.025), 0 8px 24px rgba(0,0,0,.12); }
+  .mine-load-heading { display:flex; align-items:center; gap:14px; }
+  .mine-load-orbit { position:relative; flex:none; width:40px; height:40px;
+    border:1px solid rgba(79,195,247,.2); border-radius:50%; background:rgba(79,195,247,.05); }
+  .mine-load-orbit::before { content:""; position:absolute; inset:5px; border:2px solid rgba(79,195,247,.12);
+    border-top-color:var(--cyan); border-right-color:var(--cyan2); border-radius:50%;
+    animation:spin 1.8s linear infinite; }
+  .mine-load-orbit::after { content:""; position:absolute; inset:16px; border-radius:50%;
+    background:var(--cyan); box-shadow:0 0 12px rgba(79,195,247,.4); }
+  .mine-load-copy { min-width:0; }
+  .mine-load-eyebrow { color:var(--cyan); font-size:10px; font-weight:600;
+    letter-spacing:1.2px; text-transform:uppercase; }
+  .mine-load-title { margin-top:2px; font-size:17px; font-weight:600; line-height:1.4; }
+  .mine-load-badge { margin-left:auto; padding:3px 9px; border:1px solid rgba(79,195,247,.18);
+    border-radius:20px; color:var(--cyan); background:rgba(79,195,247,.06);
+    font-size:10px; font-weight:500; white-space:nowrap; }
+  .mine-load-rail { position:relative; overflow:hidden; height:5px; margin:22px 0 14px;
+    border-radius:8px; background:rgba(79,195,247,.09); }
+  .mine-load-rail span { position:absolute; inset:0 auto 0 0; width:40%; border-radius:inherit;
+    background:linear-gradient(90deg, transparent, var(--cyan2) 35%, var(--cyan) 70%, transparent);
+    animation:mine-load-sweep 2.4s cubic-bezier(.45,0,.25,1) -.8s infinite; }
+  @keyframes mine-load-sweep { from { transform:translateX(-100%); } to { transform:translateX(350%); } }
+  .mine-load-detail { color:#91a9bd; max-width:76ch; }
+  .mine-load-sources { display:flex; flex-wrap:wrap; gap:6px; margin-top:14px; }
+  .mine-load-sources span { padding:2px 8px; border:1px solid var(--line2); border-radius:4px;
+    color:#91a9bd; background:rgba(8,13,17,.22); font-size:10px; }
+  .mine-load-retained { margin-top:12px; color:var(--dim); font-size:11px; }
+  .mine-load-status.is-refresh { padding:16px 20px; }
+  .mine-load-status.is-refresh .mine-load-title { font-size:14px; }
+  .mine-load-status.is-refresh .mine-load-orbit { width:32px; height:32px; }
+  .mine-load-status.is-refresh .mine-load-orbit::after { inset:12px; }
+  .mine-load-status.is-refresh .mine-load-rail { margin-top:16px; }
+  .mine-load-status.is-refresh .mine-load-sources { display:none; }
+  .mine-update-note { display:flex; align-items:baseline; gap:7px; margin:12px 16px;
+    color:var(--dim); font-size:11px; line-height:1.6; }
+  .mine-update-note b { color:#91a9bd; font-weight:500; }
+  .mine-update-dot { flex:none; width:5px; height:5px; border-radius:50%;
+    background:var(--green2); align-self:center; }
+  @media (max-width:600px) {
+    .mine-load-status, .mine-load-status.is-refresh { padding:16px; }
+    .mine-load-heading { flex-wrap:wrap; gap:10px; }
+    .mine-load-badge { margin-left:0; }
+    .mine-load-title { font-size:15px; }
+    .mine-update-context { display:block; }
+  }
+  @media (prefers-reduced-motion:reduce) {
+    .mine-load-orbit::before, .mine-load-rail span, .mine-refresh:disabled .mine-refresh-icon { animation:none; }
+    .mine-load-rail span { width:100%; opacity:.65; }
+  }
   .mine-banner { display:flex; align-items:center; justify-content:space-between; gap:12px;
     margin:12px 16px 0; padding:10px 14px; border:1px solid var(--accent2); border-radius:8px;
     background:rgba(36,113,200,.12); color:var(--fg); font-size:12.5px; }

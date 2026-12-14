@@ -629,6 +629,22 @@ def grade_of(family, name):
 _GRADE_ORDER = {"0": 0, "base": 1, "II": 2, "III": 3, "IV": 4}
 
 
+def moon_only_grade(family, grade):
+    """True for a grade you won't find in a belt or ore site: ore IV-Grade
+    (the +15% variants, ex-"Stable Veldspar" etc.) only comes out of refinery
+    moon-drill fields, per its own item description. Ice IV-Grade (ex-"Pristine")
+    sits in ordinary ice fields, so it stays."""
+    return grade == "IV" and resource_kind(family) == "ore"
+
+
+def reachable_grades(grades, mined_type_ids=()):
+    """{family: [(type_id, name, grade)]} minus the moon-only grades, which a
+    belt miner can't get at, except one the ledger shows was actually mined."""
+    mined = set(mined_type_ids or ())
+    return {fam: [r for r in rows if r[0] in mined or not moon_only_grade(fam, r[2])]
+            for fam, rows in grades.items()}
+
+
 def grade_sort_key(grade):
     return _GRADE_ORDER.get(grade, 9)
 

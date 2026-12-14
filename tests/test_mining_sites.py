@@ -608,6 +608,31 @@ class TestGrades:
         assert sorted(["IV", "base", "0", "II", "III"], key=ms.grade_sort_key) == \
             ["0", "base", "II", "III", "IV"]
 
+    def test_moon_only_grades_dropped(self):
+        # Ore IV-Grade only comes from moon-drill fields; ice IV-Grade is in ice fields.
+        grades = {"Veldspar": [(1230, "Veldspar", "base"), (17470, "Veldspar II-Grade", "II"),
+                               (46689, "Veldspar IV-Grade", "IV")],
+                  "Dark Ochre": [(1232, "Dark Ochre", "base"), (46675, "Dark Ochre IV-Grade", "IV")],
+                  "White Glaze": [(16265, "White Glaze", "base"),
+                                  (17976, "White Glaze IV-Grade", "IV")]}
+        out = ms.reachable_grades(grades)
+        assert [g for _, _, g in out["Veldspar"]] == ["base", "II"]
+        assert [g for _, _, g in out["Dark Ochre"]] == ["base"]
+        assert [g for _, _, g in out["White Glaze"]] == ["base", "IV"]
+        # ...unless the ledger shows you actually mined it (e.g. a moon field).
+        out = ms.reachable_grades(grades, {46675})
+        assert [g for _, _, g in out["Dark Ochre"]] == ["base", "IV"]
+        assert ms.moon_only_grade("Kernite", "IV") and not ms.moon_only_grade("Kernite", "III")
+
+    def test_sites_endpoint_hides_moon_grades(self, glue, monkeypatch):
+        monkeypatch.setattr(lp_web, "_zkill_losses", lambda rids: ({}, []))
+        monkeypatch.setattr(lp_web, "_mining_grades", lambda fams, types: {
+            "Veldspar": [(1230, "Veldspar", "base"), (46689, "Veldspar IV-Grade", "IV")],
+            "White Glaze": [(16265, "White Glaze", "base"), (17976, "White Glaze IV-Grade", "IV")]})
+        out = lp_web.do_mining_sites({"jumps": ["2"]})
+        assert [g["grade"] for g in out["grades"]["Veldspar"]] == ["base"]
+        assert [g["grade"] for g in out["grades"]["White Glaze"]] == ["base", "IV"]
+
     def test_grades_from_esi_groups(self, monkeypatch, tmp_path):
         monkeypatch.setattr(lp_web, "MINING_GRADES_PATH", tmp_path / "g.json")
         calls = []

@@ -271,50 +271,6 @@ function _msiteFitsAge(d){
     `. EVE refreshes this up to an hour after you refit.`;
 }
 
-// Raw view of what EVE's asset feed says, for when a ship you're sure is
-// fitted doesn't show up: per character when assets were last read, and every
-// fitted ship with its high slots and what each module was taken to mine.
-function _msiteDiagHtml(d){
-  const g=d.fleet_diag||{};
-  if(!(g.chars||[]).length) return "";
-  const t=x=>x?new Date(x*1000).toLocaleString([], {hour:"2-digit", minute:"2-digit", day:"numeric", month:"short"}):"?";
-  const chars=g.chars.map(c=>`<div class="mine-sub">${authEsc(c.name||"?")}: ${c.status==="ok"
-      ?`${fmtNum(c.items)} items, as EVE reported them at ${t(c.as_of)}${c.next?`, next update ${t(c.next)}`:""}${c.err?` <span class="msite-warn">(last refresh failed: ${authEsc(c.err)})</span>`:""}`
-      :`<span class="msite-warn">${authEsc(c.status)}</span>`}</div>`).join("");
-  const fitted=(g.fitted||[]);
-  const rows=fitted.length?`<table class="ledger-table msite-guide-t"><thead><tr><th class="lg-item">Ship</th><th class="lg-item">Pilot</th><th class="lg-item">High slots → read as</th><th class="lg-item">Location</th></tr></thead><tbody>${fitted.map(f=>`<tr>
-      <td class="lg-item"><b>${authEsc(f.ship)}</b>${f.listed?"":` <span class="lg-dimval">(not a listed mining hull)</span>`}</td>
-      <td class="lg-item">${authEsc(f.pilot||"")}</td>
-      <td class="lg-item">${f.hi.map(m=>`${m.count}× ${authEsc(m.name)} <span class="lg-dimval">[${authEsc(m.group||"group unknown")}]</span> → ${m.mines.length?authEsc(m.mines.join(", ")):`<span class="lg-dimval">not mining</span>`}`).join("<br>")}</td>
-      <td class="lg-item lg-dimval">${authEsc(f.where)}</td></tr>`).join("")}</tbody></table>`
-    :`<div class="lg-dimval mine-sub">EVE reports no fitted ships at all.</div>`;
-  return `<details class="msite-guide"><summary>Ship missing? What EVE reports</summary>${chars}${rows}</details>`;
-}
-
-function _msiteFleetHtml(d){
-  const how=d.how||{};
-  const guide=`<details class="msite-guide"><summary>What you need to mine each resource</summary>
-      <table class="ledger-table msite-guide-t"><tbody>${["ore","mercoxit","ice","gas"].filter(k=>how[k]).map(k=>
-        `<tr><td class="lg-item"><b>${authEsc(how[k].label)}</b></td><td class="lg-item">${authEsc(how[k].modules)}</td>
-         <td class="lg-item lg-dimval">skill: ${authEsc(how[k].skill)}</td></tr>`).join("")}</tbody></table>
-      <div class="lg-dimval mine-sub">From the game's fitting rules. Moon ore mines like ore.</div></details>`;
-  const fleet=d.fleet||[];
-  let list;
-  if(!d.fleet_known) list=`<div class="lg-dimval mine-sub">Your hangars aren't readable yet (the characters need the assets permission), so ships aren't matched.</div>`;
-  else if(!fleet.length) list=`<div class="lg-dimval mine-sub">No mining ship in your hangars (Venture, Prospect, Endurance, a mining barge or an exhumer).</div>`;
-  else list=`<table class="ledger-table mine-table msite-fleet"><thead><tr>
-      <th class="lg-item">Ship</th><th class="lg-item">Pilot</th><th class="lg-item">Where</th>
-      <th class="lg-item">Fitted</th><th class="lg-item">Can mine</th></tr></thead><tbody>${fleet.map(s=>`<tr>
-      <td class="lg-item">${s.name?`<b>${authEsc(s.name)}</b><div class="lg-dimval mine-sub">${authEsc(s.hull)}</div>`:`<b>${authEsc(s.hull)}</b>`}</td>
-      <td class="lg-item">${authEsc(s.character_name||"")}</td>
-      <td class="lg-item">${authEsc(s.place)}${s.undocked?` <span class="msite-warn">undocked</span>`:""}</td>
-      <td class="lg-item lg-dimval">${s.modules.length?s.modules.map(m=>`${m.count}× ${authEsc(m.name)}`).join(", "):"no mining modules fitted"}</td>
-      <td class="lg-item">${s.can.length?s.can.map(k=>`<span class="msite-src">${authEsc((how[k]||{}).label||k)}${(s.yield||{})[k]?` ${_mineM3(s.yield[k])}/h`:""}</span>`).join(" "):`<span class="msite-warn">nothing as fitted</span>`}</td>
-    </tr>`).join("")}</tbody></table>`;
-  const age=(d.fleet_known && fleet.length)?`<div class="lg-dimval mine-sub msite-cardsub">${authEsc(_msiteFitsAge(d))}</div>`:"";
-  return `<section class="stats-card msite-fleet-card"><div class="stats-card-head"><span class="stats-card-title">Your mining ships</span>${age}</div>${list}${_msiteDiagHtml(d)}${guide}</section>`;
-}
-
 function renderMineSites(){
   const body=$("#mine-body"); if(!body) return;
   _mineDestroyChart();
@@ -357,7 +313,7 @@ function renderMineSites(){
   const note=`<div class="lg-dimval msite-note">What each system holds is predicted from EVE University's spawn rules
       (belts by security and empire, the empire ice-field list, Agency ore sites); the Agency itself has no API, so check it in game
       for live sites. ✓ = you've mined it there. Gas and moon ore show only where your ledger has them.</div>`;
-  body.innerHTML=head+ctrls+status+_msiteStatus(d)+_msiteGradesHtml(d)+_msiteFleetHtml(d)+legend+
+  body.innerHTML=head+ctrls+status+_msiteStatus(d)+_msiteGradesHtml(d)+legend+
     `<section class="stats-card"><div class="stats-card-head"><span class="stats-card-title">${rows.length} system${rows.length===1?"":"s"} within ${d.jumps} jump${d.jumps===1?"":"s"} of ${authEsc(d.origin.name)}</span></div>${table}</section>`+note;
 }
 

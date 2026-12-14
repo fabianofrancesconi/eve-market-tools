@@ -172,3 +172,35 @@ reply(1);
 await new Promise(resolve=>setImmediate(resolve));
 assert.doesNotMatch(body.innerHTML, /regions ready|role="progressbar"/);
 """, sites=True)
+
+
+def test_locations_keep_resource_ship_recommendations_without_standalone_fleet():
+    _run("""
+const place={name:"Perimeter", jumps:1, level:"low", label:"Low danger"};
+MSITE.data={...sample,
+  fleet_known:true,
+  fleet:[
+    {name:"Ore Runner", hull:"Venture", character_name:"Miner", place:"Jita",
+     yield:{ore:3200}, modules:[{name:"Miner I", count:2}], can:["ore"]},
+    {name:"Idle ship", hull:"Retriever", place:"Jita", modules:[], can:[]}
+  ],
+  how:{ore:{short:"mining laser", modules:"Miner I", skill:"Mining"}},
+  resources:[{name:"Veldspar", kind:"ore"}],
+  grades:{Veldspar:[{name:"Veldspar", grade:"base", isk_m3:10}]},
+  families:{Veldspar:{systems:1, nearest_place:place, safest:place}},
+  pace:{ore:3200},
+  rows:[{name:"Perimeter", region:"The Forge", sec:0.9, space:"high",
+    jumps:1, hs_jumps:1, best:"Veldspar", isk_m3:10, isk_h:32000,
+    danger:{level:"low", label:"Low danger", score:8, reasons:["High security"]},
+    resources:[{name:"Veldspar", kind:"ore", need:"ore", source:"belt",
+      ship:{i:0, yield:3200, jumps:2}, ships:1}]}]
+};
+render();
+assert.doesNotMatch(body.innerHTML, /Your mining ships|msite-fleet|Ship missing|Idle ship/);
+assert.match(body.innerHTML, /Which ore pays best/);
+assert.match(body.innerHTML, /Your best ship/);
+assert.match(body.innerHTML, /Best ship: <b>Ore Runner \\(Venture\\)<\\/b>/);
+assert.match(body.innerHTML, /2 jumps away/);
+assert.match(body.innerHTML, /Needs: mining laser/);
+assert.match(body.innerHTML, /1 system within 5 jumps/);
+""", sites=True)

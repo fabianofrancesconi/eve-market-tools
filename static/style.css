@@ -3413,10 +3413,6 @@
   .msite-where { color:var(--fg, #c8d8e8); }
   .msite-have { color:var(--green2); }
   .msite-also i { font-style:normal; color:var(--dim); text-transform:uppercase; font-size:10px; letter-spacing:.03em; margin-right:3px; }
-  .msite-guide { margin:8px 14px 10px; font-size:12px; }
-  .msite-guide summary { cursor:pointer; color:var(--cyan); }
-  .ledger-table.msite-guide-t td { white-space:normal; padding:4px 8px; }
-  .msite-fleet-card { margin-bottom:12px; }
   .msite-cardsub { flex-basis:100%; margin-top:2px; }
   .msite-pick { cursor:pointer; }
   .msite-pick:hover td { background:rgba(79,195,247,.06); }

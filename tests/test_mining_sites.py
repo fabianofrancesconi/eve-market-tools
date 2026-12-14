@@ -506,8 +506,7 @@ def test_sites_endpoint_sends_guidance(glue, monkeypatch):
 
 def test_frontend_shows_where_and_needs():
     js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
-    for needle in ("function _msiteNeedHtml", "function _msiteFleetHtml", "Your mining ships",
-                   "What you need to mine each resource", "None of your ships is fitted for it",
+    for needle in ("function _msiteNeedHtml", "None of your ships is fitted for it",
                    "function _msiteBestShip", "Which ore pays best", "function _msiteTopGrade"):
         assert needle in js
 
@@ -877,11 +876,6 @@ def test_fleet_diag_reports_chars_and_fits(monkeypatch):
     assert retr["listed"] and retr["hi"] == [{"name": "Ice Harvester I", "type_id": 16278,
                                               "group": "Strip Miner", "count": 2,
                                               "mines": ["ice"]}]
-
-
-def test_frontend_has_fleet_diag():
-    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
-    assert "function _msiteDiagHtml" in js and "What EVE reports" in js
 
 
 def test_mining_mode_bar_matches_industry():

@@ -37,6 +37,15 @@ assert.match(html, /class="msite-gprice msite-gbest"[^>]*data-tid="20" data-name
 assert.match(html, /data-tid="17452" data-name="Luminous Kernite"/);
 assert.match(html, /Click for its Jita price history/);
 
+// A moon-only grade is shown, dimmed and explained, but never the best one
+// even when it pays more.
+const moon = {grades:{Kernite:[...d.grades.Kernite,
+  {type_id:46683, name:"Kernite IV-Grade", grade:"IV", isk_m3:900, units_per_day:3e6, thin:false, basis:"traded", moon_only:true}]}};
+const mh = _msiteGradeStrip("Kernite", moon);
+assert.match(mh, /class="msite-gprice msite-gbest"[^>]*data-tid="20"/);
+assert.match(mh, /class="msite-gprice msite-moon" [^>]*data-tid="46683"[^>]*data-tip="Moon fields only: IV-Grade ore spawns only in the asteroid fields/);
+assert.equal(_msiteBestGrade(moon.grades.Kernite).grade, "base");
+
 // Clicking a price opens its history and does NOT pick the row.
 const el = {dataset:{tid:"17452", name:"Luminous Kernite"}};
 const row = {dataset:{res:"Kernite"}};

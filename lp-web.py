@@ -12,7 +12,7 @@ Three apps in one local server:
     python lp-web.py            # opens http://localhost:8765
     python lp-web.py --port 9000 --no-browser
 """
-__version__ = "1.165.3"
+__version__ = "1.165.4"
 
 import argparse
 import base64
@@ -4315,8 +4315,7 @@ def do_mining_sites(q):
     for by_name in evidence.values():
         for name, e in by_name.items():
             names.setdefault(name, e["type_id"])
-    grades = mining_sites.reachable_grades(
-        _mining_grades(mining_sites.RESOURCE_IDS, types), ledger_types)
+    grades = _mining_grades(mining_sites.RESOURCE_IDS, types)
     grade_ids = {tid for rows_ in grades.values() for tid, _, _ in rows_}
     traded = _mining_traded_prices(set(names.values()) | grade_ids)
     prices = {tid: v["price"] for tid, v in traded.items()}
@@ -4353,7 +4352,12 @@ def do_mining_sites(q):
                            "units_per_day": (traded.get(tid) or {}).get("units_per_day"),
                            "thin": (traded.get(tid) or {}).get("thin", True),
                            "basis": (traded.get(tid) or {}).get("basis"),
-                           "mined": tid in mined_types} for tid, nm, g in rows_]
+                           "mined": tid in mined_types,
+                           # Moon-drill fields only, so not a rock to go looking
+                           # for, unless the ledger shows you did mine it.
+                           "moon_only": (mining_sites.moon_only_grade(fam, g)
+                                         and tid not in mined_types)}
+                          for tid, nm, g in rows_]
     families = mining_sites.family_presence(every)
     mining_sites.attach_best_ships(found, fleet, world["adj"])
     return {

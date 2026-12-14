@@ -284,7 +284,7 @@ function _msiteGradeStrip(name, d, compact){
     ? `<button class="msite-act msite-act-cmp msite-act-sm" data-res="${authEsc(name)}" data-tip="Chart every grade's Jita price per m³ over time">Compare</button>` : "";
   return `<div class="lg-dimval msite-grades ${compact?"mine-sub msite-gchips":"msite-gstrip"}">${compact?"":`<span class="msite-gstrip-l">Jita ISK/m³ by grade:</span>`}${g.map(v=>v.isk_m3==null
       ?`<span>${v.grade==="base"?"base":v.grade} —</span>`
-      :`<span class="msite-gprice${v===best?" msite-gbest":""}${v.thin?" msite-thin":""}" role="button" tabindex="0" data-tid="${v.type_id}" data-name="${authEsc(v.name)}" data-tip="${authEsc(_msiteGradeTip(v))}. Click for its Jita price history">${v.grade==="base"?"base":v.grade} ${fmtNum(Math.round(v.isk_m3))}${v.thin?"?":""}${v.mined?" ✓":""}</span>`).join("")}${cmp}</div>`;
+      :`<span class="msite-gprice${v===best?" msite-gbest":""}${v.thin?" msite-thin":""}${v.moon_only?" msite-moon":""}" role="button" tabindex="0" data-tid="${v.type_id}" data-name="${authEsc(v.name)}" data-tip="${authEsc(_msiteGradeTip(v))}. Click for its Jita price history">${v.grade==="base"?"base":v.grade} ${fmtNum(Math.round(v.isk_m3))}${v.thin?"?":""}${v.mined?" ✓":""}</span>`).join("")}${cmp}</div>`;
 }
 
 function _msiteRankBar(){
@@ -362,9 +362,10 @@ function _msiteTopGrade(res){
   return `<div class="lg-dimval mine-sub" data-tip="${authEsc(top.name)} trades for more per m³; belts mix grades, so mine the best rock you can see">${top.grade}: ${fmtNum(Math.round(top.isk_m3))}</div>`;
 }
 // The grade that pays most per m³ among those with a real market (thin ones
-// only if nothing else trades).
+// only if nothing else trades). Moon-only grades never count: you won't find
+// that rock in a belt.
 function _msiteBestGrade(g){
-  const priced=(g||[]).filter(x=>x.isk_m3!=null);
+  const priced=(g||[]).filter(x=>x.isk_m3!=null && !x.moon_only);
   const liquid=priced.filter(x=>!x.thin);
   return (liquid.length?liquid:priced).sort((a,b)=>b.isk_m3-a.isk_m3)[0];
 }
@@ -394,7 +395,8 @@ function _msiteOpenGradeHistory(el){
 function _msiteGradeTip(v){
   const per=v.units_per_day?`${fmtNum(Math.round(v.units_per_day))} units/day`:"no trades";
   const basis=v.basis==="traded"?"average traded price over 14 days":"lowest sell order (nothing traded)";
-  return `${v.name}: ${fmtNum(Math.round(v.isk_m3))} ISK/m³, ${basis}, ${per}`+
+  return (v.moon_only?`Moon fields only: ${v.grade}-Grade ore spawns only in the asteroid fields a corporation's refinery cracks off a moon, never in belts or ore sites. Shown for its price, not as a rock to look for. `:"")+
+    `${v.name}: ${fmtNum(Math.round(v.isk_m3))} ISK/m³, ${basis}, ${per}`+
     (v.thin?". Thin market: hard to sell much at this price":"")+(v.mined?". You've mined this grade":"");
 }
 

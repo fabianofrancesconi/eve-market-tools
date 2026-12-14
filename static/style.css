@@ -3457,6 +3457,7 @@
   .msite-grades span.msite-gbest { color:var(--fg, #c8d8e8); font-weight:700; }
   .ledger-table td.msite-grades { white-space:normal; }
   .msite-grades span.msite-thin { opacity:.55; }
+  .msite-grades span.msite-moon { opacity:.55; font-style:italic; border-style:dashed; }
   .msite-grades span.msite-gprice { cursor:pointer; border-bottom:1px dotted transparent; }
   .msite-grades span.msite-gprice:hover,
   .msite-grades span.msite-gprice:focus-visible { border-bottom-color:currentColor; color:var(--fg, #c8d8e8); opacity:1; outline:none; }

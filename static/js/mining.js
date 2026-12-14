@@ -74,19 +74,24 @@ function mineOnEnterTab(){
 function mineOnLivePush(){ if(ACTIVE_TAB==="mine" && AUTH.loggedIn && MINE.view!=="sites") loadMining(false, true); }
 
 async function loadMining(refresh, quiet){
+  if(quiet && MINE.loading) return;
   const seq=++MINE.seq;
-  if(!quiet){ MINE.loading=true; renderMining(); }
+  MINE.loading=true;
+  MINE.err=null;
+  renderMining();
   const qs=new URLSearchParams({days:MINE.days});
   if(refresh) qs.set("refresh","1");
   let data=null, err=null;
   try{
     const r=await fetch("/api/mining/summary?"+qs.toString());
+    if(!r.ok) throw new Error("HTTP "+r.status);
     data=await r.json();
     if(data && data.error){ err=data.error; data=null; }
   }catch(e){ err="Couldn't reach the server."; }
   if(seq!==MINE.seq) return;            // a newer request superseded this one
   MINE.loading=false;
-  if(data){ MINE.data=data; MINE.err=null; } else if(!MINE.data){ MINE.err=err; }
+  if(data){ MINE.data=data; MINE.updated=Date.now(); MINE.err=null; }
+  else { MINE.err=err||"The server returned no data."; }
   if(ACTIVE_TAB==="mine" && MINE.view!=="sites") renderMining();
 }
 
@@ -140,6 +145,22 @@ function _mineSeg(group, opts, cur){
 // ── render ───────────────────────────────────────────────────────────────────
 function _mineDestroyChart(){ if(_mineChart){ try{ _mineChart.destroy(); }catch(_){} _mineChart=null; } }
 
+function _mineLoadStatus(state, sites){
+  if(state.loading){
+    const label=sites?"Finding mining locations":"Loading mining tracker";
+    const detail=sites
+      ?"Checking the star map, resource prices, ship fittings and system danger. The first load can take a while."
+      :"Reading your characters' mining ledgers, prices, sales and assets. EVE requests can take a while.";
+    return `<div class="mine-load-status" role="status">
+      <div><b>${label}…</b>${state.data?" Showing previous results until this finishes.":""}</div>
+      <progress aria-label="${label}"></progress><div class="lg-dimval">${detail}</div>
+    </div>`;
+  }
+  if(state.err) return `<div class="mine-banner warn" role="alert">Couldn't ${state.data?"refresh":"load"} ${sites?"locations":"the mining tracker"}: ${authEsc(state.err)}${state.data?" Previous results are still shown.":""} Use Refresh to try again.</div>`;
+  if(state.updated) return `<div class="lg-dimval mine-load-status">Last updated ${authEsc(new Date(state.updated).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}))}. ${sites?"Refresh checks for updates; EVE and killboard cache times still apply.":"EVE updates the mining ledger about every 10 minutes."}</div>`;
+  return "";
+}
+
 function renderMining(){
   const body=$("#mine-body"); if(!body) return;
   _mineDestroyChart();
@@ -154,11 +175,10 @@ function renderMining(){
         <span class="stats-head-sub">what you mined, what it's worth, and how long it took</span></div>
       <div class="mine-ctrls">
         ${_mineSeg("days", _MINE_RANGES, MINE.days)}
-        <button id="mine-refresh" class="secondary mine-refresh" data-tip="Pull the mining ledger from EVE now (ESI refreshes it about every 10 minutes).">&#8635; Refresh</button>
+        <button id="mine-refresh" class="secondary mine-refresh" ${MINE.loading?"disabled":""} data-tip="Pull the mining ledger from EVE now (ESI refreshes it about every 10 minutes).">&#8635; ${MINE.loading?"Refreshing…":"Refresh"}</button>
       </div>
-    </div>`;
-  if(MINE.loading && !d){ body.innerHTML=head+`<div class="sum-loading">Loading mining ledger…</div>`; return; }
-  if(!d){ body.innerHTML=head+`<div class="sum-empty-note">Couldn't load mining data${MINE.err?`: ${authEsc(MINE.err)}`:""}.</div>`; return; }
+    </div>`+_mineLoadStatus(MINE, false);
+  if(!d){ body.innerHTML=head; return; }
 
   const missing=(d.status||[]).filter(s=>!s.has_scope);
   const banner=missing.length?`<div class="mine-banner">

@@ -41,20 +41,25 @@ function _msiteSave(){
 }
 
 async function msiteLoad(quiet){
+  if(quiet && MSITE.loading) return;
   const seq=++MSITE.seq;
   clearTimeout(MSITE.timer);
-  if(!quiet){ MSITE.loading=true; renderMineSites(); }
+  MSITE.loading=true;
+  MSITE.err=null;
+  renderMineSites();
   const qs=new URLSearchParams({jumps:String(MSITE.jumps), space:MSITE.spaces.join(",")});
   if(MSITE.resource) qs.set("resource", MSITE.resource);
   let data=null, err=null;
   try{
     const r=await fetch("/api/mining/sites?"+qs.toString());
+    if(!r.ok) throw new Error("HTTP "+r.status);
     data=await r.json();
     if(data && data.error){ err=data.error; data=null; }
   }catch(e){ err="Couldn't reach the server."; }
   if(seq!==MSITE.seq) return;
   MSITE.loading=false;
-  if(data){ MSITE.data=data; MSITE.err=null; } else { MSITE.err=err; }
+  if(data){ MSITE.data=data; MSITE.updated=Date.now(); MSITE.err=null; }
+  else { MSITE.err=err||"The server returned no data."; }
   if(ACTIVE_TAB==="mine" && MINE.view==="sites") renderMineSites();
   // Kill data for some regions still loading on the server: check back soon.
   if(data && data.zkill && data.zkill.pending>0)
@@ -130,7 +135,7 @@ function _msiteStatus(d){
   const paceTxt=Object.keys(pace).map(k=>`${(_MSITE_KIND[k]||k)} ${_mineM3(pace[k])}/h`).join(", ");
   bits.push(paceTxt?`Your measured pace: ${paceTxt}`:"No measured pace yet: ISK/hour appears once the tracker has timed some of your mining");
   const z=d.zkill||{};
-  if(z.pending) bits.push(`<span class="msite-loading">loading mining-ship kills for ${z.pending} of ${z.regions} regions…</span>`);
+  if(z.pending) bits.push(`<span class="msite-loading" role="status">Loading mining-ship kills: ${z.regions-z.pending} of ${z.regions} regions ready; danger ratings may change. Updates automatically.</span>`);
   bits.push(d.stats_hours>=24 ? "ship kills: last 24h" :
     `ship kills: ${d.stats_hours||0}h sampled so far (builds up to 24h)`);
   return `<div class="lg-dimval msite-status">${bits.join(" · ")}</div>`;
@@ -317,10 +322,12 @@ function renderMineSites(){
   const head=`<div class="stats-head">
       <div class="stats-head-title">Where to mine
         <span class="stats-head-sub">systems near Jita: what each pays and how risky it is</span></div>
+      <button id="msite-refresh" class="secondary mine-refresh" ${MSITE.loading?"disabled":""}
+        data-tip="Check locations, prices, ships and danger again. EVE and killboard cache times still apply.">&#8635; ${MSITE.loading?"Refreshing…":"Refresh"}</button>
     </div>`;
   const ctrls=_msiteControls(d);
-  if(MSITE.loading && !d){ body.innerHTML=head+ctrls+`<div class="sum-loading">Finding systems… (the first load fetches the star map)</div>`; return; }
-  if(!d){ body.innerHTML=head+ctrls+`<div class="sum-empty-note">Couldn't load locations${MSITE.err?`: ${authEsc(MSITE.err)}`:""}.</div>`; return; }
+  const status=_mineLoadStatus(MSITE, true);
+  if(!d){ body.innerHTML=head+ctrls+status; return; }
 
   const all=d.rows||[];
   const sel=MSITE.danger.filter(k=>(d.levels||[]).some(l=>l.key===k));
@@ -350,7 +357,7 @@ function renderMineSites(){
   const note=`<div class="lg-dimval msite-note">What each system holds is predicted from EVE University's spawn rules
       (belts by security and empire, the empire ice-field list, Agency ore sites); the Agency itself has no API, so check it in game
       for live sites. ✓ = you've mined it there. Gas and moon ore show only where your ledger has them.</div>`;
-  body.innerHTML=head+ctrls+_msiteStatus(d)+_msiteGradesHtml(d)+_msiteFleetHtml(d)+legend+
+  body.innerHTML=head+ctrls+status+_msiteStatus(d)+_msiteGradesHtml(d)+_msiteFleetHtml(d)+legend+
     `<section class="stats-card"><div class="stats-card-head"><span class="stats-card-title">${rows.length} system${rows.length===1?"":"s"} within ${d.jumps} jump${d.jumps===1?"":"s"} of ${authEsc(d.origin.name)}</span></div>${table}</section>`+note;
 }
 
@@ -364,6 +371,7 @@ function renderMineSites(){
   });
   body.addEventListener("click", e=>{
     if(MINE.view!=="sites") return;
+    if(e.target.closest&&e.target.closest("#msite-refresh")){ msiteLoad(); return; }
     const lv=e.target.closest&&e.target.closest(".msite-dgf");
     if(lv){
       const k=lv.dataset.lv;

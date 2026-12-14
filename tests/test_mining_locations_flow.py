@@ -71,13 +71,15 @@ assert.equal(afk[0].name, "Kernite"); assert.equal(afk[0].source, "anomaly");
 // The overview renders the top pick and the options, ranked column marked.
 MINE.view = "sites";
 MSITE.resource = ""; MSITE.rank = "sells"; MSITE.danger = [];
-MSITE.data = {...d, rows, resources:[], pace:{}, zkill:{pending:0}, levels:[]};
+MSITE.data = {...d, rows, resources:[], pace:{}, zkill:{pending:0}, levels:[], where:{rare:"Agency ore sites, never the belts"}};
 renderMineSites();
 assert.match(body.innerHTML, /Top pick <span class="lg-dimval">· the easiest to sell/);
 assert.match(body.innerHTML, /<b>Kernite<\\/b> in <b>Aakari<\\/b> with <b>Rocky \\(Retriever\\)<\\/b>/);
 assert.match(body.innerHTML, /data-rank="sells"[^>]*>Sells \\/ day ▾<\\/th>/);
 assert.match(body.innerHTML, /class="stats-seg-btn msite-rank active" data-rank="sells"/);
-assert.match(body.innerHTML, /msite-src msite-warn[^>]*>rare site/);
+assert.match(body.innerHTML, /msite-src msite-warn" data-tip="Agency ore sites, never the belts">rare site/);
+// ...and so does the "Best place" line's "rare site", which had no tooltip.
+assert.match(body.innerHTML, /mine-sub">[^<]*· <span data-tip="Agency ore sites, never the belts">rare site<\\/span>/);
 // Each option carries its Jita grade prices (each opens its price history)
 // and, with two or more grades, "Compare".
 const opts = body.innerHTML.slice(body.innerHTML.indexOf("msite-otable"));

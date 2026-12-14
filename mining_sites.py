@@ -469,9 +469,16 @@ HOW_TO = {
 WHERE = {
     "belt": "Asteroid belts: always in the system. Warp to them from the Overview or the "
             "system's belt list in People & Places; they refill after downtime.",
-    "anomaly": "An ore site (cosmic anomaly) that spawns in systems like this. Find a live one "
-               "in the Agency (Alt+A) or the probe scanner; no probes needed.",
-    "rare": "A rare ore site: often not up. Check the Agency or the probe scanner.",
+    "anomaly": "An ore site (cosmic anomaly) that spawns in systems like this, not one of the "
+               "system's permanent asteroid belts: it won't be in the Overview's belt list. "
+               "Find a live one in the Agency (Alt+A) > Resource Harvesting > Ore Sites, or "
+               "the probe scanner's anomaly list; no probes needed, warp straight to it. "
+               "Not listed there = not up right now.",
+    "rare": "A rare ore site (cosmic anomaly): this system can spawn it, but it's often not "
+            "up. It's never in the system's permanent asteroid belts, so don't look for it "
+            "in the Overview's belt list. Check the Agency (Alt+A) > Resource Harvesting > "
+            "Ore Sites, or the probe scanner's anomaly list; no probes needed, warp straight "
+            "to it. Not listed there = not up right now: mine the belts and check back later.",
     "ice": "An ice field (cosmic anomaly) in this system. It shows in the probe scanner and "
            "the Agency; no probes needed. Respawns 6 hours after it's mined out.",
     "mined": "You mined it here (your mining ledger), though the spawn rules don't predict it.",

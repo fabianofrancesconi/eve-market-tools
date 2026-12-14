@@ -304,7 +304,7 @@ function _msiteOptionsHtml(picks, d){
     return `<tr class="msite-pick" data-res="${authEsc(p.name)}" data-tip="Every place in range with ${authEsc(p.name)}">
       <td class="num msite-rkn">${i+1}</td>
       <td class="lg-item msite-ores">${_msiteResName(p.res)}${p.res.mined?` <span class="msite-mined">✓</span>`:""}${src}${_msiteGradeStrip(p.name, d, true)}</td>
-      <td class="lg-item${c("near")}"><b>${authEsc(r.name)}</b> ${_msiteSec(r.sec)}<div class="lg-dimval mine-sub">${_msiteTrip(r)} · ${_MSITE_SRC_SHORT[p.source]||authEsc(p.source)}${p.places>1?` · +${p.places-1} more`:""}</div></td>
+      <td class="lg-item${c("near")}"><b>${authEsc(r.name)}</b> ${_msiteSec(r.sec)}<div class="lg-dimval mine-sub">${_msiteTrip(r)} · <span data-tip="${authEsc(((d.where||{})[p.source])||"")}">${_MSITE_SRC_SHORT[p.source]||authEsc(p.source)}</span>${p.places>1?` · +${p.places-1} more`:""}</div></td>
       <td class="lg-item">${ship}</td>
       <td class="num${c("iskh")}">${p.iskh!=null?`<b>${fmtISK(p.iskh)}</b>${p.basis==="fit"?`<div class="lg-dimval mine-sub">from fit</div>`:""}`:"—"}</td>
       <td class="num${c("value")}">${p.isk_m3!=null?fmtNum(Math.round(p.isk_m3)):"—"}</td>

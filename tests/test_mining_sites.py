@@ -414,6 +414,11 @@ class TestRequirements:
         assert set(ms.HOW_TO) == {"ore", "mercoxit", "ice", "gas"}
         assert "Venture can't mine ice" in ms.HOW_TO["ice"]["modules"]
         assert set(ms.WHERE) == {"belt", "anomaly", "rare", "ice", "mined"}
+        # Sites aren't belts: say where to look in game and what "not listed" means.
+        for k in ("anomaly", "rare"):
+            assert "permanent asteroid belts" in ms.WHERE[k]
+            assert "Resource Harvesting > Ore Sites" in ms.WHERE[k]
+            assert "not up right now" in ms.WHERE[k]
 
     def test_find_sites_tags_need(self):
         rows, _ = ms.find_sites(WORLD, JITA, 1, ALL, resource="White Glaze")

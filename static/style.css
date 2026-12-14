@@ -3413,7 +3413,7 @@
   .ph-table td .neg { color:var(--red); }
   .msite-status { font-size:12px; margin:0 0 8px; }
   .msite-loading { color:var(--yellow); }
-  .msite-legend { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0 0 10px; font-size:12px; }
+  .msite-legend { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:14px 0 0; font-size:12px; }
   .msite-dg { display:inline-block; padding:2px 8px; border-radius:5px; font-size:12px; font-weight:600;
     border:1px solid var(--line2); white-space:nowrap; }
   .msite-dg b { font-weight:700; margin-left:3px; opacity:.85; }

@@ -909,3 +909,11 @@ def test_location_tables_sit_in_card_scroll_wrap():
     assert "mine-tablewrap-inner" not in js
     css = (_ROOT / "static" / "style.css").read_text()
     assert ".stats-table-wrap { overflow:auto;" in css
+
+
+def test_danger_legend_clears_card_above():
+    """The danger legend sits between two cards; with no top margin it
+    touched the bottom of "Which ore pays best"."""
+    css = (_ROOT / "static" / "style.css").read_text()
+    rule = next(l for l in css.splitlines() if l.strip().startswith(".msite-legend {"))
+    assert "margin:14px 0 0;" in rule

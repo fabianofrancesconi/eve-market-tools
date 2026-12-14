@@ -12,7 +12,7 @@ Three apps in one local server:
     python lp-web.py            # opens http://localhost:8765
     python lp-web.py --port 9000 --no-browser
 """
-__version__ = "1.163.15"
+__version__ = "1.163.16"
 
 import argparse
 import base64
@@ -3715,12 +3715,119 @@ def _mining_holdings(acct, chars, type_ids, types, prices, system_names):
     return (mining.holdings_by_type(items) if known else None), rows, status
 
 
+# ── Mining losses: what your killmails say was destroyed or dropped ──────────
+# zKillboard lists each character's losses (public, no extra SSO scope); ESI's
+# public /killmails/{id}/{hash}/ gives the wreck's contents. Killmails never
+# change, so each is fetched once and kept in "mining_losses:<aid>".
+MINING_LOSSES_PATH = CACHE_DIR / "mining_losses.json"
+MINING_LOSSES_TTL = 1800         # re-ask zKillboard about once per 30 minutes
+MINING_LOSSES_MAX_FETCH = 25     # killmails fetched per request, newest first
+# Public killmail reads name the app only (no personal contact details).
+KILLMAIL_HEADERS = {"User-Agent": "eve-market-tools (mining losses)",
+                    "Accept": "application/json"}
+
+
+def _zkill_char_losses(cid):
+    """[(killmail_id, hash)] newest first, from zKillboard. Raises on failure."""
+    wait = MINING_ZKILL_SPACING - (time.time() - _SITES["zkill_last"])
+    if wait > 0:
+        time.sleep(wait)
+    _SITES["zkill_last"] = time.time()
+    r = SESSION.get(f"https://zkillboard.com/api/losses/characterID/{int(cid)}/",
+                    headers=ZKILL_HEADERS, timeout=15)
+    r.raise_for_status()
+    out = []
+    for km in r.json() or []:
+        if isinstance(km, dict) and km.get("killmail_id") and (km.get("zkb") or {}).get("hash"):
+            out.append((int(km["killmail_id"]), km["zkb"]["hash"]))
+    out.sort(key=lambda x: -x[0])     # killmail ids grow with time
+    return out
+
+
+def _fetch_killmail(kid, khash):
+    r = SESSION.get(f"{ESI}/killmails/{int(kid)}/{khash}/", headers=KILLMAIL_HEADERS,
+                    timeout=15)
+    r.raise_for_status()
+    return r.json()
+
+
+def _mining_losses(acct, chars, ledger):
+    """([slim killmail] since mining began, {cid: status}). The list is None when
+    no character's losses could be checked, so the flow doesn't claim "no losses"
+    without having looked."""
+    first = mining.first_mined_ts(ledger)
+    store = _acct_kv_load(acct, "mining_losses", MINING_LOSSES_PATH, None) or {}
+    store.setdefault("chars", {})
+    store.setdefault("kills", {})
+    cids = [c["character_id"] for c in chars]
+    now, changed, status = time.time(), False, {}
+    for cid in cids:
+        st = store["chars"].get(str(cid)) or {}
+        if now - (st.get("at") or 0) > MINING_LOSSES_TTL and first is not None:
+            try:
+                fetched = 0
+                for kid, h in _zkill_char_losses(cid):
+                    known = store["kills"].get(str(kid))
+                    if known is None:
+                        if fetched >= MINING_LOSSES_MAX_FETCH:
+                            break      # the rest next time
+                        raw = _fetch_killmail(kid, h)
+                        fetched += 1
+                        known = mining.slim_killmail(raw, cids) or {
+                            "id": kid, "ts": mining._ts_of(raw.get("killmail_time")),
+                            "items": {}}
+                        store["kills"][str(kid)] = known
+                        changed = True
+                    if known.get("ts") is not None and known["ts"] < first:
+                        break          # everything older predates your mining
+                st = {"at": now, "err": None, "ok": True}
+            except (requests.RequestException, ValueError) as e:
+                print(f"[mining] losses check failed for {cid}: {type(e).__name__}: {e}",
+                      file=sys.stderr)
+                # Back off ~5 minutes; keep whatever was learned before.
+                st = {**st, "at": now - MINING_LOSSES_TTL + 300,
+                      "err": str(getattr(getattr(e, "response", None), "status_code", None)
+                                 or type(e).__name__)}
+            store["chars"][str(cid)] = st
+            changed = True
+        status[cid] = {"checked": bool(st.get("ok")), "err": st.get("err")}
+    if changed:
+        _acct_kv_save(acct, "mining_losses", MINING_LOSSES_PATH, store)
+    if not any(v["checked"] for v in status.values()):
+        return None, status
+    mine = {int(c) for c in cids}
+    losses = [k for k in store["kills"].values()
+              if k.get("cid") in mine and k.get("items")
+              and (first is None or (k.get("ts") or 0) >= first)]
+    return losses, status
+
+
+def _mining_name_kills(flow, system_names):
+    """Ship and system names for the kills listed under "Where it went"."""
+    kills = flow.get("kills") or []
+    ships = {k["ship"] for k in kills if k.get("ship")}
+    try:
+        ship_names = resolve_names(sorted(ships), SESSION, CACHE_DIR) if ships else {}
+    except requests.RequestException:
+        ship_names = {}
+    for k in kills:
+        sid = k.get("sys")
+        if sid and sid not in system_names:
+            try:
+                info = arb_core.resolve_system(sid, _TRACK_SYSTEM_CACHE, SESSION)
+            except requests.RequestException:
+                info = None
+            system_names[sid] = (info or {}).get("name") or str(sid)
+        k["system_name"] = system_names.get(sid) if sid else None
+        k["ship_name"] = ship_names.get(k.get("ship")) if k.get("ship") else None
+
+
 def _mining_liquidity(type_ids, flow):
     """{str(type_id): {daily_volume, tradeability, stock_days}} at Jita.
 
     daily_volume: mean units traded per day (30-day history, cached ~12h).
     tradeability: the planner's 0–100 score, but with the "fully tradeable" bar
-    raised to what you still have to sell (listed + unsold) when that's more than
+    raised to what you still have to sell (listed + in your assets) when that's more than
     the default. Ore trades millions a day, so against the default bar every ore
     scores 100; against your stock, 100 means the market moves all of it daily.
     stock_days: how many days of the market's volume your unsold stock is."""
@@ -3732,7 +3839,8 @@ def _mining_liquidity(type_ids, flow):
     except requests.RequestException as e:
         print(f"[mining] history volumes failed: {type(e).__name__}: {e}", file=sys.stderr)
         vols = {}
-    to_sell = {r["type_id"]: (r.get("listed_units") or 0) + (r.get("unsold_units") or 0)
+    to_sell = {r["type_id"]: r.get("to_sell_units", (r.get("listed_units") or 0)
+                                    + (r.get("unsold_units") or 0))
                for r in (flow or {}).get("types", [])}
     out = {}
     for tid in type_ids:
@@ -4326,7 +4434,9 @@ def do_mining_summary(q):
         sales, listed = {}, {}
     holdings, where, asset_status = _mining_holdings(
         acct, chars, set(type_ids), types, prices, system_names)
-    flow = mining.pipeline(ledger, types, prices, sales, listed, holdings)
+    losses, loss_status = _mining_losses(acct, chars, ledger)
+    flow = mining.pipeline(ledger, types, prices, sales, listed, holdings, losses)
+    _mining_name_kills(flow, system_names)
     market = _mining_liquidity(type_ids, flow)
     status = []
     for c in chars:
@@ -4337,6 +4447,7 @@ def do_mining_summary(q):
             "last_obs": (ledger["chars"].get(str(cid)) or {}).get("last_obs"),
             "health": _MINING_HEALTH.get(cid),
             "assets": asset_status.get(cid),
+            "losses": loss_status.get(cid),
         })
     return {**summary, "pipeline": flow, "locations": where, "market": market,
             "status": status,

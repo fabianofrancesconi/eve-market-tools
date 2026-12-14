@@ -331,6 +331,47 @@ class TestPipeline:
         assert r["extra_units"] == 700
 
 
+    def test_killmail_loss_is_its_own_bucket(self):
+        day = mining._day_start("2026-12-01")
+        km = mining.slim_killmail({
+            "killmail_id": 9, "killmail_time": "2026-12-04T10:00:00Z",
+            "solar_system_id": SYS_A,
+            "victim": {"character_id": 1, "ship_type_id": 17480, "items": [
+                {"item_type_id": VELD, "flag": 134, "quantity_destroyed": 120},
+                {"item_type_id": 3467, "flag": 5, "quantity_dropped": 1, "items": [
+                    {"item_type_id": VELD, "flag": 5, "quantity_dropped": 80}]},
+            ]}}, [1, 2])
+        assert km["items"][str(VELD)] == {"destroyed": 120, "dropped": 80}
+        sales = {str(VELD): [{"ts": day + 1, "units": 100, "price": 10.0}]}
+        out = mining.pipeline(self._led(), TYPES, PRICES, sales, {str(VELD): 200},
+                              {VELD: {"transit": 0, "stored": 250}}, [km])
+        r = out["types"][0]
+        assert (r["sold_units"], r["listed_units"], r["lost_units"], r["stored_units"],
+                r["other_units"]) == (100, 200, 200, 250, 250)
+        assert r["unsold_units"] == 500                 # lost isn't unsold
+        assert r["to_sell_units"] == 450               # listed + what's in assets
+        assert out["totals"]["lost_isk"] == pytest.approx(2000)
+        assert out["kills"] == [{"id": 9, "t": "2026-12-04T10:00:00Z", "isk": 2000.0,
+                                 "units": 200, "sys": SYS_A, "ship": 17480, "cid": 1}]
+        assert out["losses_known"] is True
+
+    def test_killmail_of_someone_else_or_before_mining_ignored(self):
+        assert mining.slim_killmail({"victim": {"character_id": 77}}, [1]) is None
+        km = mining.slim_killmail({"killmail_id": 1, "killmail_time": "2026-11-20T00:00:00Z",
+                                   "victim": {"character_id": 1, "items": [
+                                       {"item_type_id": VELD, "quantity_destroyed": 50}]}}, [1])
+        r = mining.pipeline(self._led(), TYPES, PRICES, {}, {}, None, [km])["types"][0]
+        assert r["lost_units"] == 0 and r["unsold_units"] == 1000
+        assert r["to_sell_units"] == 1000               # no assets: unsold counts
+
+    def test_lost_capped_after_sold_and_listed(self):
+        km = {"id": 3, "t": "2026-12-05T00:00:00Z", "ts": mining._day_start("2026-12-05"),
+              "items": {str(VELD): {"destroyed": 5000, "dropped": 0}}}
+        r = mining.pipeline(self._led(), TYPES, PRICES, {}, {str(VELD): 900},
+                            {VELD: {"transit": 0, "stored": 0}}, [km])["types"][0]
+        assert (r["listed_units"], r["lost_units"], r["other_units"]) == (900, 100, 0)
+        assert r["extra_units"] == 4900
+
 # ── assets: in transit vs stored, and where ─────────────────────────────────
 
 STATION, STRUCT, SHIP_T = 60003760, 1_035_466_617_946, 17480   # Jita 4-4, an Upwell, Procurer
@@ -442,6 +483,8 @@ def host(monkeypatch, tmp_path):
     monkeypatch.setattr(lp_web, "_MINING_NEXT_FETCH", {})
     monkeypatch.setattr(lp_web, "_MINING_HEALTH", {})
     monkeypatch.setattr(lp_web, "_access_token", lambda acct, cid=None: "tok")
+    monkeypatch.setattr(lp_web, "MINING_LOSSES_PATH", tmp_path / "mloss.json")
+    monkeypatch.setattr(lp_web, "_zkill_char_losses", lambda cid: [])
     acct = lp_web.Account(1)
     acct.characters = {
         1: {"character_id": 1, "name": "Miner", "scopes": [sso_core.MINING_SCOPE],
@@ -645,3 +688,45 @@ def test_mining_tab_wired():
     assert "function _mineSellRead" in src and "function mineOnCharData" in src
     assert "mineOnCharData()" in (Path(lp_web.__file__).parent / "static/js/char.js").read_text()
     assert 'mine:"/mining"' in src
+
+
+def test_losses_from_killmails_feed_the_flow(host, monkeypatch):
+    acct, feed = host
+    import requests
+    led = _ledger({1: {("2026-12-01", SYS_A, VELD): 600}}, [])
+    zk = {1: [(30, "h30"), (20, "h20"), (10, "h10")], 2: []}
+    monkeypatch.setattr(lp_web, "_zkill_char_losses", lambda cid: zk[cid])
+    mails = {
+        30: {"killmail_id": 30, "killmail_time": "2026-12-05T12:00:00Z", "solar_system_id": SYS_A,
+             "victim": {"character_id": 1, "ship_type_id": 17480,
+                        "items": [{"item_type_id": VELD, "quantity_destroyed": 70,
+                                   "quantity_dropped": 30}]}},
+        20: {"killmail_id": 20, "killmail_time": "2026-11-01T00:00:00Z",   # before mining
+             "victim": {"character_id": 1, "items": [{"item_type_id": VELD,
+                                                      "quantity_destroyed": 999}]}},
+    }
+    fetched = []
+
+    def fake_km(kid, h):
+        fetched.append(kid)
+        return mails[kid]
+    monkeypatch.setattr(lp_web, "_fetch_killmail", fake_km)
+    chars = list(acct.characters.values())
+    losses, status = lp_web._mining_losses(acct, chars, led)
+    assert fetched == [30, 20]                  # stops at the first pre-mining kill
+    assert [k["id"] for k in losses] == [30]
+    assert status[1] == {"checked": True, "err": None}
+    flow = mining.pipeline(led, TYPES, PRICES, {}, {}, {VELD: {"transit": 0, "stored": 0}}, losses)
+    assert flow["types"][0]["lost_units"] == 100
+    # Cached: no second round of fetches within the TTL.
+    lp_web._mining_losses(acct, chars, led)
+    assert fetched == [30, 20]
+
+    # zKillboard down and nothing ever checked → unknown, not "no losses".
+    monkeypatch.setattr(lp_web, "MINING_LOSSES_PATH", lp_web.MINING_LOSSES_PATH.with_name("x.json"))
+
+    def boom(cid):
+        raise requests.ConnectionError("down")
+    monkeypatch.setattr(lp_web, "_zkill_char_losses", boom)
+    losses, status = lp_web._mining_losses(acct, chars, led)
+    assert losses is None and status[1]["err"] == "ConnectionError"

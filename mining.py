@@ -264,6 +264,12 @@ def _day_start(date):
     return datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
 
 
+def first_mined_ts(ledger):
+    """Epoch of the start of the first day anything was mined, or None."""
+    dates = [split_row_key(k)[0] for ch in ledger["chars"].values() for k in ch.get("rows", {})]
+    return _day_start(min(dates)) if dates else None
+
+
 def holdings_from_assets(assets, type_ids, cid):
     """Where one character's mined resources physically are, from its assets.
 
@@ -349,7 +355,45 @@ def locations(items, types, prices):
     return rows
 
 
-def pipeline(ledger, types, prices, sales, listed, holdings=None):
+def _ts_of(iso):
+    try:
+        return datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _walk_items(items, out):
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        tid = it.get("item_type_id")
+        if tid is not None:
+            e = out.setdefault(str(int(tid)), {"destroyed": 0, "dropped": 0})
+            e["destroyed"] += int(it.get("quantity_destroyed") or 0)
+            e["dropped"] += int(it.get("quantity_dropped") or 0)
+        _walk_items(it.get("items"), out)   # containers carry their contents
+
+
+def slim_killmail(km, character_ids):
+    """One of your losses, reduced to what the mining flow needs, or None when
+    the victim isn't one of ``character_ids``. ``items`` is every item in the
+    wreck by type (nested containers included), split into destroyed and dropped:
+    either way it's gone from your assets, as a dropped item is the killer's loot."""
+    if not isinstance(km, dict):
+        return None
+    victim = km.get("victim") or {}
+    cid = victim.get("character_id")
+    if cid is None or int(cid) not in {int(c) for c in character_ids}:
+        return None
+    items = {}
+    _walk_items(victim.get("items"), items)
+    return {"id": km.get("killmail_id"), "cid": int(cid), "t": km.get("killmail_time"),
+            "ts": _ts_of(km.get("killmail_time")), "sys": km.get("solar_system_id"),
+            "ship": victim.get("ship_type_id"), "items": items}
+
+
+def pipeline(ledger, types, prices, sales, listed, holdings=None, losses=None):
     """Where the mined resources went: sold, on the market, or still unsold.
 
     All time, per resource. ``sales`` is the account's wallet sell ledger
@@ -360,10 +404,15 @@ def pipeline(ledger, types, prices, sales, listed, holdings=None):
 
     ``holdings`` ({type_id: {transit, stored}}, see holdings_by_type) splits
     what's not sold or listed into *in transit* (in a ship's hold, at risk) and
-    *stored* (resting in a station or structure). Whatever is left is *other*:
-    reprocessed, compressed, used in a build, given away, lost, or simply not
-    visible yet (assets lag by up to an hour). Without holdings (no asset
+    *stored* (resting in a station or structure). ``losses`` ([slim_killmail])
+    adds *lost*: units of that resource destroyed or dropped when one of your
+    ships died, counting only kills after you first mined it. Whatever is left
+    is *other*: reprocessed, compressed, used in a build, given away, or simply
+    not visible yet (assets lag by up to an hour). Without holdings (no asset
     access) it all stays in *other*.
+
+    ``to_sell`` is what you can still sell: listed plus what's in your assets.
+    Without holdings it falls back to listed plus everything unaccounted for.
 
     Sold ISK is what buyers actually paid (before sales tax and broker fees).
     Everything else is valued at the current hub price, an estimate.
@@ -390,14 +439,27 @@ def pipeline(ledger, types, prices, sales, listed, holdings=None):
         held = (holdings or {}).get(tid) or {}
         transit_units = int(held.get("transit") or 0)
         stored_units = int(held.get("stored") or 0)
+        kills = []
+        for km in losses or []:
+            ts, e = km.get("ts"), (km.get("items") or {}).get(str(tid))
+            if not e or ts is None or ts < since:
+                continue
+            n = int(e.get("destroyed") or 0) + int(e.get("dropped") or 0)
+            if n > 0:
+                kills.append({"id": km.get("id"), "t": km.get("t"), "units": n,
+                              "dropped": int(e.get("dropped") or 0)})
+        lost_units = sum(k["units"] for k in kills)
         # Capped in this order, so the rarest/most actionable states win: what
-        # sold, what's listed, what's at risk in a hold, what's safely stored.
+        # sold, what's listed, what a killmail proves is gone, what's at risk in
+        # a hold, what's safely stored.
         sold_c = min(sold_units, units)
         listed_c = min(listed_units, units - sold_c)
-        transit_c = min(transit_units, units - sold_c - listed_c)
-        stored_c = min(stored_units, units - sold_c - listed_c - transit_c)
-        other = units - sold_c - listed_c - transit_c - stored_c
+        lost_c = min(lost_units, units - sold_c - listed_c)
+        transit_c = min(transit_units, units - sold_c - listed_c - lost_c)
+        stored_c = min(stored_units, units - sold_c - listed_c - lost_c - transit_c)
+        other = units - sold_c - listed_c - lost_c - transit_c - stored_c
         unsold = transit_c + stored_c + other
+        to_sell = listed_c + (transit_c + stored_c if holdings is not None else unsold)
         rows.append({
             "type_id": tid, "name": info.get("name") or str(tid),
             "kind": info.get("kind") or KIND_ORE, "since": first[tid],
@@ -411,19 +473,35 @@ def pipeline(ledger, types, prices, sales, listed, holdings=None):
             "unsold_units": unsold, "unsold_isk": unsold * p,
             "transit_units": transit_c, "transit_isk": transit_c * p,
             "stored_units": stored_c, "stored_isk": stored_c * p,
+            "lost_units": lost_c, "lost_isk": lost_c * p, "lost_kills": kills,
             "other_units": other, "other_isk": other * p,
+            "to_sell_units": to_sell, "to_sell_isk": to_sell * p,
             "sold_share": _ratio(sold_c, units),
-            "extra_units": max(0, sold_units + listed_units + transit_units
-                               + stored_units - units),
+            "extra_units": max(0, sold_units + listed_units + lost_units
+                               + transit_units + stored_units - units),
             "last_sale": max((f["ts"] for f in fills), default=None),
         })
     rows.sort(key=lambda r: -(r["mined_isk"] or r["mined_units"]))
     since_all = min(first.values()) if first else None
     tot = {k: sum(r[k] for r in rows) for k in
            ("mined_isk", "sold_isk", "listed_isk", "unsold_isk",
-            "transit_isk", "stored_isk", "other_isk")}
-    return {"since": since_all, "totals": tot, "types": rows,
-            "holdings_known": holdings is not None}
+            "transit_isk", "stored_isk", "lost_isk", "other_isk", "to_sell_isk")}
+    # The kills that took mined resources, newest first, with what each cost.
+    by_kill = {}
+    for r in rows:
+        for k in r["lost_kills"]:
+            e = by_kill.setdefault(k["id"], {"id": k["id"], "t": k["t"], "isk": 0.0, "units": 0})
+            e["units"] += k["units"]
+            e["isk"] += k["units"] * (r["price"] or 0.0)
+    meta = {km.get("id"): km for km in losses or []}
+    kills = []
+    for e in by_kill.values():
+        km = meta.get(e["id"]) or {}
+        kills.append({**e, "sys": km.get("sys"), "ship": km.get("ship"), "cid": km.get("cid")})
+    kills.sort(key=lambda k: k.get("t") or "", reverse=True)
+    return {"since": since_all, "totals": tot, "types": rows, "kills": kills,
+            "holdings_known": holdings is not None,
+            "losses_known": losses is not None}
 
 
 def _union_hours(intervals):

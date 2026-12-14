@@ -23,13 +23,14 @@ const _MINE_INK={axis:"#5a7a95", grid:"#1f3044", fg:"#c8d8e8", surface:"#162130"
 // and a neutral gray for the remainder (validated for CVD on the dark panel).
 const _MINE_FLOW=[["sold","Sold","#4ea656"],["listed","On market","#9d72e8"],
                   ["transit","In transit","#d0742c"],["stored","Stored","#2fa4dc"],
-                  ["other","Other","#6b8399"]];
+                  ["lost","Lost","#e0475b"],["other","Other","#6b8399"]];
 const _MINE_FLOW_TIP={
   sold:"Sold since you first mined it, at what buyers actually paid",
   listed:"In your open sell orders right now",
   transit:"In a ship's hold (cargo, ore hold, fleet hangar), at risk while undocked",
   stored:"Resting in a station or structure hangar (including containers)",
-  other:"Not sold, listed or found in your assets: reprocessed, compressed, used in a build, moved to a corp hangar, lost, or not visible yet (assets lag up to an hour)",
+  lost:"Destroyed or dropped when one of your ships was killed after you mined it (from your killmails on zKillboard): gone, not something you can still sell",
+  other:"Not sold, listed, lost in a kill or found in your assets: reprocessed, compressed, used in a build, moved to a corp hangar, or not visible yet (assets lag up to an hour)",
 };
 
 // View settings survive a reload (server pref ``mine_view``).
@@ -232,8 +233,9 @@ function renderMining(){
              multi?`${_mineRate(t.isk_per_char_hour)} per character`:"measured sessions only",
              "Value of the timed mining divided by the time it took.")}
       ${read("Sold", fmtISK(flow.sold_isk||0), "",
-             `${fmtISK(flow.listed_isk||0)} on market`+((flow.transit_isk||0)>0?` · <span class="mine-risk">${fmtISK(flow.transit_isk)} in transit</span>`:""),
-             "All time, since mining tracking started: what buyers actually paid for your mined resources (before tax and broker fees). On market and in transit are valued at Jita sell.")}
+             `${fmtISK(flow.listed_isk||0)} on market`+((flow.transit_isk||0)>0?` · <span class="mine-risk">${fmtISK(flow.transit_isk)} in transit</span>`:"")
+               +((flow.lost_isk||0)>0?` · <span class="mine-lost">${fmtISK(flow.lost_isk)} lost</span>`:""),
+             "All time, since mining tracking started: what buyers actually paid for your mined resources (before tax and broker fees). On market, in transit and lost are valued at Jita sell.")}
     </div>`;
 
   const kindsPresent=_MINE_KIND_ORDER.filter(k=>(d.daily||[]).some(x=>(x.by_kind||{})[k]>0));
@@ -349,18 +351,21 @@ function _mineFlowHtml(p){
   const since=p.since?new Date(p.since+"T00:00:00Z").toLocaleDateString(undefined,{timeZone:"UTC", day:"numeric", month:"short", year:"numeric"}):"";
   // Value view (ISK) for the headline bar: sold at what buyers paid, the rest at Jita sell.
   const known=p.holdings_known!==false;
-  const flowKeys=known?_MINE_FLOW:_MINE_FLOW.filter(([k])=>k!=="transit"&&k!=="stored");
+  const anyLost=(t.lost_isk||0)>0 || (p.types||[]).some(r=>r.lost_units>0);
+  const flowKeys=_MINE_FLOW.filter(([k])=>(known||(k!=="transit"&&k!=="stored")) && (k!=="lost"||anyLost));
   const legend=flowKeys.map(([k,l,c])=>`<span class="mine-flow-key" data-tip="${authEsc(_MINE_FLOW_TIP[k])}"><span class="mine-swatch" style="background:${c}"></span>${known||k!=="other"?l:"Unsold"}
       <b>${fmtISK(t[k+"_isk"]||0)}</b></span>`).join("");
-  const parts=r=>({sold:r.sold_isk, listed:r.listed_isk, transit:r.transit_isk, stored:r.stored_isk, other:r.other_isk});
+  const parts=r=>({sold:r.sold_isk, listed:r.listed_isk, transit:r.transit_isk, stored:r.stored_isk,
+    lost:r.lost_isk, other:r.other_isk});
   const rows=(p.types||[]).slice();
   const shown=MINE.flowAll?rows:rows.slice(0,10);
   return `<section class="stats-card" id="mine-flow">
     <div class="stats-card-head"><h3>Where it went</h3>
       <span class="stats-card-note">all time, since ${since}: sold at what buyers paid, everything else at Jita sell</span></div>
-    ${_mineFlowBar(parts(t), (t.sold_isk||0)+(t.listed_isk||0)+(t.unsold_isk||0), true)}
+    ${_mineFlowBar(parts(t), (t.sold_isk||0)+(t.listed_isk||0)+(t.lost_isk||0)+(t.unsold_isk||0), true)}
     <div class="mine-flow-legend">${legend}</div>
     ${known?"":`<div class="sum-none">Couldn't read your assets, so what's unsold isn't split into in transit and stored.</div>`}
+    ${_mineKillsHtml(p)}
     <div class="stats-table-wrap"><table class="ledger-table stats-table">
       <thead><tr><th class="lg-item">Resource</th><th class="num">Mined</th>
         <th class="num" data-tip="Units sold since you first mined it, capped at what you mined">Sold</th>
@@ -369,8 +374,9 @@ function _mineFlowHtml(p){
         <th class="num" data-tip="${authEsc(_MINE_FLOW_TIP.listed)}">On market</th>
         ${known?`<th class="num" data-tip="${authEsc(_MINE_FLOW_TIP.transit)}">In transit</th>
         <th class="num" data-tip="${authEsc(_MINE_FLOW_TIP.stored)}">Stored</th>`:""}
+        ${anyLost?`<th class="num" data-tip="${authEsc(_MINE_FLOW_TIP.lost)}">Lost</th>`:""}
         <th class="num" data-tip="${authEsc(known?_MINE_FLOW_TIP.other:"Mined, not sold and not listed")}">${known?"Other":"Unsold"}</th>
-        <th class="num" data-tip="Current Jita sell value of everything not sold yet">Still to sell</th>
+        <th class="num" data-tip="${authEsc(known?"Current Jita sell value of what you can still sell: on the market plus what's in your assets":"Current Jita sell value of everything not sold yet")}">Still to sell</th>
         <th class="mine-flow-col">Split (units)</th></tr></thead>
       <tbody>${shown.map(r=>{
         const vs=(r.avg_sale_price&&r.price)?(r.avg_sale_price/r.price-1):null;
@@ -385,14 +391,29 @@ function _mineFlowHtml(p){
         <td class="num">${r.listed_units?fmtNum(r.listed_units):"—"}</td>
         ${known?`<td class="num ${r.transit_units?"mine-risk":""}">${r.transit_units?fmtNum(r.transit_units):"—"}</td>
         <td class="num">${r.stored_units?fmtNum(r.stored_units):"—"}</td>`:""}
+        ${anyLost?`<td class="num ${r.lost_units?"mine-lost":""}">${r.lost_units?fmtNum(r.lost_units):"—"}</td>`:""}
         <td class="num lg-dimval">${(known?r.other_units:r.unsold_units)?fmtNum(known?r.other_units:r.unsold_units):"—"}</td>
-        <td class="num lg-dimval">${fmtISK((r.listed_isk||0)+(r.unsold_isk||0))}</td>
+        <td class="num lg-dimval">${fmtISK(r.to_sell_isk!=null?r.to_sell_isk:(r.listed_isk||0)+(r.unsold_isk||0))}</td>
         <td class="mine-flow-col">${_mineFlowBar({sold:r.sold_units, listed:r.listed_units,
-          transit:r.transit_units, stored:r.stored_units, other:r.other_units}, r.mined_units)}</td>
+          transit:r.transit_units, stored:r.stored_units, lost:r.lost_units, other:r.other_units}, r.mined_units)}</td>
       </tr>`;}).join("")}</tbody>
     </table></div>
     ${rows.length>10?`<button class="secondary mine-more" id="mine-flow-toggle">${MINE.flowAll?"Show top 10":`Show all ${rows.length}`}</button>`:""}
   </section>${_mineSellHtml(p)}${known?_mineWhereHtml(MINE.data.locations||[], MINE.data.status||[]):""}`;
+}
+
+// The kills that took mined resources, each linked to its zKillboard page.
+function _mineKillsHtml(p){
+  const kills=p.kills||[];
+  if(!kills.length){
+    return p.losses_known===false?`<div class="sum-none">Couldn't check your losses on zKillboard yet, so anything lost in a kill is still counted under Other.</div>`:"";
+  }
+  const when=t=>t?new Date(t).toLocaleString(undefined,{day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"}):"";
+  return `<div class="mine-kills"><span class="mine-lost">Lost in ${kills.length} kill${kills.length===1?"":"s"}:</span>
+    ${kills.slice(0,5).map(k=>`<a class="mine-kill" href="https://zkillboard.com/kill/${encodeURIComponent(k.id)}/" target="_blank" rel="noopener"
+      data-tip="${authEsc(`${fmtNum(k.units)} units of mined resources destroyed or dropped`)}">${authEsc(k.ship_name||"Ship")}${k.system_name?` in ${authEsc(k.system_name)}`:""}
+      · ${authEsc(when(k.t))} · <b>${fmtISK(k.isk)}</b></a>`).join("")}
+    ${kills.length>5?`<span class="lg-dimval">and ${kills.length-5} more</span>`:""}</div>`;
 }
 
 // ── where it is: one row per ship hold (in transit) or hangar (stored) ───────

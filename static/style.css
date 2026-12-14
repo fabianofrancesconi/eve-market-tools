@@ -3368,6 +3368,12 @@
   .mine-extra { color:var(--yellow); font-size:11px; }
   .mine-more { margin:8px 0 6px; padding:4px 10px; font-size:12px; }
   .mine-risk { color:#e8904a; font-weight:600; }
+  .mine-lost { color:#f06a7a; font-weight:600; }
+  .mine-kills { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 14px; font-size:12px;
+    color:var(--dim); margin:-2px 0 10px; }
+  .mine-kill { color:var(--fg); text-decoration:none; border-bottom:1px dotted var(--line2); }
+  .mine-kill:hover { color:#f06a7a; border-bottom-color:#f06a7a; }
+  .mine-kill b { color:#f06a7a; }
   .mine-call { display:inline-block; padding:2px 8px; border-radius:5px; font-size:12px;
     font-weight:600; border:1px solid var(--line2); white-space:nowrap; }
   .mine-call.good { color:var(--green2); border-color:rgba(102,187,106,.45); }

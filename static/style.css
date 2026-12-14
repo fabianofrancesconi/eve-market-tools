@@ -3385,6 +3385,7 @@
   .msite-ctrls { display:flex; flex-wrap:wrap; gap:14px; align-items:center; margin:4px 0 10px; font-size:13px; }
   .msite-ctrls label { display:flex; gap:6px; align-items:center; color:var(--dim); }
   .msite-ctrls select { padding:3px 6px; }
+  .msite-ctrls .msite-back { padding:4px 10px; font-size:12px; }
   .msite-status { font-size:12px; margin:0 0 8px; }
   .msite-loading { color:var(--yellow); }
   .msite-legend { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0 0 10px; font-size:12px; }

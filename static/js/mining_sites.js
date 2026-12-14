@@ -7,7 +7,8 @@
 // ESI's hourly kill / jump counts.
 
 let MSITE = { data:null, loading:false, seq:0, err:null, resource:"", jumps:5,
-              spaces:["high","low","null"], danger:[], sort:"isk", dir:-1, timer:null };
+              spaces:["high","low","null"], danger:[], sort:"isk", dir:-1, timer:null,
+              back:null };   // the sort to return to when leaving a picked resource
 
 const _MSITE_KIND={ore:"ore", ice:"ice", gas:"gas", moon:"moon ore"};
 const _MSITE_SAVED=["resource","jumps","spaces","danger","sort","dir"];
@@ -122,7 +123,9 @@ function _msiteControls(d){
   const jumps=Array.from({length:15},(_,i)=>i+1).map(n=>`<option value="${n}" ${n===MSITE.jumps?"selected":""}>${n}</option>`).join("");
   const sp=[["high","High-sec"],["low","Low-sec"],["null","Null-sec"]].map(([k,l])=>
     `<button class="stats-seg-btn msite-space ${MSITE.spaces.includes(k)?"active":""}" data-s="${k}">${l}</button>`).join("");
-  return `<div class="msite-ctrls">
+  const back=MSITE.resource?`<button class="secondary msite-back" id="msite-back"
+      data-tip="Back to every resource: the best per system and the full ore list">← All resources</button>`:"";
+  return `<div class="msite-ctrls">${back}
       <label>Resource <select id="msite-resource"><option value="">Anything: best per system</option>${groups}</select></label>
       <label>Within <select id="msite-jumps">${jumps}</select> jumps of Jita</label>
       <div class="stats-seg msite-spaces">${sp}</div>
@@ -232,6 +235,16 @@ function _msiteGradesHtml(d){
     </tr></thead><tbody>${body}</tbody></table>${more}</section>`;
 }
 
+// Leave a picked resource for the all-resources view, restoring the sort it
+// had before the pick.
+function _msiteBack(){
+  MSITE.resource="";
+  if(MSITE.back){ MSITE.sort=MSITE.back.sort; MSITE.dir=MSITE.back.dir; }
+  MSITE.back=null;
+  _msiteSave(); msiteLoad();
+  const top=$("#mine-body"); if(top && top.scrollIntoView) top.scrollIntoView({block:"start", behavior:"smooth"});
+}
+
 // The price history of one grade at Jita (The Forge), in the shared modal.
 const _MSITE_JITA_REGION=10000002;
 function _msiteOpenGradeHistory(el){
@@ -335,7 +348,11 @@ function renderMineSites(){
   body.addEventListener("change", e=>{
     if(MINE.view!=="sites") return;
     const id=e.target.id;
-    if(id==="msite-resource"){ MSITE.resource=e.target.value; MSITE.sort="isk"; MSITE.dir=-1; _msiteSave(); msiteLoad(); }
+    if(id==="msite-resource"){
+      if(!e.target.value){ _msiteBack(); return; }
+      if(!MSITE.resource) MSITE.back={sort:MSITE.sort, dir:MSITE.dir};
+      MSITE.resource=e.target.value; MSITE.sort="isk"; MSITE.dir=-1; _msiteSave(); msiteLoad();
+    }
     else if(id==="msite-jumps"){ MSITE.jumps=parseInt(e.target.value,10)||5; _msiteSave(); msiteLoad(); }
   });
   body.addEventListener("click", e=>{
@@ -353,7 +370,11 @@ function renderMineSites(){
     const gp=e.target.closest&&e.target.closest(".msite-gprice");
     if(gp){ _msiteOpenGradeHistory(gp); return; }
     const pick=e.target.closest&&e.target.closest(".msite-pick");
-    if(pick){ MSITE.resource=pick.dataset.res; MSITE.sort="isk"; MSITE.dir=-1; _msiteSave(); msiteLoad(); return; }
+    if(pick){
+      if(!MSITE.resource) MSITE.back={sort:MSITE.sort, dir:MSITE.dir};
+      MSITE.resource=pick.dataset.res; MSITE.sort="isk"; MSITE.dir=-1; _msiteSave(); msiteLoad(); return;
+    }
+    if(e.target.closest&&e.target.closest("#msite-back")){ _msiteBack(); return; }
     if(e.target.closest&&e.target.closest("#msite-grades-more")){ MSITE.gradesAll=!MSITE.gradesAll; renderMineSites(); return; }
     const sp=e.target.closest&&e.target.closest(".msite-space");
     if(sp){

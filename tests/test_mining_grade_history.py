@@ -73,3 +73,51 @@ def test_grade_price_opens_history():
 def test_price_history_modal_loaded_before_click():
     html = (ROOT / "static" / "index.html").read_text()
     assert "/static/js/pricehist.js" in html
+
+
+BACK_CHECKS = """
+MINE.view = "sites";
+const fire = (ev, map) => handlers[ev].forEach(fn=>fn({target:{
+  closest:sel=>map[sel]||null, id:map.id, value:map.value}}));
+
+// The all-resources view has no back button.
+MSITE.resource = ""; MSITE.sort = "danger"; MSITE.dir = 1;
+renderMineSites();
+assert.doesNotMatch(body.innerHTML, /id="msite-back"/);
+
+// Picking a row shows it, sorted by ISK/h.
+fire("click", {".msite-pick":{dataset:{res:"Kernite"}}});
+assert.equal(MSITE.resource, "Kernite");
+assert.equal(MSITE.sort, "isk");
+assert.match(body.innerHTML, /id="msite-back"[^>]*>← All resources/);
+
+// Picking another row from there keeps the original sort to go back to.
+fire("click", {".msite-pick":{dataset:{res:"Omber"}}});
+assert.deepEqual(MSITE.back, {sort:"danger", dir:1});
+
+// Back clears the resource and restores the sort.
+fire("click", {"#msite-back":{}});
+assert.equal(MSITE.resource, "");
+assert.equal(MSITE.sort, "danger");
+assert.equal(MSITE.dir, 1);
+assert.equal(MSITE.back, null);
+assert.doesNotMatch(body.innerHTML, /id="msite-back"/);
+
+// The dropdown: pick, then "Anything" goes back the same way.
+fire("change", {id:"msite-resource", value:"Veldspar"});
+assert.equal(MSITE.resource, "Veldspar");
+fire("change", {id:"msite-resource", value:""});
+assert.equal(MSITE.resource, "");
+assert.equal(MSITE.sort, "danger");
+"""
+
+
+def test_back_button_returns_to_all_resources():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    sources = "\n".join((ROOT / "static" / "js" / n).read_text()
+                        for n in ("mining.js", "mining_sites.js"))
+    script = HARNESS + sources + "\n(()=>{\n" + BACK_CHECKS + "\n})();"
+    r = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr

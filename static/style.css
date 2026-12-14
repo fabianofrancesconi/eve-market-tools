@@ -3386,6 +3386,25 @@
   .msite-ctrls label { display:flex; gap:6px; align-items:center; color:var(--dim); }
   .msite-ctrls select { padding:3px 6px; }
   .msite-ctrls .msite-back { padding:4px 10px; font-size:12px; }
+  .msite-acts { display:flex; gap:6px; margin-top:5px; }
+  .msite-act { background:var(--panel); color:var(--dim); border:1px solid var(--line2); border-radius:5px;
+    padding:2px 8px; font-size:11px; cursor:pointer; white-space:nowrap; }
+  .msite-act:hover, .msite-act:focus-visible { color:var(--fg); border-color:var(--cyan2); outline:none; }
+  #mgModal { position:fixed; inset:0; z-index:640; background:rgba(0,0,0,.78);
+    display:flex; align-items:center; justify-content:center; }
+  #mgModal.hidden { display:none; }
+  .mg-table-wrap { margin-top:12px; max-height:none; }
+  .mg-sw { display:inline-block; width:14px; height:0; border-top:2px solid var(--c); margin-right:8px; vertical-align:middle; }
+  .mg-gname { background:none; border:0; padding:0; color:var(--fg); font:inherit; cursor:pointer;
+    border-bottom:1px dotted var(--dim); }
+  .mg-gname:hover { color:var(--cyan); border-bottom-color:var(--cyan); }
+  .ph-table tr.mg-best td { font-weight:700; }
+  button.mg-leg { background:none; border:0; padding:0; font:inherit; color:var(--fg); cursor:pointer; }
+  button.mg-leg.off { color:var(--dim); text-decoration:line-through; }
+  button.mg-leg.off i { opacity:.3; }
+  .ph-table tr.msite-thin td { opacity:.6; }
+  .ph-table td .pos { color:var(--green2); }
+  .ph-table td .neg { color:var(--red); }
   .msite-status { font-size:12px; margin:0 0 8px; }
   .msite-loading { color:var(--yellow); }
   .msite-legend { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0 0 10px; font-size:12px; }

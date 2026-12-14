@@ -213,7 +213,7 @@ function _msiteGradesHtml(d){
   const topIsk=rows[0] && rows[0].iskh;
   const limit=MSITE.gradesAll||d.resource?rows.length:8;
   const body=rows.slice(0,limit).map(x=>`<tr class="msite-pick" data-res="${authEsc(x.n)}" data-tip="Show where to mine ${authEsc(x.n)}">
-      <td class="lg-item">${_mineKindDot(x.kind)}<b>${authEsc(x.n)}</b></td>
+      <td class="lg-item">${_mineKindDot(x.kind)}<b>${authEsc(x.n)}</b>${_msiteRowActs(x.n, d)}</td>
       <td class="lg-item msite-grades">${x.g.map(v=>`<span class="msite-gprice${v===x.best?" msite-gbest":""}${v.thin?" msite-thin":""}" role="button" tabindex="0" data-tid="${v.type_id}" data-name="${authEsc(v.name)}" data-tip="${authEsc(_msiteGradeTip(v))}. Click for its Jita price history">${v.grade==="base"?"base":v.grade} ${fmtNum(Math.round(v.isk_m3))}${v.thin?"?":""}${v.mined?" ✓":""}</span>`).join("")}</td>
       <td class="num ${x.iskh&&x.iskh===topIsk?"mine-best":""}">${x.iskh!=null?fmtISK(x.iskh):"—"}</td>
       <td class="lg-item">${_msitePlaceCell(x.f.nearest_place)}</td>
@@ -224,7 +224,7 @@ function _msiteGradesHtml(d){
     </tr>`).join("");
   const more=!d.resource && rows.length>8?`<button class="secondary mine-more" id="msite-grades-more">${MSITE.gradesAll?"Show top 8":`Show all ${rows.length}`}</button>`:"";
   return `<section class="stats-card"><div class="stats-card-head"><span class="stats-card-title">Which ore pays best</span>
-      <div class="lg-dimval mine-sub msite-cardsub">What each grade actually traded for at Jita (14-day average), per m³; ISK/hour at your measured pace for the best-paying grade with a real market. ? = thin market. Click a price for its trend, or a row to see where to mine it.</div></div>
+      <div class="lg-dimval mine-sub msite-cardsub">What each grade actually traded for at Jita (14-day average), per m³; ISK/hour at your measured pace for the best-paying grade with a real market. ? = thin market. Click a price for its trend; "Compare grades" charts them together; "Where to mine" (or the row) lists the systems.</div></div>
     <table class="ledger-table mine-table msite-gtable"><thead><tr>
       <th class="lg-item">Resource</th><th class="lg-item" data-tip="ISK per m³ for each grade, from the average price it traded at in Jita over 14 days. Grades don't always sell for more: check here. ? = thin market. ✓ = a grade you've mined">ISK/m³ by grade</th>
       <th class="num" data-tip="Best grade's ISK/m³ × your measured m³/hour for this kind of resource">Your ISK/h</th>
@@ -251,6 +251,15 @@ function _msiteOpenGradeHistory(el){
   const typeId=parseInt(el.dataset.tid,10);
   if(!typeId || typeof openPriceHistory!=="function") return;
   openPriceHistory({typeId, regionId:_MSITE_JITA_REGION, name:el.dataset.name||"", hub:"Jita"});
+}
+
+// The row's two actions: narrow the page to this resource, or chart its grades
+// against each other (only when it has more than one).
+function _msiteRowActs(name, d){
+  const where=d.resource?"":`<button class="msite-act msite-act-where" data-res="${authEsc(name)}" data-tip="Show only ${authEsc(name)}: the systems that have it, best first">Where to mine</button>`;
+  const n=(((d.grades||{})[name])||[]).filter(x=>x.type_id && x.volume).length;
+  const cmp=n>=2?`<button class="msite-act msite-act-cmp" data-res="${authEsc(name)}" data-tip="Chart every grade's Jita price per m³ over time">Compare grades</button>`:"";
+  return where||cmp?`<div class="msite-acts">${where}${cmp}</div>`:"";
 }
 
 function _msiteOnlyIn(src){
@@ -369,6 +378,8 @@ function renderMineSites(){
     // would otherwise search for the resource).
     const gp=e.target.closest&&e.target.closest(".msite-gprice");
     if(gp){ _msiteOpenGradeHistory(gp); return; }
+    const cmp=e.target.closest&&e.target.closest(".msite-act-cmp");
+    if(cmp){ msiteCompareGrades(cmp.dataset.res); return; }
     const pick=e.target.closest&&e.target.closest(".msite-pick");
     if(pick){
       if(!MSITE.resource) MSITE.back={sort:MSITE.sort, dir:MSITE.dir};
@@ -391,3 +402,243 @@ function renderMineSites(){
     }
   });
 })();
+
+// ── Compare grades ──────────────────────────────────────────────────────────
+// Every grade of one resource on a single chart, in ISK/m³ at Jita, so a grade
+// that pays more or less than the rest stands apart as its own line rather
+// than as one 14-day number. Uses the same /api/history as the price-history
+// popup; a grade's name in the table opens that popup for it.
+
+const _MG_DAY=86400000;
+const _MG_RANGES=[["30","1M"],["90","3M"],["180","6M"],["365","1Y"]];
+// Stable per-grade ink (base, II, III, IV, …), readable on the dark panel.
+const _MG_INK=["#5aa9e6","#d9a520","#b085f5","#66bb6a","#e06c6c","#c8d8e8"];
+const MG={open:false, fam:"", grades:[], hist:{}, range:"90", smooth:true, thin:false,
+          off:new Set(), seq:0, chart:null};
+
+function _mgT(date){ return Date.parse(date+"T00:00:00Z"); }
+
+// Volume-weighted average price of some history rows (null if nothing traded).
+function _mgVwap(rows){
+  const u=rows.reduce((a,r)=>a+(r.volume||0),0);
+  return u ? rows.reduce((a,r)=>a+r.average*(r.volume||0),0)/u : null;
+}
+
+// One grade's figures in ISK/m³: its last traded day, and the 14 / 90 / 365-day
+// averages counted the way the page counts its 14-day figure (the last N traded
+// days, volume-weighted), plus units a day over the last 14.
+function _mgStats(hist, vol){
+  if(!hist || !hist.length || !vol) return null;
+  const last=hist[hist.length-1];
+  const w=n=>{ const v=_mgVwap(hist.slice(-n)); return v==null?null:v/vol; };
+  return {last:last.average/vol, lastDate:last.date, d14:w(14), d90:w(90), d365:w(365),
+          perDay:hist.slice(-14).reduce((a,r)=>a+(r.volume||0),0)/14};
+}
+
+// [t, ISK/m³] points from `days` before `end` on. Smoothed, each point is the
+// trailing 7-day volume-weighted average, so one odd day can't dominate.
+function _mgSeries(hist, vol, end, days, smooth){
+  const from=end-days*_MG_DAY, out=[];
+  let lo=0, pv=0, u=0;
+  hist.forEach(r=>{
+    const t=_mgT(r.date);
+    if(smooth){
+      pv+=r.average*(r.volume||0); u+=r.volume||0;
+      while(_mgT(hist[lo].date)<=t-7*_MG_DAY){
+        pv-=hist[lo].average*(hist[lo].volume||0); u-=hist[lo].volume||0; lo++;
+      }
+    }
+    if(t<from) return;
+    const p=smooth && u>0 ? pv/u : r.average;
+    out.push([t, Math.round(p/vol*100)/100]);
+  });
+  return out;
+}
+
+// Y range for the chart. A few odd trades (2,499 ISK days between 250 ones) can
+// tower over every other line, so the top sits a margin above the 95th
+// percentile of what's drawn; anything higher runs off the chart (the tooltip
+// still reads it) and `clipped` says so.
+function _mgDomain(series){
+  const vals=series.flatMap(s=>s.map(p=>p[1])).filter(v=>v!=null && isFinite(v)).sort((a,b)=>a-b);
+  if(!vals.length) return {lo:0, hi:1, ticks:1, clipped:false};
+  const max=vals[vals.length-1], p95=vals[Math.floor((vals.length-1)*0.95)];
+  const cap=p95*1.5, clipped=max>cap;
+  const top=clipped?cap:max, lo=vals[0];
+  const pad=Math.max((top-lo)*0.06, top*0.01);
+  const a=Math.max(0, lo-pad), b=top+pad;
+  // Round to a 1 / 2 / 5 × 10ⁿ step so the axis reads 100, 200, … not 733.
+  const raw=(b-a)/5, mag=Math.pow(10, Math.floor(Math.log10(raw)));
+  const step=[1,2,5,10].map(m=>m*mag).find(x=>x>=raw);
+  const nlo=Math.floor(a/step)*step, nhi=Math.ceil(b/step)*step;
+  return {lo:nlo, hi:nhi, ticks:Math.round((nhi-nlo)/step), clipped};
+}
+
+function _mgEnsureModal(){
+  let m=document.getElementById("mgModal");
+  if(m) return m;
+  m=document.createElement("div");
+  m.id="mgModal"; m.className="hidden";
+  m.innerHTML=`<div class="ph-box" role="dialog" aria-modal="true" aria-labelledby="mgTitle">
+    <div class="ph-head">
+      <div class="ph-title"><h3 id="mgTitle"></h3><span class="ph-sub">Jita · price per m³ by grade</span></div>
+      <span class="close" id="mgClose" title="Close (Esc)">✕</span>
+    </div>
+    <div class="ph-ctl" id="mgCtl"></div>
+    <div class="ph-body" id="mgBody"></div>
+    <div class="ph-foot">Daily average traded price at Jita (ESI market history for The Forge) ÷ m³ per unit. Smoothing is a trailing 7-day volume-weighted average. Thin markets are hidden at first: a handful of trades can put them anywhere. Click a grade's name for its full price history.</div>
+  </div>`;
+  document.body.appendChild(m);
+  m.addEventListener("click", e=>{
+    if(e.target===m){ msiteCloseCompare(); return; }
+    const leg=e.target.closest&&e.target.closest(".mg-leg");
+    if(leg){
+      const t=parseInt(leg.dataset.tid,10);
+      MG.off.has(t)?MG.off.delete(t):MG.off.add(t);
+      _mgRender(); return;
+    }
+    const g=e.target.closest&&e.target.closest(".mg-gname");
+    if(g && typeof openPriceHistory==="function")
+      openPriceHistory({typeId:parseInt(g.dataset.tid,10), regionId:_MSITE_JITA_REGION, name:g.dataset.name, hub:"Jita"});
+  });
+  m.querySelector("#mgClose").onclick=msiteCloseCompare;
+  // Capture, so with the single-grade popup open on top, Esc closes only that.
+  document.addEventListener("keydown", e=>{
+    if(e.key!=="Escape" || !MG.open) return;
+    if(typeof PH!=="undefined" && PH.open) return;
+    msiteCloseCompare();
+  }, true);
+  return m;
+}
+
+async function msiteCompareGrades(fam){
+  const grades=((((MSITE.data||{}).grades)||{})[fam]||[]).filter(x=>x.type_id && x.volume);
+  if(grades.length<2) return;
+  const m=_mgEnsureModal();
+  const seq=++MG.seq;
+  Object.assign(MG, {open:true, fam, grades, hist:{}, off:new Set(),
+    thin:!grades.some(x=>!x.thin)});          // show thin ones only if that's all there is
+  m.querySelector("#mgTitle").textContent=`${fam}: grades compared`;
+  m.querySelector("#mgCtl").innerHTML="";
+  _mgDestroy();
+  m.querySelector("#mgBody").innerHTML=`<div class="ph-empty">Loading market history for ${grades.length} grades…</div>`;
+  m.classList.remove("hidden");
+  const got=await Promise.all(grades.map(x=>
+    fetch(`/api/history?type_id=${x.type_id}&region_id=${_MSITE_JITA_REGION}`)
+      .then(r=>r.json()).then(d=>(d.history||[]).filter(h=>h && h.date && h.average>0))
+      .catch(()=>null)));
+  if(seq!==MG.seq || !MG.open) return;
+  grades.forEach((x,i)=>{ MG.hist[x.type_id]=got[i]; });
+  if(got.every(h=>h===null)){
+    m.querySelector("#mgBody").innerHTML=`<div class="ph-empty">Couldn't load market history. Try again in a moment.</div>`;
+    return;
+  }
+  _mgRender();
+}
+
+function msiteCloseCompare(){
+  MG.open=false; MG.seq++;
+  _mgDestroy();
+  const m=document.getElementById("mgModal");
+  if(m) m.classList.add("hidden");
+}
+
+function _mgDestroy(){ if(MG.chart){ try{ MG.chart.destroy(); }catch(_){} MG.chart=null; } }
+
+function _mgRender(){
+  const ctl=document.getElementById("mgCtl"); if(!ctl) return;
+  const nThin=MG.grades.filter(x=>x.thin).length;
+  ctl.innerHTML=`
+    <span class="ph-ctl-grp"><span class="ph-ctl-lbl">Range</span><span class="ph-seg" data-seg="range">${
+      _MG_RANGES.map(([k,l])=>`<button data-v="${k}" class="${k===MG.range?"on":""}">${l}</button>`).join("")}</span></span>
+    <span class="ph-ctl-grp"><span class="ph-ctl-lbl">Show</span>
+      <button class="ph-tog${MG.smooth?" on":""}" data-tog="smooth" data-tip="Trailing 7-day volume-weighted average instead of each day's price">7-day smoothing</button>
+      ${nThin?`<button class="ph-tog${MG.thin?" on":""}" data-tog="thin" data-tip="Grades that trade under 5M ISK a day: their prices can be anywhere">Thin markets (${nThin})</button>`:""}
+    </span>`;
+  ctl.querySelectorAll(".ph-seg button").forEach(b=>b.onclick=()=>{ MG.range=b.dataset.v; _mgRender(); });
+  ctl.querySelectorAll(".ph-tog").forEach(b=>b.onclick=()=>{ MG[b.dataset.tog]=!MG[b.dataset.tog]; _mgRender(); });
+  document.getElementById("mgBody").innerHTML=_mgBodyHtml();
+  _mgDraw(0);
+}
+
+// The grades in the legend (those with history, thin ones only when shown),
+// each with its stable colour; `on` is false for one hidden from the legend.
+function _mgLegendItems(){
+  return MG.grades.map((x,i)=>({x, color:_MG_INK[i%_MG_INK.length], hist:MG.hist[x.type_id],
+      on:!MG.off.has(x.type_id)}))
+    .filter(s=>s.hist && s.hist.length && (MG.thin || !s.x.thin));
+}
+// The grades the chart draws.
+function _mgShown(){ return _mgLegendItems().filter(s=>s.on); }
+
+function _mgLabel(x){ return x.grade==="base"?"base":x.grade; }
+
+function _mgBodyHtml(){
+  const stats=MG.grades.map(x=>({x, s:_mgStats(MG.hist[x.type_id], x.volume)}));
+  const base=(stats.find(r=>r.x.grade==="base")||{}).s;
+  const liquid=stats.filter(r=>r.s && r.s.d14!=null && !r.x.thin);
+  const best=(liquid.length?liquid:stats.filter(r=>r.s && r.s.d14!=null))
+    .sort((a,b)=>b.s.d14-a.s.d14)[0];
+  const n=v=>v==null?"—":fmtNum(Math.round(v));
+  const vsBase=s=>{
+    if(!base || !base.d14 || !s || s.d14==null || s===base) return "—";
+    const p=(s.d14/base.d14-1)*100;
+    return `<span class="${p>0?"pos":p<0?"neg":""}">${p>0?"+":""}${p.toFixed(0)}%</span>`;
+  };
+  const rows=stats.map((r,i)=>`<tr class="${r===best?"mg-best":""}${r.x.thin?" msite-thin":""}">
+      <td><i class="mg-sw" style="--c:${_MG_INK[i%_MG_INK.length]}"></i><button class="mg-gname" data-tid="${r.x.type_id}" data-name="${authEsc(r.x.name)}" data-tip="Full price history of ${authEsc(r.x.name)}">${authEsc(_mgLabel(r.x))}</button>${r.x.thin?" ?":""}${r.x.mined?" ✓":""}</td>
+      <td class="num">${r.s?n(r.s.last):"—"}</td>
+      <td class="num">${r.s?n(r.s.d14):"—"}</td>
+      <td class="num">${r.s?n(r.s.d90):"—"}</td>
+      <td class="num">${r.s?n(r.s.d365):"—"}</td>
+      <td class="num">${r.s?vsBase(r.s):"—"}</td>
+      <td class="num">${r.s?n(r.s.perDay):"no trades"}</td>
+    </tr>`).join("");
+  const items=_mgLegendItems();
+  const legend=`<div class="ph-legend">${items.map(s=>`<button class="ph-leg mg-leg${s.on?"":" off"}" data-tid="${s.x.type_id}"
+      data-tip="${s.on?"Hide":"Show"} ${authEsc(s.x.name)}"><i class="line" style="--c:${s.color}"></i>${authEsc(_mgLabel(s.x))}</button>`).join("")}
+      <span class="ph-leg ph-leg-pane" id="mgClipNote"></span></div>`;
+  const chart=!items.length
+    ? `<div class="ph-empty">No grade with a real market has history to chart. Turn on thin markets to see the rest.</div>`
+    : legend+(_mgShown().length?`<div class="ph-chart" id="mgChart"></div>`
+      :`<div class="ph-empty">Every grade is hidden. Click one in the legend to show it.</div>`);
+  return `${chart}
+    <div class="ph-table-wrap mg-table-wrap"><table class="ph-table">
+      <thead><tr><th>Grade</th><th class="num" data-tip="The last day it traded">Last day</th>
+        <th class="num" data-tip="Volume-weighted average over its last 14 trading days: the figure on the page">14 days</th>
+        <th class="num">90 days</th><th class="num">1 year</th>
+        <th class="num" data-tip="14-day average against the base grade's">vs base</th>
+        <th class="num" data-tip="Units traded a day at Jita over the last 14 days">Units/day</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>`;
+}
+
+function _mgDraw(tries){
+  const el=document.getElementById("mgChart");
+  if(!el || typeof ApexCharts==="undefined") return;
+  if(!el.clientWidth){ if(tries<30) requestAnimationFrame(()=>_mgDraw(tries+1)); return; }
+  _mgDestroy();
+  const shown=_mgShown();
+  const end=Math.max(...shown.map(s=>_mgT(s.hist[s.hist.length-1].date)));
+  const days=parseInt(MG.range,10)||90;
+  const series=shown.map(s=>({name:_mgLabel(s.x), data:_mgSeries(s.hist, s.x.volume, end, days, MG.smooth)}));
+  const dom=_mgDomain(series.map(s=>s.data));
+  const note=document.getElementById("mgClipNote");
+  if(note) note.textContent=dom.clipped?`A few spikes run off the top; hover for their value`:"";
+  MG.chart=new ApexCharts(el, {
+    chart:{type:"line", height:320, background:"transparent", fontFamily:"inherit",
+      toolbar:{show:true, tools:{download:false, selection:true, zoom:true, zoomin:true, zoomout:true, pan:true, reset:true}},
+      zoom:{enabled:true, type:"x"}, animations:{enabled:false}},
+    theme:{mode:"dark"},
+    series, colors:shown.map(s=>s.color),
+    stroke:{width:2, curve:"straight"}, markers:{size:0, hover:{size:4}},
+    xaxis:{type:"datetime", labels:{datetimeUTC:true, style:{colors:"#5a7a95", fontSize:"10px"}},
+      axisBorder:{color:"#1f3044"}, axisTicks:{color:"#1f3044"}, tooltip:{enabled:false}},
+    yaxis:{min:dom.lo, max:dom.hi, tickAmount:dom.ticks, labels:{minWidth:56, style:{colors:"#5a7a95", fontSize:"10px"}, formatter:v=>fmtNum(Math.round(v))},
+      title:{text:"ISK/m³", style:{color:"#5a7a95", fontSize:"10px", fontWeight:400}}},
+    grid:{borderColor:"#1f3044", strokeDashArray:3},
+    dataLabels:{enabled:false}, legend:{show:false},
+    tooltip:{theme:"dark", shared:true, intersect:false, x:{format:"dd MMM yyyy"},
+      y:{formatter:v=>v==null?"—":`${fmtNum(Math.round(v))} ISK/m³`}},
+  });
+  MG.chart.render();
+}

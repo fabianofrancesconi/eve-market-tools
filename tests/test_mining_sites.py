@@ -712,6 +712,7 @@ def test_endpoint_grades_use_traded_prices(glue, monkeypatch):
     out = lp_web.do_mining_sites({"jumps": ["2"]})
     wg = out["grades"]["White Glaze"][0]
     assert wg["isk_m3"] == pytest.approx(900) and wg["basis"] == "traded"
+    assert wg["volume"] == pytest.approx(1000)       # lets the page chart ISK/m³
     assert out["families"]["White Glaze"]["systems"] == 1
 
 

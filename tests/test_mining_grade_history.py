@@ -121,3 +121,87 @@ def test_back_button_returns_to_all_resources():
     script = HARNESS + sources + "\n(()=>{\n" + BACK_CHECKS + "\n})();"
     r = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
+
+
+COMPARE_CHECKS = """
+MINE.view = "sites";
+const day = (date, average, volume) => ({date, average, volume});
+
+// Stats are ISK/m³, counted over the last N traded days like the page's figure.
+const h = [day("2026-12-01", 120, 10), day("2026-12-02", 240, 30), day("2026-12-03", 360, 0)];
+const st = _mgStats(h, 1.2);
+assert.equal(st.last, 300);
+assert.equal(Math.round(st.d14), Math.round((120*10 + 240*30) / 40 / 1.2));
+assert.equal(st.perDay, 40/14);
+assert.equal(_mgStats([], 1.2), null);
+
+// Series: range cut from `end`; smoothing is a 7-day volume-weighted average.
+const end = _mgT("2026-12-10");
+const hist = [day("2026-12-01", 100, 1), day("2026-12-09", 200, 1), day("2026-12-10", 400, 3)];
+assert.deepEqual(_mgSeries(hist, 2, end, 2, false).map(p=>p[1]), [100, 200]);
+// 12-01 drops out of 12-09's 7-day window; 12-10 = (200*1 + 400*3) / 4
+assert.deepEqual(_mgSeries(hist, 2, end, 30, true).map(p=>p[1]), [50, 100, 175]);
+
+// Rows get "Where to mine" + "Compare grades"; one-grade resources no compare.
+const d = {resources:[{name:"Kernite", kind:"ore"}, {name:"White Glaze", kind:"ice"}],
+  pace:{}, fleet:[],
+  families:{Kernite:{systems:3, sources:["belt"]}, "White Glaze":{systems:1, sources:["ice"]}},
+  grades:{Kernite:[
+    {type_id:20, name:"Kernite", grade:"base", volume:1.2, isk_m3:462, thin:false},
+    {type_id:17452, name:"Kernite II-Grade", grade:"II", volume:1.2, isk_m3:171, thin:false},
+    {type_id:17453, name:"Kernite III-Grade", grade:"III", volume:1.2, isk_m3:204, thin:true}],
+   "White Glaze":[{type_id:16265, name:"White Glaze", grade:"base", volume:1000, isk_m3:182, thin:false}]}};
+const html = _msiteGradesHtml(d);
+assert.match(html, /msite-act-where" data-res="Kernite"/);
+assert.match(html, /msite-act-cmp" data-res="Kernite"/);
+assert.doesNotMatch(html, /msite-act-cmp" data-res="White Glaze"/);
+assert.match(html, /msite-act-where" data-res="White Glaze"/);
+// Already narrowed to one resource: no "Where to mine".
+assert.doesNotMatch(_msiteGradesHtml({...d, resource:"Kernite"}), /msite-act-where/);
+
+// "Compare grades" opens the comparison, not the row's filter.
+const compared = [];
+msiteCompareGrades = fam => compared.push(fam);
+const before = MSITE.resource;
+handlers.click.forEach(fn=>fn({target:{closest:sel=>
+  sel===".msite-act-cmp" ? {dataset:{res:"Kernite"}} : sel===".msite-pick" ? {dataset:{res:"Kernite"}} : null}}));
+assert.deepEqual(compared, ["Kernite"]);
+assert.equal(MSITE.resource, before);
+
+// Comparison table: best liquid 14-day grade in bold, % vs base, thin dimmed.
+Object.assign(MG, {fam:"Kernite", grades:d.grades.Kernite, thin:false, hist:{
+  20:[day("2026-12-10", 554, 100)], 17452:[day("2026-12-10", 205, 100)], 17453:[day("2026-12-10", 999, 1)]}});
+const body = _mgBodyHtml();
+assert.match(body, /<tr class="mg-best">[\\s\\S]*?data-tid="20"/);          // base wins (III is thin)
+assert.match(body, /data-tid="17452"[\\s\\S]*?class="neg">-63%/);
+assert.match(body, /<tr class=" msite-thin">[\\s\\S]*?data-tid="17453"/);
+assert.deepEqual(_mgShown().map(s=>s.x.grade), ["base", "II"]);          // thin hidden
+MG.thin = true;
+assert.deepEqual(_mgShown().map(s=>s.x.grade), ["base", "II", "III"]);
+// The legend hides a grade from the chart; it stays in the legend.
+MG.off = new Set([17452]);
+assert.deepEqual(_mgShown().map(s=>s.x.grade), ["base", "III"]);
+assert.deepEqual(_mgLegendItems().map(s=>[s.x.grade, s.on]), [["base",true],["II",false],["III",true]]);
+
+// Y axis: a few spikes are capped above the 95th percentile, on round steps.
+const flat = Array.from({length:100}, (_, i)=>[i, 150 + (i % 3) * 100]);   // 150..350
+let dom = _mgDomain([flat]);
+assert.equal(dom.clipped, false);
+assert.ok(dom.hi >= 350 && dom.lo <= 150);
+assert.equal((dom.hi - dom.lo) % dom.ticks, 0);
+dom = _mgDomain([flat.concat([[200, 2499], [201, 2487]])]);
+assert.equal(dom.clipped, true);
+assert.ok(dom.hi < 1000 && dom.hi >= 350, String(dom.hi));
+assert.deepEqual(_mgDomain([[]]), {lo:0, hi:1, ticks:1, clipped:false});
+"""
+
+
+def test_compare_grades():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    sources = "\n".join((ROOT / "static" / "js" / n).read_text()
+                        for n in ("mining.js", "mining_sites.js"))
+    script = HARNESS + sources + "\n(()=>{\n" + COMPARE_CHECKS + "\n})();"
+    r = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr

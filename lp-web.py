@@ -12,7 +12,7 @@ Three apps in one local server:
     python lp-web.py            # opens http://localhost:8765
     python lp-web.py --port 9000 --no-browser
 """
-__version__ = "1.163.13"
+__version__ = "1.163.14"
 
 import argparse
 import base64
@@ -4239,7 +4239,7 @@ def do_mining_sites(q):
     grade_out = {}
     for fam, rows_ in grades.items():
         vol = float((types.get(names.get(fam)) or {}).get("volume") or 0)
-        grade_out[fam] = [{"type_id": tid, "name": nm, "grade": g,
+        grade_out[fam] = [{"type_id": tid, "name": nm, "grade": g, "volume": vol or None,
                            "isk_m3": (prices[tid] / vol) if (prices.get(tid) and vol) else None,
                            "units_per_day": (traded.get(tid) or {}).get("units_per_day"),
                            "thin": (traded.get(tid) or {}).get("thin", True),

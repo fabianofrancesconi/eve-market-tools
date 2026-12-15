@@ -106,7 +106,7 @@ assert.match(body.innerHTML, /Probe for <span[^>]*><\\/span><b>Amber Cytoserocin
 assert.doesNotMatch(body.innerHTML, /Mine <span[^>]*><\\/span><b>Amber Cytoserocin<\\/b> in/);
 assert.match(body.innerHTML, /Try first: <span class="msite-scan-sys"><b>Ihakana<\\/b>/);
 assert.match(body.innerHTML, /<b>The Forge<\\/b> <span class="lg-dimval">region<\\/span>/);
-assert.match(body.innerHTML, /scan plan: 1 system/);
+assert.match(body.innerHTML, /msite-pick msite-plan-btn" data-res="Amber Cytoserocin"[^>]*>Scan plan: 1 system →/);
 assert.match(body.innerHTML, /Scan plan: 1 system →/);
 assert.equal(_msitePicks(d, [P], "iskh")[0].scan, undefined);   // ore keeps its place
 

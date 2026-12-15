@@ -3457,6 +3457,7 @@
   .msite-cardsub { flex-basis:100%; margin-top:2px; }
   .msite-pick { cursor:pointer; }
   .msite-pick:hover td { background:rgba(79,195,247,.06); }
+  .msite-plan-btn { margin-top:3px; }
   .msite-grades span { display:inline-block; margin-right:10px; color:var(--dim); white-space:nowrap; }
   .msite-grades span.msite-gbest { color:var(--fg, #c8d8e8); font-weight:700; }
   .ledger-table td.msite-grades { white-space:normal; }

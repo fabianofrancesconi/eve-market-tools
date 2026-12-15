@@ -87,10 +87,7 @@ function renderAuthChip(){
   $("#char-empty").classList.toggle("hidden", AUTH.loggedIn);
   $("#char-body").classList.toggle("hidden", !AUTH.loggedIn);
   if(typeof expApplyAuth==="function") expApplyAuth();
-  if(AUTH.loggedIn){
-    $("#chip-name").textContent=accountLabel();
-    renderSettingsPanel();
-  }
+  if(AUTH.loggedIn) renderSettingsPanel();
   if(typeof renderPageCharBadges==="function") renderPageCharBadges();
   updateGlobalWallet();
   if(ACTIVE_TAB==="char" && !AUTH.loggedIn) switchTab("ind");
@@ -100,6 +97,13 @@ function renderAuthChip(){
 // The header label for the whole account. EVE SSO gives us no account name — a
 // token only carries a per-character name — so we use the first-linked
 // character's name, plus a count when more than one character is linked.
+// The header chip names the character the current page is using (the default,
+// or the page's own assignment): the same one whose wallet the header shows.
+function chipLabel(cid){
+  const chars=AUTH.characters||[];
+  const name=charName(cid)||(chars[0]&&chars[0].name)||AUTH.name||"Capsuleer";
+  return chars.length>1 ? `${name} · ${chars.length} chars` : name;
+}
 function accountLabel(){
   const chars=AUTH.characters||[];
   if(!chars.length) return AUTH.name||"Capsuleer";
@@ -197,6 +201,8 @@ function updateGlobalWallet(){
   const field=$("#g-wallet-field"), val=$("#g-wallet");
   const cid=PAGE_CHAR_PAGES.includes(ACTIVE_TAB)?assignedCharId(ACTIVE_TAB):AUTH.activeCharId;
   const bal=AUTH.loggedIn?charWallet(cid):null;
+  const nameEl=$("#chip-name");
+  if(nameEl && AUTH.loggedIn) nameEl.textContent=chipLabel(cid);
   const who=(typeof charName==="function"&&charName(cid))||"the active character";
   const tip=bal==null?`${who}'s wallet is unavailable.`:
     `${who}'s wallet — ${Math.round(bal).toLocaleString()} ISK to spend on materials, job installs and listing fees.`;
@@ -1925,12 +1931,15 @@ function renderSettingsPanel(){
   const charOpts=(sel)=>AUTH.characters.map(c=>
     `<option value="${c.character_id}"${c.character_id===sel?" selected":""}>${authEsc(c.name)}</option>`).join("");
   const defName=charName(AUTH.activeCharId)||"—";
-  // Character list: name + remove. Which character is the default is chosen by
-  // the "Default character" select below, not per-row buttons.
+  // Character list: name, "Set as default" (or the ★ on the default) and remove.
+  // Clicking a character's name makes it the default too.
   const chars=AUTH.characters.map(c=>{
     const isDefault=c.character_id===AUTH.activeCharId;
-    return `<div class="set-char-row" data-cid="${c.character_id}">`
-      +`<span class="set-char-name">${authEsc(c.name)}${isDefault?' <span class="set-char-active">★ default</span>':''}</span>`
+    return `<div class="set-char-row${isDefault?" is-default":""}" data-cid="${c.character_id}">`
+      +(isDefault
+        ? `<span class="set-char-name">${authEsc(c.name)} <span class="set-char-active">★ default</span></span>`
+        : `<button class="set-char-name set-char-pick" data-cid="${c.character_id}" title="Use ${authEsc(c.name)} as the default character">${authEsc(c.name)}</button>`
+          +`<button class="set-char-def auth-btn-sm" data-cid="${c.character_id}" title="Use ${authEsc(c.name)} as the default character">Set as default</button>`)
       +`<button class="set-char-rm" data-cid="${c.character_id}" title="Remove ${authEsc(c.name)}">✕</button>`
       +`</div>`;
   }).join("");
@@ -1958,6 +1967,8 @@ function renderSettingsPanel(){
     +`<div class="set-section"><div class="set-head">Page assignments</div>`
       +`<div class="set-assign-hint">Choose which character each tool uses. Industry uses that character's skills &amp; blueprints; LP Store uses their loyalty points; Exploration tracks them.</div>`
       +assigns+`</div>`;
+  sp.querySelectorAll(".set-char-pick, .set-char-def").forEach(b=>
+    b.onclick=e=>{ e.stopPropagation(); switchActiveChar(parseInt(b.dataset.cid)); });
   sp.querySelectorAll(".set-char-rm").forEach(b=>
     b.onclick=e=>{ e.stopPropagation(); doLogout(parseInt(b.dataset.cid)); });
   const add=sp.querySelector("#set-add-char");

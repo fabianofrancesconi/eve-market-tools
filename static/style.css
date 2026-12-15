@@ -178,6 +178,10 @@
   .set-char-row { display:flex; align-items:center; gap:8px; padding:4px 0; }
   .set-char-name { flex:1; color:var(--fg); font-size:13px; }
   .set-char-active { color:var(--gold); font-size:11px; font-weight:600; }
+  button.set-char-name { background:none; border:none; padding:0; text-align:left; cursor:pointer; font:inherit; font-size:13px; }
+  button.set-char-name:hover { color:var(--cyan); text-decoration:underline; }
+  .set-char-def { padding:2px 8px; font-size:11px; background:none; color:var(--cyan); border:1px solid var(--cyan2); }
+  .set-char-def:hover { background:var(--cyan2); color:var(--bg); }
   .set-char-rm { background:none; border:none; color:var(--dim2); cursor:pointer;
     font-size:13.5px; padding:2px 4px; line-height:1; }
   .set-char-rm:hover { color:var(--red); }

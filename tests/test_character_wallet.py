@@ -61,7 +61,7 @@ function accountLabel(){ return "Account"; }
 function updateIndGate(){}
 function expApplyAuth(){}
 """
-    names = ("charById", "charName", "assignedCharId", "charWallet",
+    names = ("charById", "charName", "chipLabel", "assignedCharId", "charWallet",
              "updateGlobalWallet", "setPageChar", "applyPageChar", "renderAuthChip")
     script += "\n".join(_extract(name) for name in names)
     result = subprocess.run([node, "-e", script + "\n" + body],
@@ -147,3 +147,66 @@ assert.equal($("#chip-wallet").title, "");
 assert.equal($("#g-wallet-field").hidden, true);
 assert.equal($("#g-wallet").textContent, "—");
 """)
+
+
+@pytest.mark.parametrize("tab,name", [("ind", "Alt"), ("lp", "Main"), ("char", "Main")])
+def test_header_chip_names_the_character_in_use(tab, name):
+    """The chip shows the character the page uses (the one whose wallet is
+    shown), not always the first-linked one."""
+    _run(f"""
+ACTIVE_TAB={json.dumps(tab)};
+updateGlobalWallet();
+assert.equal($("#chip-name").textContent, "{name} · 2 chars");
+""")
+
+
+def test_header_chip_follows_a_new_default():
+    _run("""
+ACTIVE_TAB="lp";
+AUTH.activeCharId=2;
+renderAuthChip();
+assert.equal($("#chip-name").textContent, "Alt · 2 chars");
+""")
+
+
+def test_settings_rows_set_the_default():
+    """Each other character has "Set as default", and its name is clickable
+    too; the default shows the ★ instead."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    script = """
+const assert = require("node:assert/strict");
+const AUTH = {loggedIn:true, activeCharId:1,
+  characters:[{character_id:1,name:"Main"},{character_id:2,name:"Alt"}]};
+const authEsc = s => String(s);
+function getPref(k, d){ return d; }
+function charName(cid){ const c=AUTH.characters.find(c=>c.character_id===cid); return c?c.name:null; }
+function accountLabel(){ return "Account"; }
+const PAGE_CHAR_PAGES=["ind"], PAGE_CHAR_LABELS={ind:"Industry"};
+const switched=[];
+function switchActiveChar(cid){ switched.push(cid); }
+function doLogin(){} function doLogout(){} function setPageChar(){}
+const buttons={};
+const sp={innerHTML:"", querySelector:()=>null,
+  querySelectorAll(sel){
+    const out=[];
+    for(const part of sel.split(",").map(x=>x.trim().slice(1))){
+      const re=new RegExp('<button class="[^"]*\\\\b'+part+'\\\\b[^"]*" data-cid="(\\\\d+)"', "g");
+      let m; while((m=re.exec(this.innerHTML))) out.push(buttons[part+m[1]]={dataset:{cid:m[1]}, onclick:null});
+    }
+    return out;
+  }};
+function $(){ return sp; }
+""" + _extract("renderSettingsPanel") + """
+renderSettingsPanel();
+assert.match(sp.innerHTML, /Main <span class="set-char-active">★ default/);
+assert.doesNotMatch(sp.innerHTML, /set-char-def[^>]*data-cid="1"/);
+assert.match(sp.innerHTML, /set-char-def auth-btn-sm" data-cid="2"[^>]*>Set as default</);
+const stop={stopPropagation(){}};
+buttons["set-char-def2"].onclick(stop);
+buttons["set-char-pick2"].onclick(stop);
+assert.deepEqual(switched, [2, 2]);
+"""
+    r = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=20)
+    assert r.returncode == 0, r.stderr

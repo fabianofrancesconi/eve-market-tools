@@ -269,10 +269,11 @@ const _MSITE_RANK_VAL={
 // regions, and nothing public says which systems have one up. So a gas pick is
 // a scan plan: every system in range that can have it, likeliest first.
 //
-// "Likeliest" is a judgement, not a probability: gas sites are more common in
-// low and null than in high-sec (gas guides), a quiet system or a dead end is
-// less likely to have been found and harvested already, and a nearer system
-// is cheaper to check. Your own scans (pasted or a quick "no gas" / "gas
+// "Likeliest" is a judgement, not a probability. Security weighs most: gas
+// sites are more common in low and null than in high-sec (the one signal the
+// gas guides back). Then a quiet system or a dead end is less likely to have
+// been found and harvested already (our guess), and a nearer system is cheaper
+// to check. Your own scans (pasted or a quick "no gas" / "gas
 // here") override all of that: a site you found goes first, a system you
 // checked recently goes last.
 const _MSITE_SCAN_FOUND=7*86400, _MSITE_SCAN_EMPTY=2*86400;
@@ -293,19 +294,20 @@ function _msiteOdds(name, row, scans, now){
   if(e && e.verdict==="none" && age<_MSITE_SCAN_EMPTY)
     return {tier:"checked", score:-1e6+age, reasons:[`scanned ${ago}: no gas site`]};
   const reasons=[]; let score=0;
-  if(row.space==="null"){ score+=2; reasons.push("null-sec: gas sites are more common"); }
-  else if(row.space==="low"){ score+=1.5; reasons.push("low-sec: gas sites are more common than in high-sec"); }
+  if(row.space==="null"){ score+=3.5; reasons.push("null-sec: gas sites are more common than in high-sec"); }
+  else if(row.space==="low"){ score+=3; reasons.push("low-sec: gas sites are more common than in high-sec"); }
+  else reasons.push("high-sec: gas sites are rarer here");
   const j=row.jumps_per_hour;
   if(j==null) reasons.push("traffic not sampled yet");
-  else if(j<10){ score+=2; reasons.push(`quiet: ~${Math.round(j)} jumps/h, so fewer players to harvest it first`); }
-  else if(j<40){ score+=1; reasons.push(`light traffic: ~${Math.round(j)} jumps/h`); }
+  else if(j<10){ score+=1.5; reasons.push(`quiet: ~${Math.round(j)} jumps/h, so fewer players to harvest it first`); }
+  else if(j<40){ score+=0.5; reasons.push(`light traffic: ~${Math.round(j)} jumps/h`); }
   else if(j>=100){ score-=1; reasons.push(`busy: ~${Math.round(j)} jumps/h, so sites get found and harvested fast`); }
-  if(row.gates===1){ score+=1; reasons.push("dead end: few pass through"); }
+  if(row.gates===1){ score+=0.5; reasons.push("dead end: few pass through"); }
   if(e && e.verdict==="partial" && age<_MSITE_SCAN_EMPTY)
     reasons.push(`partly scanned ${ago}: ${e.unresolved} signature${e.unresolved===1?"":"s"} not identified`);
   else if(e && e.verdict!=="gas") reasons.push(`no gas when you scanned it ${ago}`);
   score-=row.jumps*0.1;
-  return {tier:score>=2.5?"better":score>=0.5?"fair":"low", score, reasons};
+  return {tier:score>=3?"better":score>=1?"fair":"low", score, reasons};
 }
 // [{row, res, odds}] for a gas resource over the rows shown, likeliest first.
 function _msiteScanPlan(name, rows, scans, now){
@@ -521,7 +523,7 @@ function _msiteBestGrade(g){
 // The scan plan for one gas: every system that can have it, likeliest first,
 // with why, and where you log what you found (a pasted probe-scanner result
 // or a quick verdict). Logs are per system, shared by your characters.
-function _msitePlanHtml(p, d){
+function _msitePlanHtml(p, d, hidden){
   const scans=d.scans||{}, now=_msiteNow();
   const sel=MSITE.scanSys && p.scan.some(x=>String(x.row.system_id)===String(MSITE.scanSys)) ? String(MSITE.scanSys) : String(p.scan[0].row.system_id);
   const opts=p.scan.map(x=>`<option value="${x.row.system_id}" ${String(x.row.system_id)===sel?"selected":""}>${authEsc(x.row.name)}</option>`).join("");
@@ -547,10 +549,20 @@ function _msitePlanHtml(p, d){
     </tr>`;}).join("");
   return `<section class="stats-card"><div class="stats-card-head"><span class="stats-card-title">Scan plan: ${p.scan.length} system${p.scan.length===1?"":"s"} that can have ${authEsc(p.name)}</span>
       <span class="stats-card-note">likeliest first: what you've found or checked, then low/null-sec, quiet systems and dead ends, then distance. Odds are a judgement, not a measurement: nothing public tracks gas sites.</span></div>
-    ${log}
+    ${_msiteHiddenNote(hidden)}${log}
     <div class="stats-table-wrap"><table class="ledger-table mine-table msite-table msite-plan">
       <thead><tr><th class="num">#</th><th class="lg-item">System</th><th class="num">Jumps</th><th class="lg-item">Odds</th><th>Danger</th><th class="lg-item">Your scan</th></tr></thead>
       <tbody>${body}</tbody></table></div></section>`;
+}
+
+// The danger filter drops systems from the plan, and low-sec never rates
+// below "Stay alert", so a safe-only filter hides exactly the likelier half.
+function _msiteHiddenNote(hidden){
+  if(!hidden || !hidden.length) return "";
+  const low=hidden.filter(r=>r.space!=="high").length;
+  return `<div class="msite-warn msite-hero-note">${hidden.length} more system${hidden.length===1?"":"s"} that can have it ${hidden.length===1?"is":"are"} hidden by your danger filter${
+    low?`, ${low} of them in low or null-sec, where gas is more common (low-sec rates "Stay alert" at best)`:""}.
+    <button class="secondary msite-dg-all">Show all</button></div>`;
 }
 
 // Log a scan: a paste (text) or a quick verdict (none / gas / clear).
@@ -665,7 +677,8 @@ function renderMineSites(){
     // A background refresh mustn't wipe a scan you're halfway through pasting.
     const byId=id=>(typeof document.getElementById==="function")?document.getElementById(id):null;
     const was=byId("msite-scan-text"), kept=was?was.value:"";
-    body.innerHTML=top+legend+_msiteHeroHtml(p, d, "the likeliest system to have it", true)+_msitePlanHtml(p, d)+note;
+    const hidden=all.filter(r=>!shown.includes(r) && (r.resources||[]).some(x=>x.name===chosen));
+    body.innerHTML=top+legend+_msiteHeroHtml(p, d, "the likeliest system to have it", true)+_msitePlanHtml(p, d, hidden)+note;
     const now_=kept?byId("msite-scan-text"):null;
     if(now_) now_.value=kept;
     return;

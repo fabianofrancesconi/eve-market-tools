@@ -116,7 +116,7 @@ const now = Date.now()/1000;
 const S = (name, system_id, o) => ({...G, name, system_id, danger:lvl("alert", 30), ...o});
 const busyHigh = S("Perimeter", 1, {space:"high", sec:0.9, jumps:1, jumps_per_hour:300, gates:6});
 const quietLow = S("Nourvukaiken", 2, {space:"low", sec:0.3, jumps:4, jumps_per_hour:4, gates:1});
-const midHigh  = S("Saisio", 3, {space:"high", sec:0.7, jumps:3, jumps_per_hour:25, gates:3});
+const midHigh  = S("Saisio", 3, {space:"high", sec:0.7, jumps:3, jumps_per_hour:5, gates:1});
 const checked  = S("Sobaseki", 4, {space:"low", sec:0.4, jumps:2, jumps_per_hour:2, gates:1});
 const found    = S("Kaimon", 5, {space:"high", sec:0.8, jumps:6, jumps_per_hour:300, gates:4});
 const scans = {"4":{verdict:"none", at:now-3600, gas:[]},
@@ -127,6 +127,12 @@ assert.deepEqual(plan.map(x=>x.odds.tier), ["found", "better", "fair", "low", "c
 assert.match(plan[0].odds.reasons[0], /Bandit Nebula \\(XTA-525\\) found 2h ago/);
 assert.match(plan[1].odds.reasons.join(";"), /quiet: ~4 jumps\\/h.*dead end/);
 assert.match(plan[3].odds.reasons.join(";"), /busy: ~300 jumps\\/h/);
+// Security weighs most: a quiet high-sec dead end is only "fair", an ordinary
+// low-sec system with some traffic still beats it.
+const lowBusy = S("Ikao", 6, {space:"low", sec:0.4, jumps:3, jumps_per_hour:60, gates:3});
+const planSec = _msiteScanPlan("Amber Cytoserocin", [midHigh, lowBusy], {}, now);
+assert.deepEqual(planSec.map(x=>[x.row.name, x.odds.tier]), [["Ikao","fair"], ["Saisio","fair"]]);
+assert.match(planSec[1].odds.reasons[0], /high-sec: gas sites are rarer/);
 // A gas site of another colour doesn't count as this one; an old "no gas" expires.
 const other = {"5":{verdict:"gas", at:now-60, gas:[{gas:"Golden Mykoserocin"}]}, "4":{verdict:"none", at:now-3*86400, gas:[]}};
 const plan2 = _msiteScanPlan("Amber Cytoserocin", [checked, found], other, now);
@@ -145,6 +151,15 @@ assert.match(body.innerHTML, /id="msite-scan-text"/);
 assert.match(body.innerHTML, /data-sys="2" data-v="none"/);
 assert.match(body.innerHTML, /<tr class="msite-plan-checked">/);
 assert.ok(body.innerHTML.indexOf("<b>Kaimon</b>") < body.innerHTML.indexOf("<b>Nourvukaiken</b>"));
+assert.doesNotMatch(body.innerHTML, /hidden by your danger filter/);
+// A safe-only danger filter hides the low-sec systems: the plan says so.
+MSITE.danger = ["afk"];
+const safe = lvl("afk", 5);
+MSITE.data = {...MSITE.data, levels:[{key:"afk", label:"AFK-safe"}],
+  rows:[{...busyHigh, danger:safe}, quietLow, checked, {...found, danger:safe}]};
+renderMineSites();
+assert.match(body.innerHTML, /2 more systems that can have it are hidden by your danger filter, 2 of them in low or null-sec/);
+MSITE.danger = [];
 // Unstable null-sec clouds still warn in the drill-down's headline.
 MSITE.resource = "Malachite Cytoserocin";
 MSITE.data = {...MSITE.data, resource:"Malachite Cytoserocin", rows:[G]};

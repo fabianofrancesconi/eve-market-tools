@@ -509,6 +509,25 @@ def test_sites_endpoint_sends_guidance(glue, monkeypatch):
     assert out["fleet"] == [] and out["fleet_known"] is False
 
 
+def test_sites_endpoint_sends_pilots(glue, monkeypatch):
+    """The "Route for" picker (Set destination) reads the account's characters
+    from the sites response; a failure there must not break the finder."""
+    acct = type("A", (), {"lock": __import__("threading").Lock(), "account_id": None,
+                          "characters": {}})()
+    monkeypatch.setattr(lp_web, "require_account", lambda: acct)
+    monkeypatch.setattr(lp_web, "_zkill_losses", lambda rids: ({}, []))
+    monkeypatch.setattr(lp_web, "_mining_fleet", lambda *a, **k: ([], False))
+    pilots = [{"character_id": 1, "name": "Main", "scope_ok": True, "online": True}]
+    monkeypatch.setattr(lp_web, "_pilots", lambda a: pilots)
+    assert lp_web.do_mining_sites({"jumps": ["1"]})["pilots"] == pilots
+
+    def boom(a):
+        raise RuntimeError("esi down")
+    monkeypatch.setattr(lp_web, "_pilots", boom)
+    out = lp_web.do_mining_sites({"jumps": ["1"]})
+    assert out["pilots"] == [] and out["rows"] is not None
+
+
 def test_frontend_shows_where_and_needs():
     js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
     for needle in ("function _msiteNeedHtml", "None of your ships is fitted for it",

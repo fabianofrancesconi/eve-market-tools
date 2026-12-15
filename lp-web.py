@@ -4372,6 +4372,11 @@ def do_mining_sites(q):
                           for tid, nm, g in rows_]
     families = mining_sites.family_presence(every)
     mining_sites.attach_best_ships(found, fleet, world["adj"])
+    try:
+        pilots = _pilots(acct) if acct else []
+    except Exception as e:  # noqa: BLE001 — only the "Route for" picker needs it
+        print(f"[mining-sites] pilots failed: {type(e).__name__}: {e}", file=sys.stderr)
+        pilots = []
     return {
         "origin": {"system_id": origin, "name": world["systems"][origin]["n"]},
         "jumps": jumps, "spaces": sorted(spaces), "resource": resource,
@@ -4383,6 +4388,7 @@ def do_mining_sites(q):
                       for n in names],
         "pace": pace,
         "fleet": fleet, "fleet_known": fleet_ok, "fleet_diag": fleet_diag,
+        "pilots": pilots,
         "grades": grade_out, "families": families,
         "how": mining_sites.HOW_TO, "where": mining_sites.WHERE,
         "zkill": {"regions": len(region_ids), "pending": len(zk_pending)},
@@ -4390,6 +4396,112 @@ def do_mining_sites(q):
         "levels": [{"key": k, "label": lbl, "max": b} for b, k, lbl in mining_sites.DANGER_LEVELS],
     }
 
+
+
+# ── In-game autopilot ────────────────────────────────────────────────────────
+# "Set destination" in the browser: ESI writes the route into the character's
+# running EVE client. Which character it goes to is the user's pick; by default
+# every character that is in game right now.
+
+_ONLINE_SCOPE = "esi-location.read_online.v1"
+_PILOT_ONLINE: dict = {}         # cid -> (checked_at, online)
+_PILOT_ONLINE_TTL = 30           # ESI caches /online/ ~60s anyway
+
+
+def _pilot_online(acct, cid, char):
+    """Whether the character is in game (ESI, briefly cached), or None when
+    that can't be told (no scope, ESI error)."""
+    if _ONLINE_SCOPE not in (char.get("scopes") or []):
+        return None
+    now = time.time()
+    hit = _PILOT_ONLINE.get(cid)
+    if hit and now - hit[0] < _PILOT_ONLINE_TTL:
+        return hit[1]
+    try:
+        online = bool(sso_core.fetch_online(_access_token(acct, cid), cid, SESSION).get("online"))
+    except (LPError, requests.RequestException) as e:
+        print(f"[waypoint] online check failed for {cid}: {type(e).__name__}: {e}", file=sys.stderr)
+        return None
+    _PILOT_ONLINE[cid] = (now, online)
+    return online
+
+
+def _pilots(acct):
+    """Every character on the account: may we set its destination, is it in game."""
+    with acct.lock:
+        chars = [dict(c) for c in acct.characters.values()]
+    out = []
+    for c in chars:
+        cid = c["character_id"]
+        ok = sso_core.WAYPOINT_SCOPE in (c.get("scopes") or [])
+        out.append({"character_id": cid, "name": c.get("name") or str(cid),
+                    "scope_ok": ok, "online": _pilot_online(acct, cid, c) if ok else None})
+    out.sort(key=lambda p: (not p["online"], not p["scope_ok"], p["name"].lower()))
+    return out
+
+
+def do_ui_pilots(q):
+    acct = require_account()
+    return {"pilots": _pilots(acct)}
+
+
+_RELOGIN_HINT = ("log in with EVE again and pick that character, to allow "
+                 "setting destinations (a new permission)")
+
+
+def do_ui_waypoint(q):
+    """Set (or, with add=1, append) the autopilot destination in game.
+    pilot = a character id, or empty for every character in game."""
+    acct = require_account()
+    try:
+        dest = int(q.get("destination_id", [""])[0])
+    except (TypeError, ValueError):
+        dest = 0
+    if dest <= 0:
+        raise LPError("No destination given.")
+    add = (q.get("add", ["0"])[0] or "").lower() in ("1", "true")
+    who = (q.get("pilot", [""])[0] or "").strip()
+    pilots = _pilots(acct)
+    warning = None
+    if who:
+        try:
+            p = next(x for x in pilots if x["character_id"] == int(who))
+        except (ValueError, StopIteration):
+            raise LPError("That character isn't on this account.") from None
+        if not p["scope_ok"]:
+            raise LPError(f"{p['name']} can't take destinations yet: {_RELOGIN_HINT}.")
+        targets = [p]
+        if p["online"] is False:
+            warning = (f"{p['name']} doesn't look logged into EVE (EVE reports this up to "
+                       "a minute late), so the route may not show.")
+    else:
+        scoped = [p for p in pilots if p["scope_ok"]]
+        if not scoped:
+            raise LPError(f"None of your characters can take destinations yet: {_RELOGIN_HINT}.")
+        targets = [p for p in scoped if p["online"]]
+        if not targets:
+            if len(scoped) > 1:
+                raise LPError("None of your characters is logged into EVE right now (EVE reports "
+                              "logins up to a minute late). Pick one under \"Route for\".")
+            targets = scoped
+            warning = (f"{scoped[0]['name']} doesn't look logged into EVE (EVE reports this up "
+                       "to a minute late), so the route may not show.")
+    sent, failed = [], []
+    for p in targets:
+        cid = p["character_id"]
+        try:
+            sso_core.set_waypoint(_access_token(acct, cid), cid, dest, SESSION,
+                                  clear_others=not add)
+            sent.append(p["name"])
+        except (LPError, requests.RequestException) as e:
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            print(f"[waypoint] {p['name']} ({cid}) -> {dest} failed: "
+                  f"status={status} {type(e).__name__}: {e}", file=sys.stderr)
+            failed.append({"name": p["name"], "error": str(status or type(e).__name__)})
+    if not sent:
+        raise LPError("EVE didn't take the destination: " + ", ".join(
+            f"{f['name']} ({f['error']})" for f in failed) + ".")
+    return {"ok": True, "sent": sent, "failed": failed, "warning": warning, "added": add}
 
 def do_mining_market(q):
     """One mined resource's market at a hub, for the Mining tab's pricing Call:
@@ -5966,6 +6078,7 @@ _GET_ROUTES = {
     "/api/mining/summary": do_mining_summary,
     "/api/mining/market": do_mining_market,
     "/api/mining/sites": do_mining_sites,
+    "/api/ui/pilots": do_ui_pilots,
     "/api/settings": do_settings,
     # Auth login/status/logout are handled explicitly in do_GET so they can
     # issue, refresh, or clear browser cookies.
@@ -5998,6 +6111,7 @@ _POST_ROUTES = {
     "/api/ind/builds/edit": do_ind_builds_edit,
     "/api/ind/builds/link": do_ind_builds_link,
     "/api/ind/builds/sell/abandon": do_ind_builds_sell_abandon,
+    "/api/ui/waypoint": do_ui_waypoint,
 }
 
 # Session cookie + the endpoints reachable without one (multi-user mode). The app

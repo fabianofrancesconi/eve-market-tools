@@ -47,11 +47,16 @@ SCOPES = [
     "esi-location.read_ship_type.v1",
     "esi-assets.read_assets.v1",
     "esi-industry.read_character_mining.v1",
+    "esi-ui.write_waypoint.v1",
 ]
 
 # The scope the Mining tab needs. Characters logged in before it was added lack
 # it until they log in again; the tab detects that per character.
 MINING_SCOPE = "esi-industry.read_character_mining.v1"
+
+# Lets the app set a character's in-game autopilot destination. Characters
+# logged in before it was added lack it until they log in again.
+WAYPOINT_SCOPE = "esi-ui.write_waypoint.v1"
 
 AUTH_FILE = "eve_auth.json"
 
@@ -304,6 +309,21 @@ def fetch_ship(token, character_id, session):
                     headers=_auth_headers(token), timeout=30)
     r.raise_for_status()
     return r.json()
+
+
+def set_waypoint(token, character_id, destination_id, session,
+                 clear_others=True, add_to_beginning=False):
+    """Set (clear_others) or append a waypoint in the character's running EVE
+    client: a solar system, station or structure id. Requires
+    esi-ui.write_waypoint.v1. ESI answers 204 even when the character is not
+    logged in, in which case nothing happens in game. The token picks the
+    character; character_id is only for symmetry with the other helpers."""
+    r = session.post(f"{ESI}/ui/autopilot/waypoint/",
+                     params={"destination_id": int(destination_id),
+                             "clear_other_waypoints": "true" if clear_others else "false",
+                             "add_to_beginning": "true" if add_to_beginning else "false"},
+                     headers=_auth_headers(token), timeout=30)
+    r.raise_for_status()
 
 
 def _http_date_to_epoch(value):

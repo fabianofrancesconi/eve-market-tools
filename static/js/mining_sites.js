@@ -9,10 +9,11 @@
 let MSITE = { data:null, loading:false, seq:0, err:null, resource:"", jumps:5,
               spaces:["high","low","null"], danger:[], rank:"iskh",
               sort:"danger", dir:1,      // the places of one resource
+              pilot:"",                  // who "Set destination" routes: "" = everyone in game
               timer:null };
 
 const _MSITE_KIND={ore:"ore", ice:"ice", gas:"gas", moon:"moon ore"};
-const _MSITE_SAVED=["resource","jumps","spaces","danger","rank","sort","dir"];
+const _MSITE_SAVED=["resource","jumps","spaces","danger","rank","sort","dir","pilot"];
 const _MSITE_LEVELS=["afk","low","alert","danger","extreme"];
 // Where in the system you find it, in plain words (the server's WHERE text is
 // the longer tooltip).
@@ -36,6 +37,7 @@ function msiteApplyStored(v){
   if(_MSITE_RANK_KEYS.includes(v.rank)) MSITE.rank=v.rank;
   if(["name","sec","jumps","danger"].includes(v.sort)) MSITE.sort=v.sort;
   if(v.dir===1||v.dir===-1) MSITE.dir=v.dir;
+  if(typeof v.pilot==="string" && /^\d*$/.test(v.pilot)) MSITE.pilot=v.pilot;
 }
 function _msiteSave(){
   if(typeof setPref!=="function") return;
@@ -67,6 +69,59 @@ async function msiteLoad(quiet){
   // Kill data for some regions still loading on the server: check back soon.
   if(data && data.zkill && data.zkill.pending>0)
     MSITE.timer=setTimeout(()=>{ if(ACTIVE_TAB==="mine" && MINE.view==="sites") msiteLoad(true); }, 8000);
+}
+
+// ── Set destination in game ──────────────────────────────────────────────────
+// ESI writes the route into a running EVE client. With several characters you
+// pick which one under "Route for"; by default it goes to every character
+// that's in game. The characters (and who's in game) come with the sites data.
+
+// The saved pick, or "" when that character is no longer on the account.
+function _msitePilots(){ return ((MSITE.data||{}).pilots)||null; }
+function _msitePilot(){
+  const ps=_msitePilots();
+  if(!MSITE.pilot || !ps) return MSITE.pilot||"";
+  return ps.some(p=>String(p.character_id)===MSITE.pilot)?MSITE.pilot:"";
+}
+function _msitePilotHtml(){
+  const ps=_msitePilots();
+  if(!ps || !ps.length) return "";
+  const cur=_msitePilot();
+  const pick=cur?ps.find(p=>String(p.character_id)===cur):null;
+  const none=!ps.some(p=>p.scope_ok);
+  const relogin=(none || (pick && !pick.scope_ok))
+    ? `<span class="msite-warn msite-relogin-note" data-tip="Setting the destination in game is a new permission: log in with EVE again and pick ${none?"each character":"that character"}">${none?"Log in again":"Needs a new login"} to set destinations</span>
+       <button class="secondary msite-act-sm" id="msite-relogin">Log in with EVE</button>` : "";
+  if(ps.length<2) return relogin?`<div class="msite-pilot">${relogin}</div>`:"";
+  const label=p=>authEsc(p.name)+(!p.scope_ok?" (needs login)":p.online?" · in game":p.online===false?" · offline":"");
+  const opts=[`<option value="">Everyone in game</option>`].concat(ps.map(p=>
+    `<option value="${p.character_id}" ${String(p.character_id)===cur?"selected":""}>${label(p)}</option>`)).join("");
+  return `<div class="msite-pilot"><label data-tip="Which character's autopilot Set destination routes. Everyone in game: each of your characters logged into EVE right now">Route for <select id="msite-pilot">${opts}</select></label>${relogin}</div>`;
+}
+// A "Set destination" button for one system. Shift-click adds a waypoint.
+function _msiteDestBtn(r, big){
+  if(!r || !r.system_id) return "";
+  const tip=`Set ${r.name} as your autopilot destination in EVE. Shift-click to add it as a waypoint instead`;
+  return big
+    ? `<button class="msite-act msite-dest" data-sys="${r.system_id}" data-name="${authEsc(r.name)}" data-tip="${authEsc(tip)}">Set destination</button>`
+    : `<button class="msite-act msite-act-sm msite-dest" data-sys="${r.system_id}" data-name="${authEsc(r.name)}" data-tip="${authEsc(tip)}" aria-label="Set destination: ${authEsc(r.name)}">&#8982;</button>`;
+}
+async function msiteSetDest(btn, add){
+  if(btn.disabled) return;
+  btn.disabled=true;
+  const name=btn.dataset.name;
+  try{
+    const r=await fetch("/api/ui/waypoint",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({destination_id:btn.dataset.sys, pilot:_msitePilot(), add:add?"1":"0"})});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok || d.error) throw new Error(d.error||("HTTP "+r.status));
+    let msg=`${add?"Waypoint added":"Destination set"}: ${name} for ${(d.sent||[]).join(", ")}`;
+    if(d.failed && d.failed.length) msg+=`. Failed for ${d.failed.map(f=>f.name).join(", ")}`;
+    if(d.warning) msg+=`. ${d.warning}`;
+    showToast(msg, d.warning||(d.failed&&d.failed.length)?6000:3000);
+  }catch(err){
+    showToast(String((err&&err.message)||err), 6000);
+  }finally{ btn.disabled=false; }
 }
 
 function _msiteSec(v){
@@ -129,6 +184,7 @@ function _msiteControls(d){
       <label>Resource <select id="msite-resource"><option value="">Anything: rank my options</option>${groups}</select></label>
       <label>Within <select id="msite-jumps">${jumps}</select> jumps of Jita</label>
       <div class="stats-seg msite-spaces">${sp}</div>
+      ${_msitePilotHtml()}
     </div>`;
 }
 
@@ -251,6 +307,7 @@ function _msiteHeroHtml(p, d, why, detail){
     ? `<div class="msite-warn msite-hero-note" data-tip="${authEsc(_msiteFitsAge(d))}">None of your ships is fitted for it: it needs ${authEsc(how.short||"a mining laser")}${how.modules?` (${authEsc(how.modules)})`:""}.</div>` : "";
   const grades=((d.grades||{})[p.name]||[]).filter(x=>x.type_id && x.volume).length;
   const acts=[
+    _msiteDestBtn(r, true),
     detail?"":`<button class="msite-act msite-pick" data-res="${authEsc(p.name)}" data-tip="Every place in range with ${authEsc(p.name)}, safest first">All ${p.places} place${p.places===1?"":"s"} with ${authEsc(p.name)} →</button>`,
     grades>=2?`<button class="msite-act msite-act-cmp" data-res="${authEsc(p.name)}" data-tip="Chart every grade's Jita price per m³ over time">Compare grades</button>`:"",
   ].join("");
@@ -304,7 +361,7 @@ function _msiteOptionsHtml(picks, d){
     return `<tr class="msite-pick" data-res="${authEsc(p.name)}" data-tip="Every place in range with ${authEsc(p.name)}">
       <td class="num msite-rkn">${i+1}</td>
       <td class="lg-item msite-ores">${_msiteResName(p.res)}${p.res.mined?` <span class="msite-mined">✓</span>`:""}${src}${_msiteGradeStrip(p.name, d, true)}</td>
-      <td class="lg-item${c("near")}"><b>${authEsc(r.name)}</b> ${_msiteSec(r.sec)}<div class="lg-dimval mine-sub">${_msiteTrip(r)} · <span data-tip="${authEsc(((d.where||{})[p.source])||"")}">${_MSITE_SRC_SHORT[p.source]||authEsc(p.source)}</span>${p.places>1?` · +${p.places-1} more`:""}</div></td>
+      <td class="lg-item${c("near")}"><b>${authEsc(r.name)}</b> ${_msiteSec(r.sec)} ${_msiteDestBtn(r)}<div class="lg-dimval mine-sub">${_msiteTrip(r)} · <span data-tip="${authEsc(((d.where||{})[p.source])||"")}">${_MSITE_SRC_SHORT[p.source]||authEsc(p.source)}</span>${p.places>1?` · +${p.places-1} more`:""}</div></td>
       <td class="lg-item">${ship}</td>
       <td class="num${c("iskh")}">${p.iskh!=null?`<b>${fmtISK(p.iskh)}</b>${p.basis==="fit"?`<div class="lg-dimval mine-sub">from fit</div>`:""}`:"—"}</td>
       <td class="num${c("value")}">${p.isk_m3!=null?fmtNum(Math.round(p.isk_m3)):"—"}</td>
@@ -344,7 +401,7 @@ function _msiteRow(r, chosen){
   if(r.jumps_per_hour!=null) act.push(`${Math.round(r.jumps_per_hour)} jumps/h`);
   if(r.fw) act.push(`<span data-tip="Faction Warfare system: war targets roam here">FW</span>`);
   return `<tr>
-    <td class="lg-item"><b>${authEsc(r.name)}</b><div class="lg-dimval mine-sub">${authEsc(r.region)}</div></td>
+    <td class="lg-item"><b>${authEsc(r.name)}</b> ${_msiteDestBtn(r)}<div class="lg-dimval mine-sub">${authEsc(r.region)}</div></td>
     <td class="num">${_msiteSec(r.sec)}</td>
     <td class="num">${_msiteTrip(r).replace(/^in Jita$/,"0").replace(/ jumps?/,"")}</td>
     <td class="lg-item msite-res">${mainHtml}${otherHtml}</td>
@@ -492,12 +549,17 @@ function renderMineSites(){
       if(!e.target.value){ _msiteBack(); return; }
       _msiteOpen(e.target.value);
     }
+    else if(id==="msite-pilot"){ MSITE.pilot=e.target.value; _msiteSave(); }
     else if(id==="msite-jumps"){ MSITE.jumps=parseInt(e.target.value,10)||5; _msiteSave(); msiteLoad(); }
   });
   body.addEventListener("click", e=>{
     if(MINE.view!=="sites") return;
     const at=sel=>e.target.closest&&e.target.closest(sel);
     if(at("#msite-refresh")){ msiteLoad(); return; }
+    // Before the row: an options row opens its resource when clicked.
+    const dest=at(".msite-dest");
+    if(dest){ e.preventDefault(); e.stopPropagation(); msiteSetDest(dest, e.shiftKey); return; }
+    if(at("#msite-relogin")){ if(typeof doLogin==="function") doLogin(); return; }
     const lv=at(".msite-dgf");
     if(lv){
       const k=lv.dataset.lv;

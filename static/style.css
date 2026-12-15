@@ -3488,3 +3488,7 @@
   .msite-gchips .msite-gprice { border:1px solid var(--line2); border-radius:4px; padding:0 5px; margin-right:4px; }
   .msite-gchips .msite-gprice:hover, .msite-gchips .msite-gprice:focus-visible { border-color:var(--cyan2); }
   .msite-act-sm { padding:0 6px; font-size:11px; line-height:16px; }
+  .msite-dest.msite-act-sm { margin-left:4px; vertical-align:1px; }
+  .msite-dest:disabled { opacity:.5; cursor:progress; }
+  .msite-pilot { display:flex; align-items:center; gap:6px; margin-left:auto; }
+  .msite-relogin-note { font-size:12px; }

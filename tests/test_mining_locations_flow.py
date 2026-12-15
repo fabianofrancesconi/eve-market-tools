@@ -100,9 +100,21 @@ MSITE.data = {...d, rows:[G], resources:[], pace:{}, zkill:{pending:0}, levels:[
 MSITE.rank = "iskh";
 renderMineSites();
 assert.match(body.innerHTML, /msite-src msite-warn" data-tip="Probe it down">gas site/);
+// A gas pick is a region to scan, never "mine it in <system>": nothing public
+// says which system has a site up.
+assert.match(body.innerHTML, /Probe for <span[^>]*><\\/span><b>Amber Cytoserocin<\\/b> in <b>The Forge<\\/b>/);
+assert.doesNotMatch(body.innerHTML, /Mine <span[^>]*><\\/span><b>Amber Cytoserocin<\\/b> in/);
+assert.match(body.innerHTML, /Systems to scan, from 2 jumps/);
+assert.match(body.innerHTML, /<b>The Forge<\\/b> <span class="lg-dimval">region<\\/span>/);
+assert.match(body.innerHTML, /1 system to try/);
+// The scan list: best place first, then the region's other systems, nearest first.
+const G2 = {...G, name:"Sobaseki", jumps:1, danger:lvl("alert", 41)}, G3 = {...G, name:"Kaimon", jumps:5, danger:lvl("alert", 30)};
+const sp = _msitePicks(d, [G, G2, G3], "iskh").find(p=>p.name==="Amber Cytoserocin");
+assert.deepEqual(sp.scan.map(r=>r.name), [sp.row.name, ...["Sobaseki","Ihakana","Kaimon"].filter(n=>n!==sp.row.name)]);
+assert.equal(_msitePicks(d, [P], "iskh")[0].scan, undefined);   // ore keeps its place
 MSITE.resource = "Malachite Cytoserocin"; MSITE.data = {...MSITE.data, resource:"Malachite Cytoserocin"};
 renderMineSites();
-assert.match(body.innerHTML, /Found in a gas site somewhere in the region/);
+assert.match(body.innerHTML, /Found in a gas site, if one is up here/);
 assert.match(body.innerHTML, /Unstable clouds: they can explode/);
 assert.match(body.innerHTML, /<i>gas sites<\\/i> Amber Cytoserocin/);
 MSITE.resource = "";

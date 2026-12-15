@@ -19,7 +19,7 @@ const _MSITE_LEVELS=["afk","low","alert","danger","extreme"];
 // the longer tooltip).
 const _MSITE_WHERE={belt:"in the asteroid belts", anomaly:"in Agency ore sites, when one is up",
   rare:"in a rare Agency ore site (often not up)", ice:"in the ice field (an Agency anomaly)",
-  gas:"in a gas site somewhere in the region (probe it down)", mined:"where you mined it before"};
+  gas:"in a gas site, if one is up here (probe it down)", mined:"where you mined it before"};
 const _MSITE_GROUP={belt:"belts", anomaly:"ore sites", rare:"rare sites", ice:"ice field", gas:"gas sites", mined:"you mined"};
 const _MSITE_KIND_NAME={ore:"Ore", ice:"Ice", gas:"Gas", moon:"Moon ore"};
 // EVE's own security colours, so the numbers read like the in-game map.
@@ -264,6 +264,18 @@ const _MSITE_RANK_VAL={
   sells:p=>p.sells?p.sells.iskDay:-Infinity, safe:p=>-p.row.danger.score, near:p=>-p.row.jumps,
 };
 
+// Gas has no fixed place: a colour spawns a few sites at a time anywhere in its
+// region, and nothing public says which systems have one up. So a gas pick is
+// a region to scan, with the systems to try: its best place first, then the
+// rest of that region in range, nearest first. Sets p.scan (gas only).
+function _msiteScanList(p, rows){
+  if(p.source!=="gas") return p;
+  const reg=p.row.region;
+  const there=rows.filter(r=>r!==p.row && r.region===reg && (r.resources||[]).some(x=>x.name===p.name));
+  p.scan=[p.row, ...there.sort((a,b)=>a.jumps-b.jumps || a.danger.score-b.danger.score)];
+  return p;
+}
+
 // One option per resource over the systems shown, best first by `rank`.
 // Rare-site-only resources go last whatever the rank: those sites are often
 // not up, so they make poor recommendations.
@@ -276,7 +288,7 @@ function _msitePicks(d, rows, rank){
     if(!cur || _msiteCmpArr(_msitePlaceKey(p, rank), _msitePlaceKey(cur, rank))<0) best[p.name]=p;
   }));
   const val=_MSITE_RANK_VAL[rank]||_MSITE_RANK_VAL.iskh;
-  return Object.values(best).map(p=>(p.places=places[p.name], p)).sort((a,b)=>{
+  return Object.values(best).map(p=>(p.places=places[p.name], _msiteScanList(p, rows))).sort((a,b)=>{
     const x=val(a), y=val(b);
     return (a.avail===2)-(b.avail===2) || (x===y?0:(y>x?1:-1)) ||
       (b.iskh??-1)-(a.iskh??-1) || a.row.danger.score-b.row.danger.score ||
@@ -315,9 +327,9 @@ function _msiteHeroHtml(p, d, why, detail){
   const sells=p.sells;
   return `<section class="stats-card msite-hero">
     <div class="msite-hero-kicker">${detail?"Best place for it":"Top pick"}${why?` <span class="lg-dimval">· ${why}</span>`:""}</div>
-    <div class="msite-hero-title">Mine ${_mineKindDot(p.kind)}<b>${authEsc(p.name)}</b> in <b>${authEsc(r.name)}</b>${ship}</div>
+    ${p.scan?_msiteScanHtml(p, ship):`<div class="msite-hero-title">Mine ${_mineKindDot(p.kind)}<b>${authEsc(p.name)}</b> in <b>${authEsc(r.name)}</b>${ship}</div>
     <div class="msite-hero-sub">${_msiteSec(r.sec)} ${authEsc(r.region)} · ${_msiteTrip(r)} from Jita · found ${_MSITE_WHERE[p.source]||authEsc(p.source)}${
-      p.ship?` · your ship is ${_msiteShipFar(p.shipJumps)||"somewhere"}${p.ship.place?` (${authEsc(p.ship.place)})`:""}`:""}</div>
+      p.ship?` · your ship is ${_msiteShipFar(p.shipJumps)||"somewhere"}${p.ship.place?` (${authEsc(p.ship.place)})`:""}`:""}</div>`}
     ${noShip}
     ${p.res.hazard?`<div class="msite-warn msite-hero-note">${authEsc(p.res.hazard)}.</div>`:""}
     <div class="msite-facts">
@@ -331,6 +343,23 @@ function _msiteHeroHtml(p, d, why, detail){
     ${detail?_msiteGradeStrip(p.name, d):""}
     ${acts?`<div class="msite-acts">${acts}</div>`:""}
   </section>`;
+}
+
+// A gas pick's headline: probe for it in a region, not "mine it in X", with
+// the systems to scan in order (each one's ⌖ sets it as a destination;
+// shift-click adds a waypoint, so the list can become a route).
+const _MSITE_SCAN_SHOW=6;
+function _msiteScanHtml(p, ship){
+  const r=p.row, n=p.scan.length;
+  const sys=p.scan.slice(0, _MSITE_SCAN_SHOW).map(x=>
+    `<span class="msite-scan-sys"><b>${authEsc(x.name)}</b> ${_msiteSec(x.sec)} ${_msiteDestBtn(x)}</span>`).join(" → ");
+  const more=n>_MSITE_SCAN_SHOW?` <span class="lg-dimval">+${n-_MSITE_SCAN_SHOW} more</span>`:"";
+  return `<div class="msite-hero-title">Probe for ${_mineKindDot(p.kind)}<b>${authEsc(p.name)}</b> in <b>${authEsc(r.region)}</b>${ship}</div>
+    <div class="msite-hero-sub">Not a fixed place: its gas sites spawn a few at a time in any of the region's
+      ${n} system${n===1?"":"s"} in range, so most of them won't have one up. In each, open the probe scanner and scan its
+      Cosmic Signatures until one shows <b>Gas Site</b>; none there? Recall your probes and move on.${
+      p.ship?` Your ship is ${_msiteShipFar(p.shipJumps)||"somewhere"}${p.ship.place?` (${authEsc(p.ship.place)})`:""}.`:""}</div>
+    <div class="msite-hero-sub msite-scan">Systems to scan, from ${_msiteTrip(r)} out: ${sys}${more}</div>`;
 }
 
 // "Jita price by grade": each grade's ISK/m³, clickable for its history.
@@ -363,7 +392,9 @@ function _msiteOptionsHtml(picks, d){
     return `<tr class="msite-pick" data-res="${authEsc(p.name)}" data-tip="Every place in range with ${authEsc(p.name)}">
       <td class="num msite-rkn">${i+1}</td>
       <td class="lg-item msite-ores">${_msiteResName(p.res)}${p.res.mined?` <span class="msite-mined">✓</span>`:""}${src}${_msiteGradeStrip(p.name, d, true)}</td>
-      <td class="lg-item${c("near")}"><b>${authEsc(r.name)}</b> ${_msiteSec(r.sec)} ${_msiteDestBtn(r)}<div class="lg-dimval mine-sub">${_msiteTrip(r)} · <span data-tip="${authEsc(((d.where||{})[p.source])||"")}">${_MSITE_SRC_SHORT[p.source]||authEsc(p.source)}</span>${p.places>1?` · +${p.places-1} more`:""}</div></td>
+      <td class="lg-item${c("near")}">${p.scan
+        ? `<b>${authEsc(r.region)}</b> <span class="lg-dimval">region</span><div class="lg-dimval mine-sub" data-tip="${authEsc(`Gas sites spawn anywhere in ${r.region}, a few at a time: probe system by system, nearest first`)}">scan from ${authEsc(r.name)} ${_msiteSec(r.sec)} ${_msiteDestBtn(r)} · ${_msiteTrip(r)} · ${p.scan.length} system${p.scan.length===1?"":"s"} to try</div>`
+        : `<b>${authEsc(r.name)}</b> ${_msiteSec(r.sec)} ${_msiteDestBtn(r)}<div class="lg-dimval mine-sub">${_msiteTrip(r)} · <span data-tip="${authEsc(((d.where||{})[p.source])||"")}">${_MSITE_SRC_SHORT[p.source]||authEsc(p.source)}</span>${p.places>1?` · +${p.places-1} more`:""}</div>`}</td>
       <td class="lg-item">${ship}</td>
       <td class="num${c("iskh")}">${p.iskh!=null?`<b>${fmtISK(p.iskh)}</b>${p.basis==="fit"?`<div class="lg-dimval mine-sub">from fit</div>`:""}`:"—"}</td>
       <td class="num${c("value")}">${p.isk_m3!=null?fmtNum(Math.round(p.isk_m3)):"—"}</td>
@@ -518,7 +549,7 @@ function renderMineSites(){
   const rows=_msiteSort(shown);
   const first=rows[0], res=first && (first.resources||[]).find(x=>x.name===chosen);
   const p=res?_msitePick(first, res, d):null;
-  if(p) p.places=rows.length;
+  if(p){ p.places=rows.length; _msiteScanList(p, rows); }
   const why=MSITE.sort==="danger"&&MSITE.dir===1?"the safest place with it":MSITE.sort==="jumps"&&MSITE.dir===1?"the closest place with it":"first in the list below";
   const th=(k,l,cls,tip)=>`<th class="${cls||""}" data-sort="${k}"${tip?` data-tip="${authEsc(tip)}"`:""}>${l}${MSITE.sort===k?(MSITE.dir<0?" ▾":" ▴"):""}</th>`;
   const seg=[["danger","Safest"],["jumps","Closest"]].map(([k,l])=>

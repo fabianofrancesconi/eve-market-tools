@@ -10,6 +10,7 @@ let MSITE = { data:null, loading:false, seq:0, err:null, resource:"", jumps:5,
               spaces:["high","low","null"], danger:[], rank:"iskh",
               sort:"danger", dir:1,      // the places of one resource
               pilot:"",                  // who "Set destination" routes: "" = everyone in game
+              scanSys:"",                // the system the scan-plan paste box logs to
               timer:null };
 
 const _MSITE_KIND={ore:"ore", ice:"ice", gas:"gas", moon:"moon ore"};
@@ -265,15 +266,68 @@ const _MSITE_RANK_VAL={
 };
 
 // Gas has no fixed place: a colour spawns a few sites at a time anywhere in its
-// region, and nothing public says which systems have one up. So a gas pick is
-// a region to scan, with the systems to try: its best place first, then the
-// rest of that region in range, nearest first. Sets p.scan (gas only).
-function _msiteScanList(p, rows){
+// regions, and nothing public says which systems have one up. So a gas pick is
+// a scan plan: every system in range that can have it, likeliest first.
+//
+// "Likeliest" is a judgement, not a probability: gas sites are more common in
+// low and null than in high-sec (gas guides), a quiet system or a dead end is
+// less likely to have been found and harvested already, and a nearer system
+// is cheaper to check. Your own scans (pasted or a quick "no gas" / "gas
+// here") override all of that: a site you found goes first, a system you
+// checked recently goes last.
+const _MSITE_SCAN_FOUND=7*86400, _MSITE_SCAN_EMPTY=2*86400;
+const _MSITE_ODDS={found:"Found", better:"Better odds", fair:"Fair odds", low:"Long shot", checked:"Checked"};
+function _msiteNow(){ return Date.now()/1000; }
+function _msiteAgo(sec){
+  const h=sec/3600;
+  return h<1?`${Math.max(1,Math.round(sec/60))} min ago`:h<48?`${Math.round(h)}h ago`:`${Math.round(h/24)} days ago`;
+}
+function _msiteOdds(name, row, scans, now){
+  const e=(scans||{})[String(row.system_id)], age=e?now-e.at:Infinity, ago=e?_msiteAgo(age):"";
+  if(e && e.verdict==="gas" && age<_MSITE_SCAN_FOUND){
+    const g=e.gas||[], mine=g.find(x=>x.gas===name), unknown=g.find(x=>!x.gas);
+    if(mine||unknown) return {tier:"found", score:1e6-age, reasons:[
+      `${mine&&mine.site?mine.site:"a gas site"}${mine&&mine.id?` (${mine.id})`:""} found ${ago}${mine?"":", gas not identified"}. It lasts until someone harvests it out`]};
+    return {tier:"checked", score:-1e6+age, reasons:[`scanned ${ago}: its gas is ${[...new Set(g.map(x=>x.gas))].join(", ")}, not this one`]};
+  }
+  if(e && e.verdict==="none" && age<_MSITE_SCAN_EMPTY)
+    return {tier:"checked", score:-1e6+age, reasons:[`scanned ${ago}: no gas site`]};
+  const reasons=[]; let score=0;
+  if(row.space==="null"){ score+=2; reasons.push("null-sec: gas sites are more common"); }
+  else if(row.space==="low"){ score+=1.5; reasons.push("low-sec: gas sites are more common than in high-sec"); }
+  const j=row.jumps_per_hour;
+  if(j==null) reasons.push("traffic not sampled yet");
+  else if(j<10){ score+=2; reasons.push(`quiet: ~${Math.round(j)} jumps/h, so fewer players to harvest it first`); }
+  else if(j<40){ score+=1; reasons.push(`light traffic: ~${Math.round(j)} jumps/h`); }
+  else if(j>=100){ score-=1; reasons.push(`busy: ~${Math.round(j)} jumps/h, so sites get found and harvested fast`); }
+  if(row.gates===1){ score+=1; reasons.push("dead end: few pass through"); }
+  if(e && e.verdict==="partial" && age<_MSITE_SCAN_EMPTY)
+    reasons.push(`partly scanned ${ago}: ${e.unresolved} signature${e.unresolved===1?"":"s"} not identified`);
+  else if(e && e.verdict!=="gas") reasons.push(`no gas when you scanned it ${ago}`);
+  score-=row.jumps*0.1;
+  return {tier:score>=2.5?"better":score>=0.5?"fair":"low", score, reasons};
+}
+// [{row, res, odds}] for a gas resource over the rows shown, likeliest first.
+function _msiteScanPlan(name, rows, scans, now){
+  const plan=[];
+  rows.forEach(row=>{
+    const res=(row.resources||[]).find(x=>x.name===name);
+    if(res) plan.push({row, res, odds:_msiteOdds(name, row, scans, now)});
+  });
+  return plan.sort((a,b)=>b.odds.score-a.odds.score || a.row.jumps-b.row.jumps || a.row.name.localeCompare(b.row.name));
+}
+// A gas pick re-anchored on its plan: its "place" is the likeliest system,
+// and p.scan holds the plan (gas only).
+function _msiteScanList(p, rows, d){
   if(p.source!=="gas") return p;
-  const reg=p.row.region;
-  const there=rows.filter(r=>r!==p.row && r.region===reg && (r.resources||[]).some(x=>x.name===p.name));
-  p.scan=[p.row, ...there.sort((a,b)=>a.jumps-b.jumps || a.danger.score-b.danger.score)];
-  return p;
+  const plan=_msiteScanPlan(p.name, rows, (d||{}).scans, _msiteNow());
+  if(!plan.length) return p;
+  const q=_msitePick(plan[0].row, plan[0].res, d||{});
+  q.places=p.places; q.scan=plan;
+  return q;
+}
+function _msiteOddsChip(o){
+  return `<span class="msite-odds msite-odds-${o.tier}" data-tip="${authEsc(o.reasons.join("; "))}">${_MSITE_ODDS[o.tier]}</span>`;
 }
 
 // One option per resource over the systems shown, best first by `rank`.
@@ -288,7 +342,7 @@ function _msitePicks(d, rows, rank){
     if(!cur || _msiteCmpArr(_msitePlaceKey(p, rank), _msitePlaceKey(cur, rank))<0) best[p.name]=p;
   }));
   const val=_MSITE_RANK_VAL[rank]||_MSITE_RANK_VAL.iskh;
-  return Object.values(best).map(p=>(p.places=places[p.name], _msiteScanList(p, rows))).sort((a,b)=>{
+  return Object.values(best).map(p=>(p.places=places[p.name], _msiteScanList(p, rows, d))).sort((a,b)=>{
     const x=val(a), y=val(b);
     return (a.avail===2)-(b.avail===2) || (x===y?0:(y>x?1:-1)) ||
       (b.iskh??-1)-(a.iskh??-1) || a.row.danger.score-b.row.danger.score ||
@@ -321,19 +375,22 @@ function _msiteHeroHtml(p, d, why, detail){
   const grades=((d.grades||{})[p.name]||[]).filter(x=>x.type_id && x.volume).length;
   const acts=[
     _msiteDestBtn(r, true),
-    detail?"":`<button class="msite-act msite-pick" data-res="${authEsc(p.name)}" data-tip="Every place in range with ${authEsc(p.name)}, safest first">All ${p.places} place${p.places===1?"":"s"} with ${authEsc(p.name)} →</button>`,
+    detail?"":p.scan
+      ? `<button class="msite-act msite-pick" data-res="${authEsc(p.name)}" data-tip="Every system that can have it, likeliest first, where you log what you scan">Scan plan: ${p.scan.length} system${p.scan.length===1?"":"s"} →</button>`
+      : `<button class="msite-act msite-pick" data-res="${authEsc(p.name)}" data-tip="Every place in range with ${authEsc(p.name)}, safest first">All ${p.places} place${p.places===1?"":"s"} with ${authEsc(p.name)} →</button>`,
     grades>=2?`<button class="msite-act msite-act-cmp" data-res="${authEsc(p.name)}" data-tip="Chart every grade's Jita price per m³ over time">Compare grades</button>`:"",
   ].join("");
   const sells=p.sells;
   return `<section class="stats-card msite-hero">
     <div class="msite-hero-kicker">${detail?"Best place for it":"Top pick"}${why?` <span class="lg-dimval">· ${why}</span>`:""}</div>
-    ${p.scan?_msiteScanHtml(p, ship):`<div class="msite-hero-title">Mine ${_mineKindDot(p.kind)}<b>${authEsc(p.name)}</b> in <b>${authEsc(r.name)}</b>${ship}</div>
+    ${p.scan?_msiteScanHtml(p, ship, detail):`<div class="msite-hero-title">Mine ${_mineKindDot(p.kind)}<b>${authEsc(p.name)}</b> in <b>${authEsc(r.name)}</b>${ship}</div>
     <div class="msite-hero-sub">${_msiteSec(r.sec)} ${authEsc(r.region)} · ${_msiteTrip(r)} from Jita · found ${_MSITE_WHERE[p.source]||authEsc(p.source)}${
       p.ship?` · your ship is ${_msiteShipFar(p.shipJumps)||"somewhere"}${p.ship.place?` (${authEsc(p.ship.place)})`:""}`:""}</div>`}
     ${noShip}
     ${p.res.hazard?`<div class="msite-warn msite-hero-note">${authEsc(p.res.hazard)}.</div>`:""}
     <div class="msite-facts">
-      ${fact("ISK / hour", p.iskh!=null?fmtISK(p.iskh):"—", p.basis==="pace"?"at your measured pace":p.basis==="fit"?"from your fit, before skills":"no pace or fit yet", _MSITE_RANKS[0][2], rank==="iskh")}
+      ${fact("ISK / hour", p.iskh!=null?fmtISK(p.iskh):"—", (p.basis==="pace"?"at your measured pace":p.basis==="fit"?"from your fit, before skills":"no pace or fit yet")+(p.scan&&p.basis==="fit"?", while harvesting":""),
+        _MSITE_RANKS[0][2]+(p.scan&&p.basis==="fit"?". For gas this counts harvesting time only, not the scanning it takes to find a site":""), rank==="iskh")}
       ${fact("Value", p.isk_m3!=null?`${fmtNum(Math.round(p.isk_m3))} <small>ISK/m³</small>`:"—", _msiteTopGrade(p.res).replace(/<\/?div[^>]*>/g,""), _MSITE_RANKS[1][2], rank==="value")}
       ${fact("Yield", p.shipYield?`${_mineM3(p.shipYield)}<small>/h</small>`:"—", p.ship?authEsc(p.ship.hull):"no ship fitted", _MSITE_RANKS[2][2], rank==="yield")}
       ${fact("Sells", sells?`${fmtISK(sells.iskDay)}<small>/day</small>`:"—", sells?(sells.thin?`<span class="msite-warn">thin market</span>`:"traded at Jita"):"no market data", _MSITE_RANKS[3][2], rank==="sells")}
@@ -346,20 +403,20 @@ function _msiteHeroHtml(p, d, why, detail){
 }
 
 // A gas pick's headline: probe for it in a region, not "mine it in X", with
-// the systems to scan in order (each one's ⌖ sets it as a destination;
-// shift-click adds a waypoint, so the list can become a route).
-const _MSITE_SCAN_SHOW=6;
-function _msiteScanHtml(p, ship){
-  const r=p.row, n=p.scan.length;
-  const sys=p.scan.slice(0, _MSITE_SCAN_SHOW).map(x=>
-    `<span class="msite-scan-sys"><b>${authEsc(x.name)}</b> ${_msiteSec(x.sec)} ${_msiteDestBtn(x)}</span>`).join(" → ");
-  const more=n>_MSITE_SCAN_SHOW?` <span class="lg-dimval">+${n-_MSITE_SCAN_SHOW} more</span>`:"";
-  return `<div class="msite-hero-title">Probe for ${_mineKindDot(p.kind)}<b>${authEsc(p.name)}</b> in <b>${authEsc(r.region)}</b>${ship}</div>
-    <div class="msite-hero-sub">Not a fixed place: its gas sites spawn a few at a time in any of the region's
-      ${n} system${n===1?"":"s"} in range, so most of them won't have one up. In each, open the probe scanner and scan its
-      Cosmic Signatures until one shows <b>Gas Site</b>; none there? Recall your probes and move on.${
+// the likeliest few systems to try (each one's ⌖ sets it as a destination;
+// shift-click adds a waypoint). The full plan is the resource's own view.
+const _MSITE_SCAN_SHOW=3;
+function _msiteScanHtml(p, ship, detail){
+  const n=p.scan.length, regions=[...new Set(p.scan.map(x=>x.row.region))];
+  const regTxt=regions.length<=2?regions.map(authEsc).join("</b> or <b>"):`${authEsc(regions[0])}</b> and ${regions.length-1} other regions<b>`;
+  const top=p.scan.slice(0, _MSITE_SCAN_SHOW).map(x=>
+    `<span class="msite-scan-sys"><b>${authEsc(x.row.name)}</b> ${_msiteSec(x.row.sec)} ${_msiteOddsChip(x.odds)} ${_msiteDestBtn(x.row)}</span>`).join(" → ");
+  const found=p.scan.filter(x=>x.odds.tier==="found").length;
+  return `<div class="msite-hero-title">Probe for ${_mineKindDot(p.kind)}<b>${authEsc(p.name)}</b> in <b>${regTxt}</b>${ship}</div>
+    <div class="msite-hero-sub">Not a fixed place: its gas sites spawn a few at a time across ${n} system${n===1?"":"s"} in range,
+      so most won't have one up. ${found?`<b>You've found ${found===1?"one":found} recently.</b> `:""}In each system, scan its Cosmic Signatures until one shows <b>Gas Site</b>.${
       p.ship?` Your ship is ${_msiteShipFar(p.shipJumps)||"somewhere"}${p.ship.place?` (${authEsc(p.ship.place)})`:""}.`:""}</div>
-    <div class="msite-hero-sub msite-scan">Systems to scan, from ${_msiteTrip(r)} out: ${sys}${more}</div>`;
+    <div class="msite-hero-sub msite-scan">Try first: ${top}${!detail&&n>_MSITE_SCAN_SHOW?` <span class="lg-dimval">+${n-_MSITE_SCAN_SHOW} more in the scan plan</span>`:""}</div>`;
 }
 
 // "Jita price by grade": each grade's ISK/m³, clickable for its history.
@@ -393,10 +450,10 @@ function _msiteOptionsHtml(picks, d){
       <td class="num msite-rkn">${i+1}</td>
       <td class="lg-item msite-ores">${_msiteResName(p.res)}${p.res.mined?` <span class="msite-mined">✓</span>`:""}${src}${_msiteGradeStrip(p.name, d, true)}</td>
       <td class="lg-item${c("near")}">${p.scan
-        ? `<b>${authEsc(r.region)}</b> <span class="lg-dimval">region</span><div class="lg-dimval mine-sub" data-tip="${authEsc(`Gas sites spawn anywhere in ${r.region}, a few at a time: probe system by system, nearest first`)}">scan from ${authEsc(r.name)} ${_msiteSec(r.sec)} ${_msiteDestBtn(r)} · ${_msiteTrip(r)} · ${p.scan.length} system${p.scan.length===1?"":"s"} to try</div>`
+        ? `<b>${authEsc(r.region)}</b> <span class="lg-dimval">region</span><div class="lg-dimval mine-sub" data-tip="${authEsc(`Gas sites spawn a few at a time anywhere in its regions: probe system by system, likeliest first. Click for the scan plan`)}">try ${authEsc(r.name)} ${_msiteSec(r.sec)} ${_msiteOddsChip(p.scan[0].odds)} ${_msiteDestBtn(r)} · ${_msiteTrip(r)} · scan plan: ${p.scan.length} system${p.scan.length===1?"":"s"}</div>`
         : `<b>${authEsc(r.name)}</b> ${_msiteSec(r.sec)} ${_msiteDestBtn(r)}<div class="lg-dimval mine-sub">${_msiteTrip(r)} · <span data-tip="${authEsc(((d.where||{})[p.source])||"")}">${_MSITE_SRC_SHORT[p.source]||authEsc(p.source)}</span>${p.places>1?` · +${p.places-1} more`:""}</div>`}</td>
       <td class="lg-item">${ship}</td>
-      <td class="num${c("iskh")}">${p.iskh!=null?`<b>${fmtISK(p.iskh)}</b>${p.basis==="fit"?`<div class="lg-dimval mine-sub">from fit</div>`:""}`:"—"}</td>
+      <td class="num${c("iskh")}">${p.iskh!=null?`<b>${fmtISK(p.iskh)}</b>${p.basis==="fit"?`<div class="lg-dimval mine-sub">${p.scan?"from fit, harvesting":"from fit"}</div>`:""}`:"—"}</td>
       <td class="num${c("value")}">${p.isk_m3!=null?fmtNum(Math.round(p.isk_m3)):"—"}</td>
       <td class="num${c("yield")}">${p.shipYield?`${_mineM3(p.shipYield)}/h`:"—"}</td>
       <td class="num${c("sells")}">${p.sells?`${fmtISK(p.sells.iskDay)}${p.sells.thin?` <span class="msite-warn">thin</span>`:""}`:"—"}</td>
@@ -459,6 +516,60 @@ function _msiteBestGrade(g){
   const priced=(g||[]).filter(x=>x.isk_m3!=null && !x.moon_only);
   const liquid=priced.filter(x=>!x.thin);
   return (liquid.length?liquid:priced).sort((a,b)=>b.isk_m3-a.isk_m3)[0];
+}
+
+// The scan plan for one gas: every system that can have it, likeliest first,
+// with why, and where you log what you found (a pasted probe-scanner result
+// or a quick verdict). Logs are per system, shared by your characters.
+function _msitePlanHtml(p, d){
+  const scans=d.scans||{}, now=_msiteNow();
+  const sel=MSITE.scanSys && p.scan.some(x=>String(x.row.system_id)===String(MSITE.scanSys)) ? String(MSITE.scanSys) : String(p.scan[0].row.system_id);
+  const opts=p.scan.map(x=>`<option value="${x.row.system_id}" ${String(x.row.system_id)===sel?"selected":""}>${authEsc(x.row.name)}</option>`).join("");
+  const log=`<div class="msite-log">
+      <label>Scanned <select id="msite-scan-sys">${opts}</select></label>
+      <textarea id="msite-scan-text" rows="3" placeholder="Paste the probe scanner here: in game, click a result, Ctrl+A, Ctrl+C. Signatures under 25% count as not identified yet."></textarea>
+      <button class="msite-act" id="msite-scan-save" data-res="${authEsc(p.name)}">Save scan</button>
+    </div>`;
+  const body=p.scan.map((x,i)=>{
+    const r=x.row, e=scans[String(r.system_id)];
+    const mine=e?`<div class="lg-dimval mine-sub">${e.verdict==="gas"?"gas site":e.verdict==="partial"?"partly scanned":"no gas"} · ${_msiteAgo(now-e.at)}
+        <button class="msite-act msite-act-sm msite-scan-q" data-sys="${r.system_id}" data-v="clear" data-tip="Forget this scan">✕</button></div>`:"";
+    return `<tr class="msite-plan-${x.odds.tier}">
+      <td class="num">${i+1}</td>
+      <td class="lg-item"><b>${authEsc(r.name)}</b> ${_msiteSec(r.sec)} ${_msiteDestBtn(r)}<div class="lg-dimval mine-sub">${authEsc(r.region)}</div></td>
+      <td class="num">${r.jumps}</td>
+      <td class="lg-item">${_msiteOddsChip(x.odds)}<div class="lg-dimval mine-sub">${authEsc(x.odds.reasons.join("; "))}</div></td>
+      <td>${_msiteDanger(r.danger)}</td>
+      <td class="lg-item msite-scan-cell">
+        <button class="msite-act msite-act-sm msite-scan-q" data-sys="${r.system_id}" data-v="none" data-res="${authEsc(p.name)}" data-tip="You scanned it: no gas site. It drops to the bottom for two days">No gas</button>
+        <button class="msite-act msite-act-sm msite-scan-q" data-sys="${r.system_id}" data-v="gas" data-res="${authEsc(p.name)}" data-tip="You found a ${authEsc(p.name)} site here. It goes to the top for a week">Gas here</button>
+        <button class="msite-act msite-act-sm msite-scan-paste" data-sys="${r.system_id}" data-tip="Paste this system's probe scanner results">Paste…</button>${mine}</td>
+    </tr>`;}).join("");
+  return `<section class="stats-card"><div class="stats-card-head"><span class="stats-card-title">Scan plan: ${p.scan.length} system${p.scan.length===1?"":"s"} that can have ${authEsc(p.name)}</span>
+      <span class="stats-card-note">likeliest first: what you've found or checked, then low/null-sec, quiet systems and dead ends, then distance. Odds are a judgement, not a measurement: nothing public tracks gas sites.</span></div>
+    ${log}
+    <div class="stats-table-wrap"><table class="ledger-table mine-table msite-table msite-plan">
+      <thead><tr><th class="num">#</th><th class="lg-item">System</th><th class="num">Jumps</th><th class="lg-item">Odds</th><th>Danger</th><th class="lg-item">Your scan</th></tr></thead>
+      <tbody>${body}</tbody></table></div></section>`;
+}
+
+// Log a scan: a paste (text) or a quick verdict (none / gas / clear).
+async function msiteLogScan(payload){
+  try{
+    const r=await fetch("/api/mining/scan",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(payload)});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok || d.error) throw new Error(d.error||("HTTP "+r.status));
+    if(MSITE.data) MSITE.data.scans=d.scans||{};
+    const e=d.entry;
+    showToast(!e?"Scan forgotten":e.verdict==="gas"?`Gas site logged${(e.gas||[]).map(g=>g.site?`: ${g.site}${g.gas?` (${g.gas})`:""}`:"").join("")}`
+      :e.verdict==="partial"?`Logged: ${e.unresolved} signature${e.unresolved===1?"":"s"} not identified yet`:"Logged: no gas site", 3000);
+    renderMineSites();
+    return true;
+  }catch(err){
+    showToast(String((err&&err.message)||err), 6000);
+    return false;
+  }
 }
 
 // Open one resource's places, safest first.
@@ -548,8 +659,17 @@ function renderMineSites(){
 
   const rows=_msiteSort(shown);
   const first=rows[0], res=first && (first.resources||[]).find(x=>x.name===chosen);
-  const p=res?_msitePick(first, res, d):null;
-  if(p){ p.places=rows.length; _msiteScanList(p, rows); }
+  let p=res?_msitePick(first, res, d):null;
+  if(p){ p.places=rows.length; p=_msiteScanList(p, rows, d); }
+  if(p && p.scan){
+    // A background refresh mustn't wipe a scan you're halfway through pasting.
+    const byId=id=>(typeof document.getElementById==="function")?document.getElementById(id):null;
+    const was=byId("msite-scan-text"), kept=was?was.value:"";
+    body.innerHTML=top+legend+_msiteHeroHtml(p, d, "the likeliest system to have it", true)+_msitePlanHtml(p, d)+note;
+    const now_=kept?byId("msite-scan-text"):null;
+    if(now_) now_.value=kept;
+    return;
+  }
   const why=MSITE.sort==="danger"&&MSITE.dir===1?"the safest place with it":MSITE.sort==="jumps"&&MSITE.dir===1?"the closest place with it":"first in the list below";
   const th=(k,l,cls,tip)=>`<th class="${cls||""}" data-sort="${k}"${tip?` data-tip="${authEsc(tip)}"`:""}>${l}${MSITE.sort===k?(MSITE.dir<0?" ▾":" ▴"):""}</th>`;
   const seg=[["danger","Safest"],["jumps","Closest"]].map(([k,l])=>
@@ -584,6 +704,7 @@ function renderMineSites(){
       if(!e.target.value){ _msiteBack(); return; }
       _msiteOpen(e.target.value);
     }
+    else if(id==="msite-scan-sys"){ MSITE.scanSys=e.target.value; }
     else if(id==="msite-pilot"){ MSITE.pilot=e.target.value; _msiteSave(); }
     else if(id==="msite-jumps"){ MSITE.jumps=parseInt(e.target.value,10)||5; _msiteSave(); msiteLoad(); }
   });
@@ -612,6 +733,24 @@ function renderMineSites(){
     if(gp){ _msiteOpenGradeHistory(gp); return; }
     const cmp=at(".msite-act-cmp");
     if(cmp){ msiteCompareGrades(cmp.dataset.res); return; }
+    const sq=at(".msite-scan-q");
+    if(sq){ msiteLogScan({system_id:sq.dataset.sys, verdict:sq.dataset.v, resource:sq.dataset.res||""}); return; }
+    const sp_=at(".msite-scan-paste");
+    if(sp_){
+      MSITE.scanSys=sp_.dataset.sys;
+      const s_=document.getElementById("msite-scan-sys"), t_=document.getElementById("msite-scan-text");
+      if(s_) s_.value=sp_.dataset.sys;
+      if(t_){ t_.focus(); if(t_.scrollIntoView) t_.scrollIntoView({block:"center"}); }
+      return;
+    }
+    if(at("#msite-scan-save")){
+      const s_=document.getElementById("msite-scan-sys"), t_=document.getElementById("msite-scan-text");
+      const text=t_?t_.value:"";
+      if(!text.trim()){ showToast("Paste the probe scanner results first", 4000); return; }
+      MSITE.scanSys=s_?s_.value:"";
+      msiteLogScan({system_id:MSITE.scanSys, text});
+      return;
+    }
     const pick=at(".msite-pick");
     if(pick){ _msiteOpen(pick.dataset.res); return; }
     if(at("#msite-back")){ _msiteBack(); return; }

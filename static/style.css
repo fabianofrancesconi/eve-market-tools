@@ -3477,6 +3477,15 @@
   .msite-hero-sub { font-size:12px; color:var(--dim); }
   .msite-scan { margin-top:4px; line-height:1.9; }
   .msite-scan-sys { white-space:nowrap; }
+  .msite-odds { display:inline-block; font-size:11px; padding:0 6px; border-radius:8px; border:1px solid var(--line2); white-space:nowrap; }
+  .msite-odds-found { color:var(--green); border-color:var(--green); font-weight:700; }
+  .msite-odds-better { color:#8fd16a; border-color:#5d8a45; }
+  .msite-odds-fair { color:var(--fg); }
+  .msite-odds-low, .msite-odds-checked { color:var(--dim); }
+  .msite-plan tr.msite-plan-checked td { opacity:.55; }
+  .msite-log { display:flex; flex-wrap:wrap; gap:8px; align-items:flex-start; margin:8px 0 10px; }
+  .msite-log textarea { flex:1 1 320px; min-height:54px; font:12px monospace; background:var(--bg); color:var(--fg); border:1px solid var(--line2); border-radius:4px; padding:4px 6px; }
+  .msite-scan-cell { white-space:nowrap; }
   .msite-hero-note { font-size:12px; margin-top:6px; }
   .msite-facts { display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:8px; margin:12px 0 4px; }
   .msite-fact { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:7px 10px; min-width:0; }

@@ -180,6 +180,61 @@ class TestGas:
         assert len(amber) == 1 and amber[0]["source"] == "gas" and amber[0]["mined"]["units"] == 400
 
 
+# What the probe scanner puts on the clipboard (Ctrl+A, Ctrl+C): tab-separated.
+SCAN_PASTE = "\n".join([
+    "UQU-540\tCosmic Signature\tRelic Site\tForgotten Perimeter Gateway\t100.0%\t25.16 AU",
+    "XTA-525\tCosmic Signature\tGas Site\tSmoking Nebula\t45.0%\t25.53 AU",
+    "ABC-123\tCosmic Signature\t\t\t0.0%\t3.10 AU",
+    "BED-188\tCosmic Anomaly\tCombat Site\tSalvage Research\t100.0%\t22.90 AU",
+])
+
+
+class TestScans:
+    def test_nebulae_name_their_gas(self):
+        assert ms.NEBULA_GAS["Smoking Nebula"] == "Golden Mykoserocin"
+        assert ms.NEBULA_GAS["Diablo Nebula"] == "Amber Mykoserocin"
+        assert ms.NEBULA_GAS["Bandit Nebula"] == "Amber Cytoserocin"
+        assert ms.NEBULA_GAS["Polar Bear Nebula"] == "Viridian Cytoserocin"
+        assert set(ms.NEBULA_GAS.values()) == set(ms.GAS_IDS)
+
+    def test_parse_paste(self):
+        r = ms.parse_probe_scan(SCAN_PASTE)
+        assert r == {"sigs": 3, "unresolved": 1, "gas": [
+            {"id": "XTA-525", "site": "Smoking Nebula", "gas": "Golden Mykoserocin"}]}
+
+    def test_parse_rejects_non_scanner_text(self):
+        assert ms.parse_probe_scan("hello\nworld") is None
+        assert ms.parse_probe_scan("") is None
+
+    def test_parse_unknown_gas_site(self):
+        r = ms.parse_probe_scan("QQQ-111\tCosmic Signature\tGas Site\tSome New Nebula\t30.0%\t1 AU")
+        assert r["gas"] == [{"id": "QQQ-111", "site": "Some New Nebula", "gas": None}]
+
+    def test_record_verdicts(self):
+        store = {}
+        e = ms.record_scan(store, 7, ms.parse_probe_scan(SCAN_PASTE), 1000.0)
+        assert e["verdict"] == "gas" and store["7"]["at"] == 1000.0
+        no_gas = SCAN_PASTE.replace("Gas Site\tSmoking Nebula", "Data Site\tUnsecured Frontier")
+        assert ms.record_scan(store, 7, ms.parse_probe_scan(no_gas), 2000.0)["verdict"] == "partial"
+        resolved = no_gas.replace("ABC-123\tCosmic Signature\t\t", "ABC-123\tCosmic Signature\tWormhole\t")
+        assert ms.record_scan(store, 7, ms.parse_probe_scan(resolved), 3000.0)["verdict"] == "none"
+        e = ms.record_scan(store, 8, {"verdict": "gas", "gas": "Amber Mykoserocin"}, 3000.0)
+        assert e["gas"] == [{"id": None, "site": None, "gas": "Amber Mykoserocin"}]
+        assert ms.record_scan(store, 8, {"verdict": "none"}, 3100.0)["gas"] == []
+        assert set(store) == {"7", "8"}                       # latest report per system
+
+    def test_old_reports_are_dropped(self):
+        store = {}
+        ms.record_scan(store, 1, {"verdict": "none"}, 0.0)
+        ms.record_scan(store, 2, {"verdict": "none"}, ms.SCAN_KEEP + 10)
+        assert set(store) == {"2"}
+
+    def test_rows_carry_gate_count(self):
+        rows, _ = ms.find_sites(WORLD, JITA, 3, ALL)
+        gates = {r["name"]: r["gates"] for r in rows}
+        assert gates["Lowly"] == 1 and gates["Jita"] == 2
+
+
 class TestEvidence:
     TYPES = {
         46689: {"name": "Concentrated Veldspar", "group_name": "Veldspar", "kind": "ore"},
@@ -356,6 +411,7 @@ def glue(monkeypatch, tmp_path):
     monkeypatch.setattr(lp_web, "MINING_ZKILL_PATH", tmp_path / "z.json")
     monkeypatch.setattr(lp_web, "MINING_LEDGER_PATH", tmp_path / "l.json")
     monkeypatch.setattr(lp_web, "MINING_STATE_PATH", tmp_path / "st.json")
+    monkeypatch.setattr(lp_web, "MINING_SCANS_PATH", tmp_path / "scans.json")
     monkeypatch.setattr(lp_web, "_SITES", {
         "world": WORLD, "reach": frozenset(WORLD["systems"]), "fw": (time.time(), frozenset()),
         "stats": None, "zkill": None, "zkill_queue": [], "zkill_thread": None, "zkill_last": 0.0})
@@ -394,6 +450,31 @@ def test_sites_endpoint_offers_gas(glue, monkeypatch):
     assert "gas" in out["where"]
     out = lp_web.do_mining_sites({"resource": ["Amber Mykoserocin"], "jumps": ["1"]})
     assert {r["name"] for r in out["rows"]} == {"Jita", "Alpha", "Ahtulaima"}
+
+
+def test_scan_endpoint_round_trip(glue, monkeypatch):
+    monkeypatch.setattr(lp_web, "require_account", lambda: None)
+    monkeypatch.setattr(lp_web, "_zkill_losses", lambda rids: ({}, []))
+    out = lp_web.do_mining_scan({"system_id": [str(A)], "text": [SCAN_PASTE]})
+    assert out["entry"]["verdict"] == "gas"
+    assert out["entry"]["gas"][0]["gas"] == "Golden Mykoserocin"
+    out = lp_web.do_mining_scan({"system_id": [str(L)], "verdict": ["none"],
+                                 "resource": ["Amber Mykoserocin"]})
+    assert out["entry"]["verdict"] == "none" and set(out["scans"]) == {str(A), str(L)}
+    # The finder hands the reports to the page.
+    assert set(lp_web.do_mining_sites({"jumps": ["2"]})["scans"]) == {str(A), str(L)}
+    out = lp_web.do_mining_scan({"system_id": [str(L)], "verdict": ["clear"]})
+    assert out["entry"] is None and set(out["scans"]) == {str(A)}
+    assert "/api/mining/scan" in lp_web._POST_ROUTES
+
+
+def test_scan_endpoint_rejects_bad_input(glue, monkeypatch):
+    with pytest.raises(lp_web.LPError, match="Unknown system"):
+        lp_web.do_mining_scan({"system_id": ["999"], "verdict": ["none"]})
+    with pytest.raises(lp_web.LPError, match="Ctrl\\+A"):
+        lp_web.do_mining_scan({"system_id": [str(A)], "text": ["not a scan"]})
+    with pytest.raises(lp_web.LPError):
+        lp_web.do_mining_scan({"system_id": [str(A)]})
 
 
 def test_sites_endpoint_clamps_input(glue, monkeypatch):

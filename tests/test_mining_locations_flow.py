@@ -104,19 +104,52 @@ assert.match(body.innerHTML, /msite-src msite-warn" data-tip="Probe it down">gas
 // says which system has a site up.
 assert.match(body.innerHTML, /Probe for <span[^>]*><\\/span><b>Amber Cytoserocin<\\/b> in <b>The Forge<\\/b>/);
 assert.doesNotMatch(body.innerHTML, /Mine <span[^>]*><\\/span><b>Amber Cytoserocin<\\/b> in/);
-assert.match(body.innerHTML, /Systems to scan, from 2 jumps/);
+assert.match(body.innerHTML, /Try first: <span class="msite-scan-sys"><b>Ihakana<\\/b>/);
 assert.match(body.innerHTML, /<b>The Forge<\\/b> <span class="lg-dimval">region<\\/span>/);
-assert.match(body.innerHTML, /1 system to try/);
-// The scan list: best place first, then the region's other systems, nearest first.
-const G2 = {...G, name:"Sobaseki", jumps:1, danger:lvl("alert", 41)}, G3 = {...G, name:"Kaimon", jumps:5, danger:lvl("alert", 30)};
-const sp = _msitePicks(d, [G, G2, G3], "iskh").find(p=>p.name==="Amber Cytoserocin");
-assert.deepEqual(sp.scan.map(r=>r.name), [sp.row.name, ...["Sobaseki","Ihakana","Kaimon"].filter(n=>n!==sp.row.name)]);
+assert.match(body.innerHTML, /scan plan: 1 system/);
+assert.match(body.innerHTML, /Scan plan: 1 system →/);
 assert.equal(_msitePicks(d, [P], "iskh")[0].scan, undefined);   // ore keeps its place
-MSITE.resource = "Malachite Cytoserocin"; MSITE.data = {...MSITE.data, resource:"Malachite Cytoserocin"};
+
+// Likeliest first: low-sec, quiet, dead ends beat busy high-sec next door;
+// your own scans override it all (found first, checked-empty last).
+const now = Date.now()/1000;
+const S = (name, system_id, o) => ({...G, name, system_id, danger:lvl("alert", 30), ...o});
+const busyHigh = S("Perimeter", 1, {space:"high", sec:0.9, jumps:1, jumps_per_hour:300, gates:6});
+const quietLow = S("Nourvukaiken", 2, {space:"low", sec:0.3, jumps:4, jumps_per_hour:4, gates:1});
+const midHigh  = S("Saisio", 3, {space:"high", sec:0.7, jumps:3, jumps_per_hour:25, gates:3});
+const checked  = S("Sobaseki", 4, {space:"low", sec:0.4, jumps:2, jumps_per_hour:2, gates:1});
+const found    = S("Kaimon", 5, {space:"high", sec:0.8, jumps:6, jumps_per_hour:300, gates:4});
+const scans = {"4":{verdict:"none", at:now-3600, gas:[]},
+               "5":{verdict:"gas", at:now-7200, gas:[{id:"XTA-525", site:"Bandit Nebula", gas:"Amber Cytoserocin"}]}};
+const plan = _msiteScanPlan("Amber Cytoserocin", [busyHigh, quietLow, midHigh, checked, found], scans, now);
+assert.deepEqual(plan.map(x=>x.row.name), ["Kaimon", "Nourvukaiken", "Saisio", "Perimeter", "Sobaseki"]);
+assert.deepEqual(plan.map(x=>x.odds.tier), ["found", "better", "fair", "low", "checked"]);
+assert.match(plan[0].odds.reasons[0], /Bandit Nebula \\(XTA-525\\) found 2h ago/);
+assert.match(plan[1].odds.reasons.join(";"), /quiet: ~4 jumps\\/h.*dead end/);
+assert.match(plan[3].odds.reasons.join(";"), /busy: ~300 jumps\\/h/);
+// A gas site of another colour doesn't count as this one; an old "no gas" expires.
+const other = {"5":{verdict:"gas", at:now-60, gas:[{gas:"Golden Mykoserocin"}]}, "4":{verdict:"none", at:now-3*86400, gas:[]}};
+const plan2 = _msiteScanPlan("Amber Cytoserocin", [checked, found], other, now);
+assert.deepEqual(plan2.map(x=>[x.row.name, x.odds.tier]), [["Sobaseki","better"], ["Kaimon","checked"]]);
+assert.match(plan2[0].odds.reasons.join(";"), /no gas when you scanned it 3 days ago/);
+// The overview anchors the gas on its likeliest system.
+const op = _msitePicks({...d, scans}, [busyHigh, quietLow, found], "iskh").find(p=>p.name==="Amber Cytoserocin");
+assert.equal(op.row.name, "Kaimon"); assert.equal(op.scan.length, 3);
+
+// Drill-down: the scan plan with odds, reasons and the scan log.
+MSITE.resource = "Amber Cytoserocin";
+MSITE.data = {...MSITE.data, resource:"Amber Cytoserocin", scans, rows:[busyHigh, quietLow, midHigh, checked, found]};
 renderMineSites();
-assert.match(body.innerHTML, /Found in a gas site, if one is up here/);
-assert.match(body.innerHTML, /Unstable clouds: they can explode/);
-assert.match(body.innerHTML, /<i>gas sites<\\/i> Amber Cytoserocin/);
+assert.match(body.innerHTML, /Scan plan: 5 systems that can have Amber Cytoserocin/);
+assert.match(body.innerHTML, /id="msite-scan-text"/);
+assert.match(body.innerHTML, /data-sys="2" data-v="none"/);
+assert.match(body.innerHTML, /<tr class="msite-plan-checked">/);
+assert.ok(body.innerHTML.indexOf("<b>Kaimon</b>") < body.innerHTML.indexOf("<b>Nourvukaiken</b>"));
+// Unstable null-sec clouds still warn in the drill-down's headline.
+MSITE.resource = "Malachite Cytoserocin";
+MSITE.data = {...MSITE.data, resource:"Malachite Cytoserocin", rows:[G]};
+renderMineSites();
+assert.match(body.innerHTML, /Unstable: clouds explode/);
 MSITE.resource = "";
 
 // A saved ranking survives; an unknown one is ignored.

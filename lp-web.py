@@ -12,7 +12,7 @@ Three apps in one local server:
     python lp-web.py            # opens http://localhost:8765
     python lp-web.py --port 9000 --no-browser
 """
-__version__ = "1.167.1"
+__version__ = "1.168.0"
 
 import argparse
 import base64
@@ -4059,6 +4059,10 @@ def _zkill_losses(region_ids):
     return have, [r for r in pending if r in queued]
 
 
+# Your gas scouting: per system, the latest probe-scanner report (gas site
+# found, none, or partly scanned), shared by all of an account's characters.
+# "mining_scans:<aid>"; kept for two weeks (mining_sites.SCAN_KEEP).
+MINING_SCANS_PATH = CACHE_DIR / "mining_scans.json"
 MINING_DOGMA_PATH = CACHE_DIR / "mining_dogma.json"
 MINING_GRADES_PATH = CACHE_DIR / "mining_grades.json"
 MINING_GRADES_TTL = 30 * 24 * 3600
@@ -4296,6 +4300,48 @@ def _mining_fleet(acct, world, diag=None):
     return out, ok
 
 
+def _load_mining_scans(acct):
+    store = _acct_kv_load(acct, "mining_scans", MINING_SCANS_PATH, None)
+    return mining_sites.prune_scans(store if isinstance(store, dict) else {}, time.time())
+
+
+def do_mining_scan(q):
+    """Record what you found scanning one system: a pasted probe-scanner
+    result (text), or a quick verdict (verdict=none / verdict=gas with the
+    resource you were looking for). Returns every stored report."""
+    acct = require_account()
+    try:
+        sid = int(q.get("system_id", [""])[0])
+    except (TypeError, ValueError):
+        sid = 0
+    if sid not in _sites_world()["systems"]:
+        raise LPError("Unknown system.")
+    text = q.get("text", [""])[0] or ""
+    verdict = (q.get("verdict", [""])[0] or "").strip()
+    if text.strip():
+        report = mining_sites.parse_probe_scan(text)
+        if report is None:
+            raise LPError("No probe scanner rows in that paste. In game, click a result in "
+                          "the probe scanner, press Ctrl+A then Ctrl+C, and paste here.")
+    elif verdict in ("none", "gas"):
+        gas = (q.get("resource", [""])[0] or "").strip()
+        report = {"verdict": verdict,
+                  "gas": gas if gas in mining_sites.GAS_IDS else None}
+    elif verdict == "clear":
+        report = None
+    else:
+        raise LPError("Paste the probe scanner results, or say whether you found gas.")
+    with _mining_lock(acct):
+        store = _load_mining_scans(acct)
+        if report is None:
+            store.pop(str(sid), None)
+            entry = None
+        else:
+            entry = mining_sites.record_scan(store, sid, report, time.time())
+        _acct_kv_save(acct, "mining_scans", MINING_SCANS_PATH, store)
+    return {"ok": True, "system_id": sid, "entry": entry, "scans": store}
+
+
 def do_mining_sites(q):
     """Where to mine near Jita: systems within N jumps that should hold a
     resource, with your ISK/hour there and a danger rating."""
@@ -4377,6 +4423,8 @@ def do_mining_sites(q):
     except Exception as e:  # noqa: BLE001 — only the "Route for" picker needs it
         print(f"[mining-sites] pilots failed: {type(e).__name__}: {e}", file=sys.stderr)
         pilots = []
+    with _mining_lock(acct):
+        scans = _load_mining_scans(acct)
     return {
         "origin": {"system_id": origin, "name": world["systems"][origin]["n"]},
         "jumps": jumps, "spaces": sorted(spaces), "resource": resource,
@@ -4391,6 +4439,7 @@ def do_mining_sites(q):
         "pilots": pilots,
         "grades": grade_out, "families": families,
         "how": mining_sites.HOW_TO, "where": mining_sites.WHERE,
+        "scans": scans,
         "zkill": {"regions": len(region_ids), "pending": len(zk_pending)},
         "stats_hours": hours,
         "levels": [{"key": k, "label": lbl, "max": b} for b, k, lbl in mining_sites.DANGER_LEVELS],
@@ -6112,6 +6161,7 @@ _POST_ROUTES = {
     "/api/ind/builds/link": do_ind_builds_link,
     "/api/ind/builds/sell/abandon": do_ind_builds_sell_abandon,
     "/api/ui/waypoint": do_ui_waypoint,
+    "/api/mining/scan": do_mining_scan,
 }
 
 # Session cookie + the endpoints reachable without one (multi-user mode). The app

@@ -18,6 +18,7 @@ and the scoring are unit-tested directly.
 """
 import json
 import math
+import re
 import time
 from collections import deque
 from pathlib import Path
@@ -179,6 +180,88 @@ def expected_gas(sec, region_name):
             out.append({"name": f"{c} Cytoserocin", "kind": "gas", "source": "gas",
                         "hazard": CYTO_HAZARD})
     return out
+
+
+# Which gas a site holds, from its name (the probe scanner shows the site's
+# name once it's scanned past 25%).
+_NEBULAE = {
+    "Lime Mykoserocin": "Sister Helix", "Malachite Mykoserocin": "Wild Blackeye",
+    "Amber Mykoserocin": "Sunspark Diablo", "Golden Mykoserocin": "Smoking Ring",
+    "Celadon Mykoserocin": "Calabash Glass", "Viridian Mykoserocin": "Bright Sparking",
+    "Azure Mykoserocin": "Ghost Eagle", "Vermillion Mykoserocin": "Flame Pipe",
+    "Lime Cytoserocin": "Emerald Cheetah Duo Leopard Rimy",
+    "Malachite Cytoserocin": "Crimson Cobra Crab_Spider Hazy Hidden Whirling",
+    "Amber Cytoserocin": "Bandit Fluttering Rocky Dewy Foggy Shimmering Spacious",
+    "Golden Cytoserocin": "Profiteer Moth Swarm Lion Shiny Gaseous",
+    "Celadon Cytoserocin": "Phoenix Flowing Thick Diamond Massive Peacock",
+    "Viridian Cytoserocin": "Forgotten Frosty Goose Icy Pale Polar_Bear",
+    "Azure Cytoserocin": "Rapture Crystal Snowy_Owl Arctic_Fox Glistening Murky",
+    "Vermillion Cytoserocin": "Saintly Boisterous Cardinal Red_Dragonfly Wispy",
+}
+NEBULA_GAS = {f"{w.replace('_', ' ')} Nebula": gas
+              for gas, words in _NEBULAE.items() for w in words.split()}
+
+_SIG_ID = re.compile(r"^[A-Z]{3}-\d{3}$")
+_SIG_GROUPS = ("Gas Site", "Data Site", "Relic Site", "Combat Site", "Wormhole",
+               "Ore Site", "Ice Site")
+
+
+def parse_probe_scan(text):
+    """What a pasted probe-scanner result says (select the results in game,
+    Ctrl+C): {"sigs": cosmic signatures, "unresolved": those not yet scanned
+    to 25% (group unknown), "gas": [{"id", "site", "gas"}]}. Anomalies are
+    skipped. Returns None if the text holds no scanner rows at all."""
+    sigs = unresolved = 0
+    gas = []
+    for line in (text or "").splitlines():
+        cols = [c.strip() for c in line.split("\t")]
+        if not cols or not _SIG_ID.match(cols[0]):
+            continue
+        if "Cosmic Anomaly" in cols:
+            continue
+        sigs += 1
+        group = next((g for g in _SIG_GROUPS if g in cols), None)
+        if group is None:
+            unresolved += 1
+        elif group == "Gas Site":
+            site = next((c for c in cols if c.endswith("Nebula") or c.endswith("Reservoir")), "")
+            gas.append({"id": cols[0], "site": site or None, "gas": NEBULA_GAS.get(site)})
+    if not sigs:
+        return None
+    return {"sigs": sigs, "unresolved": unresolved, "gas": gas}
+
+
+SCAN_KEEP = 14 * 86400
+
+
+def record_scan(store, system_id, report, now, who=None):
+    """Fold one system's scan report into store (in place) and return the
+    entry. report: parse_probe_scan()'s result, or a manual verdict
+    {"verdict": "none"} / {"verdict": "gas", "gas": name or None}. A system
+    keeps only its latest report: sites come and go, so older ones are moot."""
+    if "verdict" in report:
+        if report["verdict"] == "gas":
+            entry = {"verdict": "gas", "gas": [{"id": None, "site": None,
+                                                "gas": report.get("gas")}]}
+        else:
+            entry = {"verdict": "none", "gas": []}
+    else:
+        entry = {"verdict": "gas" if report["gas"] else
+                 ("partial" if report["unresolved"] else "none"),
+                 "gas": report["gas"], "sigs": report["sigs"],
+                 "unresolved": report["unresolved"]}
+    entry["at"] = now
+    if who:
+        entry["by"] = who
+    store[str(int(system_id))] = entry
+    prune_scans(store, now)
+    return entry
+
+
+def prune_scans(store, now):
+    for k in [k for k, v in store.items() if now - (v.get("at") or 0) > SCAN_KEEP]:
+        del store[k]
+    return store
 
 
 # ── security ─────────────────────────────────────────────────────────────────
@@ -903,6 +986,7 @@ def find_sites(world, origin, max_jumps, spaces, resource=None, evidence=None,
             "kills_24h": st.get("kills_24h"), "kills_7d": st.get("kills_7d"),
             "jumps_per_hour": st.get("jumps_per_hour"),
             "fw": sid in fw_systems, "border": borders_low,
+            "gates": len(adj.get(sid, ())),
         })
     rows.sort(key=lambda r: (-(r["isk_h"] or 0), -(r["isk_m3"] or 0),
                              r["danger"]["score"], r["jumps"]))

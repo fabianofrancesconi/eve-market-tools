@@ -597,9 +597,10 @@ function renderMineSites(){
 })();
 
 // ── Compare grades ──────────────────────────────────────────────────────────
-// Every grade of one resource on a single chart, in ISK/m³ at Jita, so a grade
-// that pays more or less than the rest stands apart as its own line rather
-// than as one 14-day number. Uses the same /api/history as the price-history
+// Every grade of one resource on a single chart at Jita, so a grade that pays
+// more or less than the rest stands apart as its own line rather than as one
+// 14-day number. Priced per m³ (what a hold of it is worth) or per unit (the
+// price on the market), the user's pick. Uses the same /api/history as the price-history
 // popup; a grade's name in the table opens that popup for it.
 
 const _MG_DAY=86400000;
@@ -607,7 +608,19 @@ const _MG_RANGES=[["30","1M"],["90","3M"],["180","6M"],["365","1Y"]];
 // Stable per-grade ink (base, II, III, IV, …), readable on the dark panel.
 const _MG_INK=["#5aa9e6","#d9a520","#b085f5","#66bb6a","#e06c6c","#c8d8e8"];
 const MG={open:false, fam:"", grades:[], hist:{}, range:"90", smooth:true, thin:false,
-          off:new Set(), seq:0, chart:null};
+          unit:"m3", off:new Set(), seq:0, chart:null};
+const _MG_UNITS=[["m3","Per m³"],["unit","Per unit"]];
+// What a grade's ISK price is divided by: its m³ per unit, or 1 per unit.
+function _mgDiv(x){ return MG.unit==="unit"?1:x.volume; }
+function _mgUnitLabel(){ return MG.unit==="unit"?"ISK/unit":"ISK/m³"; }
+// Per-unit prices can be a few ISK, so small figures keep their decimals.
+function _mgNum(v){
+  if(v==null || !isFinite(v)) return "—";
+  const a=Math.abs(v);
+  if(a>=100) return fmtNum(v);
+  const d=a>=10?1:2;
+  return v.toLocaleString(undefined, {minimumFractionDigits:d, maximumFractionDigits:d});
+}
 
 function _mgT(date){ return Date.parse(date+"T00:00:00Z"); }
 
@@ -628,7 +641,7 @@ function _mgStats(hist, vol){
           perDay:hist.slice(-14).reduce((a,r)=>a+(r.volume||0),0)/14};
 }
 
-// [t, ISK/m³] points from `days` before `end` on. Smoothed, each point is the
+// [t, ISK per m³ or per unit (vol = the divisor)] points from `days` before `end` on. Smoothed, each point is the
 // trailing 7-day volume-weighted average, so one odd day can't dominate.
 function _mgSeries(hist, vol, end, days, smooth){
   const from=end-days*_MG_DAY, out=[];
@@ -690,12 +703,12 @@ function _mgEnsureModal(){
   m.id="mgModal"; m.className="hidden";
   m.innerHTML=`<div class="ph-box" role="dialog" aria-modal="true" aria-labelledby="mgTitle">
     <div class="ph-head">
-      <div class="ph-title"><h3 id="mgTitle"></h3><span class="ph-sub">Jita · price per m³ by grade</span></div>
+      <div class="ph-title"><h3 id="mgTitle"></h3><span class="ph-sub" id="mgSub">Jita · price per m³ by grade</span></div>
       <span class="close" id="mgClose" title="Close (Esc)">✕</span>
     </div>
     <div class="ph-ctl" id="mgCtl"></div>
     <div class="ph-body" id="mgBody"></div>
-    <div class="ph-foot">Daily average traded price at Jita (ESI market history for The Forge) ÷ m³ per unit. Smoothing is a trailing 7-day volume-weighted average. Thin markets are hidden at first: a handful of trades can put them anywhere. Click a grade's name for its full price history.</div>
+    <div class="ph-foot"><span id="mgFootUnit">Daily average traded price at Jita (ESI market history for The Forge) ÷ m³ per unit.</span> Smoothing is a trailing 7-day volume-weighted average. Thin markets are hidden at first: a handful of trades can put them anywhere. Click a grade's name for its full price history.</div>
   </div>`;
   document.body.appendChild(m);
   m.addEventListener("click", e=>{
@@ -725,7 +738,9 @@ async function msiteCompareGrades(fam){
   if(grades.length<2) return;
   const m=_mgEnsureModal();
   const seq=++MG.seq;
+  const unit=typeof getPref==="function"?getPref("mine_grade_unit", "m3"):"m3";
   Object.assign(MG, {open:true, fam, grades, hist:{}, off:new Set(),
+    unit:_MG_UNITS.some(u=>u[0]===unit)?unit:"m3",
     thin:!grades.some(x=>!x.thin)});          // show thin ones only if that's all there is
   m.querySelector("#mgTitle").textContent=`${fam}: grades compared`;
   m.querySelector("#mgCtl").innerHTML="";
@@ -757,14 +772,27 @@ function _mgDestroy(){ if(MG.chart){ try{ MG.chart.destroy(); }catch(_){} MG.cha
 function _mgRender(){
   const ctl=document.getElementById("mgCtl"); if(!ctl) return;
   const nThin=MG.grades.filter(x=>x.thin).length;
+  const sub=document.getElementById("mgSub");
+  if(sub) sub.textContent=`Jita · price per ${MG.unit==="unit"?"unit":"m³"} by grade`;
+  const foot=document.getElementById("mgFootUnit");
+  if(foot) foot.textContent=MG.unit==="unit"
+    ? "Daily average traded price at Jita (ESI market history for The Forge), per unit: the price you list at."
+    : "Daily average traded price at Jita (ESI market history for The Forge) ÷ m³ per unit: what a hold of it is worth.";
   ctl.innerHTML=`
     <span class="ph-ctl-grp"><span class="ph-ctl-lbl">Range</span><span class="ph-seg" data-seg="range">${
       _MG_RANGES.map(([k,l])=>`<button data-v="${k}" class="${k===MG.range?"on":""}">${l}</button>`).join("")}</span></span>
+    <span class="ph-ctl-grp"><span class="ph-ctl-lbl">Price</span><span class="ph-seg" data-seg="unit">${
+      _MG_UNITS.map(([k,l])=>`<button data-v="${k}" class="${k===MG.unit?"on":""}" data-tip="${k==="unit"?"ISK per unit: the price on the market":"ISK per m³: what each m³ of your hold is worth, so grades and ores compare fairly"}">${l}</button>`).join("")}</span></span>
     <span class="ph-ctl-grp"><span class="ph-ctl-lbl">Show</span>
       <button class="ph-tog${MG.smooth?" on":""}" data-tog="smooth" data-tip="Trailing 7-day volume-weighted average instead of each day's price">7-day smoothing</button>
       ${nThin?`<button class="ph-tog${MG.thin?" on":""}" data-tog="thin" data-tip="Grades that trade under 5M ISK a day: their prices can be anywhere">Thin markets (${nThin})</button>`:""}
     </span>`;
-  ctl.querySelectorAll(".ph-seg button").forEach(b=>b.onclick=()=>{ MG.range=b.dataset.v; _mgRender(); });
+  ctl.querySelectorAll('.ph-seg[data-seg="range"] button').forEach(b=>b.onclick=()=>{ MG.range=b.dataset.v; _mgRender(); });
+  ctl.querySelectorAll('.ph-seg[data-seg="unit"] button').forEach(b=>b.onclick=()=>{
+    MG.unit=b.dataset.v;
+    if(typeof setPref==="function") setPref("mine_grade_unit", MG.unit);
+    _mgRender();
+  });
   ctl.querySelectorAll(".ph-tog").forEach(b=>b.onclick=()=>{ MG[b.dataset.tog]=!MG[b.dataset.tog]; _mgRender(); });
   document.getElementById("mgBody").innerHTML=_mgBodyHtml();
   _mgDraw(0);
@@ -783,12 +811,12 @@ function _mgShown(){ return _mgLegendItems().filter(s=>s.on); }
 function _mgLabel(x){ return x.grade==="base"?"base":x.grade; }
 
 function _mgBodyHtml(){
-  const stats=MG.grades.map(x=>({x, s:_mgStats(MG.hist[x.type_id], x.volume)}));
+  const stats=MG.grades.map(x=>({x, s:_mgStats(MG.hist[x.type_id], _mgDiv(x))}));
   const base=(stats.find(r=>r.x.grade==="base")||{}).s;
   const liquid=stats.filter(r=>r.s && r.s.d14!=null && !r.x.thin);
   const best=(liquid.length?liquid:stats.filter(r=>r.s && r.s.d14!=null))
     .sort((a,b)=>b.s.d14-a.s.d14)[0];
-  const n=v=>v==null?"—":fmtNum(Math.round(v));
+  const n=_mgNum;
   const vsBase=s=>{
     if(!base || !base.d14 || !s || s.d14==null || s===base) return "—";
     const p=(s.d14/base.d14-1)*100;
@@ -801,7 +829,7 @@ function _mgBodyHtml(){
       <td class="num">${r.s?n(r.s.d90):"—"}</td>
       <td class="num">${r.s?n(r.s.d365):"—"}</td>
       <td class="num">${r.s?vsBase(r.s):"—"}</td>
-      <td class="num">${r.s?n(r.s.perDay):"no trades"}</td>
+      <td class="num">${r.s?fmtNum(r.s.perDay):"no trades"}</td>
     </tr>`).join("");
   const items=_mgLegendItems();
   const legend=`<div class="ph-legend">${items.map(s=>`<button class="ph-leg mg-leg${s.on?"":" off"}" data-tid="${s.x.type_id}"
@@ -813,7 +841,7 @@ function _mgBodyHtml(){
       :`<div class="ph-empty">Every grade is hidden. Click one in the legend to show it.</div>`);
   return `${chart}
     <div class="ph-table-wrap mg-table-wrap"><table class="ph-table">
-      <thead><tr><th>Grade</th><th class="num" data-tip="The last day it traded">Last day</th>
+      <thead><tr><th data-tip="Prices in ${_mgUnitLabel()}">Grade · ${_mgUnitLabel()}</th><th class="num" data-tip="The last day it traded">Last day</th>
         <th class="num" data-tip="Volume-weighted average over its last 14 trading days: the figure on the page">14 days</th>
         <th class="num">90 days</th><th class="num">1 year</th>
         <th class="num" data-tip="14-day average against the base grade's">vs base</th>
@@ -829,7 +857,7 @@ function _mgDraw(tries){
   const shown=_mgShown();
   const end=Math.max(...shown.map(s=>_mgT(s.hist[s.hist.length-1].date)));
   const days=parseInt(MG.range,10)||90;
-  const aligned=_mgAlign(shown.map(s=>_mgSeries(s.hist, s.x.volume, end, days, MG.smooth)), MG.smooth);
+  const aligned=_mgAlign(shown.map(s=>_mgSeries(s.hist, _mgDiv(s.x), end, days, MG.smooth)), MG.smooth);
   const series=shown.map((s,i)=>({name:_mgLabel(s.x), data:aligned[i]}));
   const dom=_mgDomain(series.map(s=>s.data));
   const note=document.getElementById("mgClipNote");
@@ -843,12 +871,12 @@ function _mgDraw(tries){
     stroke:{width:2, curve:"straight"}, markers:{size:0, hover:{size:4}},
     xaxis:{type:"datetime", labels:{datetimeUTC:true, style:{colors:"#5a7a95", fontSize:"10px"}},
       axisBorder:{color:"#1f3044"}, axisTicks:{color:"#1f3044"}, tooltip:{enabled:false}},
-    yaxis:{min:dom.lo, max:dom.hi, tickAmount:dom.ticks, labels:{minWidth:56, style:{colors:"#5a7a95", fontSize:"10px"}, formatter:v=>fmtNum(Math.round(v))},
-      title:{text:"ISK/m³", style:{color:"#5a7a95", fontSize:"10px", fontWeight:400}}},
+    yaxis:{min:dom.lo, max:dom.hi, tickAmount:dom.ticks, labels:{minWidth:56, style:{colors:"#5a7a95", fontSize:"10px"}, formatter:_mgNum},
+      title:{text:_mgUnitLabel(), style:{color:"#5a7a95", fontSize:"10px", fontWeight:400}}},
     grid:{borderColor:"#1f3044", strokeDashArray:3},
     dataLabels:{enabled:false}, legend:{show:false},
     tooltip:{theme:"dark", shared:true, intersect:false, x:{format:"dd MMM yyyy"},
-      y:{formatter:v=>v==null?"—":`${fmtNum(Math.round(v))} ISK/m³`}},
+      y:{formatter:v=>v==null?"—":`${_mgNum(v)} ${_mgUnitLabel()}`}},
   });
   MG.chart.render();
 }

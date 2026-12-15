@@ -196,6 +196,22 @@ assert.match(body, /<tr class="mg-best">[\\s\\S]*?data-tid="20"/);          // b
 assert.match(body, /data-tid="17452"[\\s\\S]*?class="neg">-63%/);
 assert.match(body, /<tr class=" msite-thin">[\\s\\S]*?data-tid="17453"/);
 assert.deepEqual(_mgShown().map(s=>s.x.grade), ["base", "II"]);          // thin hidden
+// Per m³ by default; flipped to per unit, the figures are the market price.
+assert.equal(MG.unit, "m3");
+assert.match(body, /Grade · ISK\/m³/);
+assert.match(body, /data-tid="20"[\s\S]*?<td class="num">461\.6/);      // 554 ÷ 1.2 m³
+MG.unit = "unit";
+const perUnit = _mgBodyHtml();
+assert.match(perUnit, /Grade · ISK\/unit/);
+assert.match(perUnit, /data-tid="20"[\s\S]*?<td class="num">554<\/td>/);
+assert.match(perUnit, /data-tid="17452"[\s\S]*?class="neg">-63%/);     // same grades, same ratio
+assert.equal(_mgDiv({volume:1.2}), 1);
+MG.unit = "m3";
+assert.equal(_mgDiv({volume:1.2}), 1.2);
+// Small per-unit prices keep their decimals.
+assert.equal(_mgNum(12.345), "12.3");
+assert.equal(_mgNum(5.5), "5.50");
+assert.equal(_mgNum(null), "—");
 MG.thin = true;
 assert.deepEqual(_mgShown().map(s=>s.x.grade), ["base", "II", "III"]);
 // The legend hides a grade from the chart; it stays in the legend.

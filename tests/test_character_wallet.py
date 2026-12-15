@@ -207,6 +207,9 @@ const stop={stopPropagation(){}};
 buttons["set-char-def2"].onclick(stop);
 buttons["set-char-pick2"].onclick(stop);
 assert.deepEqual(switched, [2, 2]);
+// One way to pick the default: no separate dropdown any more.
+assert.doesNotMatch(sp.innerHTML, /set-default-sel|>Default character</);
+assert.match(sp.innerHTML, /The ★ default is used for the Overview tab/);
 """
     r = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=20)
     assert r.returncode == 0, r.stderr

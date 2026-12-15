@@ -1920,9 +1920,8 @@ document.addEventListener("click",e=>{
 });
 
 // ── Settings ⚙ panel ─────────────────────────────────────────────────────────
-// One floating panel holds all character management (add / remove / logout) and
-// the per-page character assignment grid. The chip ▾ dropdown only switches the
-// active character now.
+// One floating panel holds all character management (add / remove / logout /
+// set as default) and the per-page character assignment grid.
 const PAGE_CHAR_LABELS={ind:"Industry", exp:"Exploration", lp:"LP Store"};
 function renderSettingsPanel(){
   const sp=$("#settings-panel");
@@ -1955,15 +1954,13 @@ function renderSettingsPanel(){
   sp.innerHTML=
     `<div class="set-section"><div class="set-head">Account</div>`
       +`<div class="set-account">${authEsc(accountLabel())}</div></div>`
-    +`<div class="set-section"><div class="set-head">Characters</div>${chars}`
+    +`<div class="set-section"><div class="set-head">Characters</div>`
+      +`<div class="set-assign-hint">The ★ default is used for the Overview tab and any page below left on “Use default”. The wallet follows the current page's character.</div>`
+      +chars
       +`<div class="set-char-row set-char-add">`
         +`<button id="set-add-char" class="auth-btn-sm">+ Add character</button>`
         +`<button id="set-logout-all" class="auth-btn-sm set-danger">Logout all</button>`
       +`</div></div>`
-    +`<div class="set-section"><div class="set-head">Default character</div>`
-      +`<div class="set-assign-hint">Used for the Overview tab and any page below left on “Use default”. The wallet follows the current page's character.</div>`
-      +`<div class="set-assign-row"><span class="set-assign-page">Default</span>`
-        +`<select id="set-default-sel">${charOpts(AUTH.activeCharId)}</select></div></div>`
     +`<div class="set-section"><div class="set-head">Page assignments</div>`
       +`<div class="set-assign-hint">Choose which character each tool uses. Industry uses that character's skills &amp; blueprints; LP Store uses their loyalty points; Exploration tracks them.</div>`
       +assigns+`</div>`;
@@ -1975,11 +1972,6 @@ function renderSettingsPanel(){
   if(add) add.onclick=e=>{ e.stopPropagation(); doLogin(); };
   const lall=sp.querySelector("#set-logout-all");
   if(lall) lall.onclick=e=>{ e.stopPropagation(); doLogout(); };
-  const defSel=sp.querySelector("#set-default-sel");
-  if(defSel) defSel.onchange=e=>{
-    e.stopPropagation();
-    if(defSel.value) switchActiveChar(parseInt(defSel.value));
-  };
   sp.querySelectorAll(".set-assign-sel").forEach(sel=>
     sel.onchange=e=>{
       e.stopPropagation();

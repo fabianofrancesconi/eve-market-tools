@@ -88,6 +88,25 @@ assert.match(opts, /data-tid="17452"[^>]*>II 510\\?/);
 assert.match(opts, /msite-act-cmp msite-act-sm" data-res="Kernite"/);
 assert.doesNotMatch(opts, /msite-act-cmp msite-act-sm" data-res="Veldspar"/);
 
+// Gas: a gas site is a "comes and goes" place (probed down), ranked like an
+// ore site, never sunk with the rare sites; unstable null-sec clouds warn.
+const G = {name:"Ihakana", region:"The Forge", sec:0.4, space:"low", jumps:2, hs_jumps:null, danger:lvl("alert", 40),
+  resources:[{...R("Amber Cytoserocin","gas","gas",3000,6e6,null)},
+             {...R("Malachite Cytoserocin","gas","gas",2500,5e6,null), hazard:"Unstable: clouds explode"}]};
+const gp = _msitePicks(d, [P, G], "iskh");
+assert.deepEqual(gp.map(p=>p.name).slice(0,2), ["Amber Cytoserocin", "Malachite Cytoserocin"]);
+assert.equal(gp[0].avail, 1); assert.equal(gp.at(-1).name, "Omber");
+MSITE.data = {...d, rows:[G], resources:[], pace:{}, zkill:{pending:0}, levels:[], where:{gas:"Probe it down"}};
+MSITE.rank = "iskh";
+renderMineSites();
+assert.match(body.innerHTML, /msite-src msite-warn" data-tip="Probe it down">gas site/);
+MSITE.resource = "Malachite Cytoserocin"; MSITE.data = {...MSITE.data, resource:"Malachite Cytoserocin"};
+renderMineSites();
+assert.match(body.innerHTML, /Found in a gas site somewhere in the region/);
+assert.match(body.innerHTML, /Unstable clouds: they can explode/);
+assert.match(body.innerHTML, /<i>gas sites<\\/i> Amber Cytoserocin/);
+MSITE.resource = "";
+
 // A saved ranking survives; an unknown one is ignored.
 MSITE.rank = "iskh";
 msiteApplyStored({rank:"safe", sort:"isk"});

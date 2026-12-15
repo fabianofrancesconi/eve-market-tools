@@ -115,6 +115,71 @@ class TestSpawnRules:
         assert ms.quarter_of(systems[3], rq) == ms.GALLENTE
 
 
+class TestGas:
+    """Known-space booster gas: Mykoserocin by region at any security,
+    Cytoserocin in one empire region's low-sec and one null region per colour."""
+
+    def _gas(self, sec, region):
+        return {g["name"]: g for g in ms.expected_gas(sec, region)}
+
+    def test_forge_highsec_has_amber_mykoserocin_only(self):
+        assert set(self._gas(0.9, "The Forge")) == {"Amber Mykoserocin"}
+
+    def test_forge_lowsec_adds_amber_cytoserocin(self):
+        g = self._gas(0.3, "The Forge")
+        assert set(g) == {"Amber Mykoserocin", "Amber Cytoserocin"}
+        assert "hazard" not in g["Amber Cytoserocin"]           # low-sec clouds are stable
+
+    def test_cytoserocin_needs_its_band(self):
+        assert "Golden Cytoserocin" not in self._gas(0.7, "Lonetrek")   # high-sec: no
+        assert "Golden Cytoserocin" in self._gas(0.4, "Lonetrek")
+        assert set(self._gas(0.4, "Lonetrek")) >= {"Amber Mykoserocin", "Golden Mykoserocin"}
+
+    def test_null_cytoserocin_is_flagged_unstable(self):
+        g = self._gas(-0.4, "Delve")
+        assert set(g) == {"Malachite Cytoserocin"}
+        assert "explode" in g["Malachite Cytoserocin"]["hazard"]
+
+    def test_region_without_gas(self):
+        assert set(self._gas(0.6, "Kor-Azor")) == {"Lime Mykoserocin", "Malachite Mykoserocin"}
+        assert self._gas(0.6, "Verge Vendor") == {}
+
+    def test_every_gas_is_placed_and_priced(self):
+        colours = {n.split()[0] for n in ms.GAS_IDS}
+        assert colours == set(ms.MYKO_REGIONS) == set(ms.CYTO_LOW) == set(ms.CYTO_NULL)
+        assert len(ms.GAS_IDS) == 16
+        assert all(ms.resource_kind(n) == "gas" for n in ms.GAS_IDS)
+        assert ms.resource_kind("White Glaze") == "ice" and ms.resource_kind("Kernite") == "ore"
+        assert set(ms.GAS_IDS) <= set(ms.RESOURCE_IDS)
+
+    def test_spawn_rules_include_gas(self):
+        res = ms.expected_resources({"n": "Jita", "s": 0.95}, ms.CALDARI, "The Forge")
+        gas = [r for r in res if r["source"] == "gas"]
+        assert [r["name"] for r in gas] == ["Amber Mykoserocin"] and gas[0]["kind"] == "gas"
+
+    def test_finder_lists_gas_but_never_picks_it_as_a_systems_default(self):
+        rows, _ = ms.find_sites(WORLD, JITA, 0, ALL, isk_m3={"Amber Mykoserocin": 5000,
+                                                              "Veldspar": 100},
+                                pace={"ore": 10_000, "gas": 2_000})
+        jita = rows[0]
+        amber = next(r for r in jita["resources"] if r["name"] == "Amber Mykoserocin")
+        assert amber["need"] == "gas" and amber["isk_h"] == pytest.approx(10e6)
+        assert jita["best"] == "Veldspar"            # a probed-down site isn't the default
+        rows, _ = ms.find_sites(WORLD, JITA, 3, ALL, resource="Amber Mykoserocin")
+        assert {r["name"] for r in rows} == {"Jita", "Alpha", "Lowly", "Ahtulaima", "Faraway"}  # Forge + Black Rise
+        assert rows[0]["best"] == "Amber Mykoserocin"
+        rows, _ = ms.find_sites(WORLD, JITA, 3, ALL, resource="Malachite Cytoserocin")
+        assert [r["name"] for r in rows] == ["Nully"]
+
+    def test_mined_gas_marks_the_prediction(self):
+        ev = ms.ledger_evidence([("2026-12-10", JITA, 28694, 400)],
+                                {28694: {"name": "Amber Mykoserocin", "group_name": "Harvestable Cloud",
+                                         "kind": "gas"}})
+        rows, _ = ms.find_sites(WORLD, JITA, 0, ALL, resource="Amber Mykoserocin", evidence=ev)
+        amber = [r for r in rows[0]["resources"] if r["name"] == "Amber Mykoserocin"]
+        assert len(amber) == 1 and amber[0]["source"] == "gas" and amber[0]["mined"]["units"] == 400
+
+
 class TestEvidence:
     TYPES = {
         46689: {"name": "Concentrated Veldspar", "group_name": "Veldspar", "kind": "ore"},
@@ -321,6 +386,16 @@ def test_sites_endpoint(glue, monkeypatch):
     assert "/api/mining/sites" in lp_web._GET_ROUTES
 
 
+def test_sites_endpoint_offers_gas(glue, monkeypatch):
+    monkeypatch.setattr(lp_web, "_zkill_losses", lambda rids: ({}, []))
+    out = lp_web.do_mining_sites({"jumps": ["1"]})
+    kinds = {r["name"]: r["kind"] for r in out["resources"]}
+    assert kinds["Amber Mykoserocin"] == "gas" and kinds["Vermillion Cytoserocin"] == "gas"
+    assert "gas" in out["where"]
+    out = lp_web.do_mining_sites({"resource": ["Amber Mykoserocin"], "jumps": ["1"]})
+    assert {r["name"] for r in out["rows"]} == {"Jita", "Alpha", "Ahtulaima"}
+
+
 def test_sites_endpoint_clamps_input(glue, monkeypatch):
     monkeypatch.setattr(lp_web, "_zkill_losses", lambda rids: ({}, []))
     out = lp_web.do_mining_sites({"jumps": ["99"], "space": ["bogus"]})
@@ -413,7 +488,8 @@ class TestRequirements:
     def test_every_kind_has_guidance(self):
         assert set(ms.HOW_TO) == {"ore", "mercoxit", "ice", "gas"}
         assert "Venture can't mine ice" in ms.HOW_TO["ice"]["modules"]
-        assert set(ms.WHERE) == {"belt", "anomaly", "rare", "ice", "mined"}
+        assert set(ms.WHERE) == {"belt", "anomaly", "rare", "ice", "gas", "mined"}
+        assert "probe" in ms.WHERE["gas"].lower()
         # Sites aren't belts: say where to look in game and what "not listed" means.
         for k in ("anomaly", "rare"):
             assert "permanent asteroid belts" in ms.WHERE[k]

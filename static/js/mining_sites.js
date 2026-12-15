@@ -19,8 +19,8 @@ const _MSITE_LEVELS=["afk","low","alert","danger","extreme"];
 // the longer tooltip).
 const _MSITE_WHERE={belt:"in the asteroid belts", anomaly:"in Agency ore sites, when one is up",
   rare:"in a rare Agency ore site (often not up)", ice:"in the ice field (an Agency anomaly)",
-  mined:"where you mined it before"};
-const _MSITE_GROUP={belt:"belts", anomaly:"ore sites", rare:"rare sites", ice:"ice field", mined:"you mined"};
+  gas:"in a gas site somewhere in the region (probe it down)", mined:"where you mined it before"};
+const _MSITE_GROUP={belt:"belts", anomaly:"ore sites", rare:"rare sites", ice:"ice field", gas:"gas sites", mined:"you mined"};
 const _MSITE_KIND_NAME={ore:"Ore", ice:"Ice", gas:"Gas", moon:"Moon ore"};
 // EVE's own security colours, so the numbers read like the in-game map.
 const _MSITE_SEC_COLOR={"1.0":"#2fefef","0.9":"#48f0c0","0.8":"#00ef47","0.7":"#00f000",
@@ -219,10 +219,11 @@ const _MSITE_RANK_KEYS=_MSITE_RANKS.map(r=>r[0]);
 // Why the top pick is on top, per rank.
 const _MSITE_RANK_WHY={iskh:"the most ISK per hour", value:"the most ISK per m³", yield:"your ships mine the most of it",
   sells:"the easiest to sell", safe:"the safest", near:"the closest"};
-const _MSITE_SRC_SHORT={belt:"belts", ice:"ice field", anomaly:"ore site", rare:"rare site", mined:"you mined here"};
+const _MSITE_SRC_SHORT={belt:"belts", ice:"ice field", anomaly:"ore site", rare:"rare site", gas:"gas site", mined:"you mined here"};
 // How sure it is to be there: belts and ice fields always are; Agency ore sites
-// come and go; rare sites are often not up.
-const _MSITE_AVAIL={belt:0, ice:0, mined:0, anomaly:1, rare:2};
+// and gas sites (probed down, somewhere in the region) come and go; rare sites
+// are often not up.
+const _MSITE_AVAIL={belt:0, ice:0, mined:0, anomaly:1, gas:1, rare:2};
 
 // ISK a day traded at Jita across a resource's grades; null with no grade data.
 function _msiteSells(name, d){
@@ -318,6 +319,7 @@ function _msiteHeroHtml(p, d, why, detail){
     <div class="msite-hero-sub">${_msiteSec(r.sec)} ${authEsc(r.region)} · ${_msiteTrip(r)} from Jita · found ${_MSITE_WHERE[p.source]||authEsc(p.source)}${
       p.ship?` · your ship is ${_msiteShipFar(p.shipJumps)||"somewhere"}${p.ship.place?` (${authEsc(p.ship.place)})`:""}`:""}</div>
     ${noShip}
+    ${p.res.hazard?`<div class="msite-warn msite-hero-note">${authEsc(p.res.hazard)}.</div>`:""}
     <div class="msite-facts">
       ${fact("ISK / hour", p.iskh!=null?fmtISK(p.iskh):"—", p.basis==="pace"?"at your measured pace":p.basis==="fit"?"from your fit, before skills":"no pace or fit yet", _MSITE_RANKS[0][2], rank==="iskh")}
       ${fact("Value", p.isk_m3!=null?`${fmtNum(Math.round(p.isk_m3))} <small>ISK/m³</small>`:"—", _msiteTopGrade(p.res).replace(/<\/?div[^>]*>/g,""), _MSITE_RANKS[1][2], rank==="value")}
@@ -389,10 +391,11 @@ function _msiteRow(r, chosen){
   const where=((MSITE.data||{}).where)||{};
   const mainHtml=main?`<div class="msite-where" data-tip="${authEsc(where[main.source]||"")}">Found ${_MSITE_WHERE[main.source]||authEsc(main.source)}
       ${main.mined?`<span class="msite-mined" data-tip="You mined ${fmtNum(main.mined.units)} units here (last ${authEsc(main.mined.last)})">✓ you mined it here ${authEsc(main.mined.last.slice(5))}</span>`:""}</div>
+      ${main.hazard?`<div class="mine-sub msite-warn" data-tip="${authEsc(main.hazard)}">Unstable clouds: they can explode</div>`:""}
       ${_msiteNeedHtml(main)}`:"—";
   const groups={};
   others.forEach(x=>(groups[x.source]=groups[x.source]||[]).push(x));
-  const otherHtml=others.length?`<div class="lg-dimval mine-sub msite-also">Also here: ${["belt","ice","anomaly","rare","mined"].filter(k=>groups[k]).map(k=>
+  const otherHtml=others.length?`<div class="lg-dimval mine-sub msite-also">Also here: ${["belt","ice","anomaly","gas","rare","mined"].filter(k=>groups[k]).map(k=>
       `<span data-tip="${authEsc(where[k]||"")}"><i>${_MSITE_GROUP[k]}</i> ${groups[k].map(x=>authEsc(x.name)+(x.mined?" ✓":"")).join(", ")}</span>`).join(" · ")}</div>`:"";
   const act=[];
   if(r.miner_losses) act.push(`<span class="msite-warn">${r.miner_losses} miner${r.miner_losses>1?"s":""} killed</span>`);
@@ -498,8 +501,9 @@ function renderMineSites(){
       ${sel.length?`<button class="secondary msite-dg-all">Show all</button>`:""}
       <span class="lg-dimval msite-how" data-tip="Security sets the floor (0.5 high-sec is where gankers work; low and null have no CONCORD). Mining ships killed in the system over the last 7 days (zKillboard) weigh the most; next-door miner kills, ship kills in the last 24h and, outside high-sec, traffic add to it.">How it's scored</span></div>`;
   const note=`<div class="lg-dimval msite-note">What each system holds is predicted from EVE University's spawn rules
-      (belts by security and empire, the empire ice-field list, Agency ore sites); the Agency itself has no API, so check it in game
-      for live sites. ✓ = you've mined it there. Gas and moon ore show only where your ledger has them.</div>`;
+      (belts by security and empire, the empire ice-field list, Agency ore sites, each booster gas's regions); the Agency itself has no API, so check it in game
+      for live sites. Gas sites are signatures: a region's gas can be in any of its systems, so probe for it. ✓ = you've mined it there.
+      Moon ore and wormhole gas show only where your ledger has them.</div>`;
   const empty=`<div class="sum-empty-note">Nothing within ${d.jumps} jumps matches${chosen?` for ${authEsc(chosen)}`:""}. Try more jumps, another security band${sel.length?" or more danger levels":""}.</div>`;
   const top=head+ctrls+status+_msiteStatus(d);
 

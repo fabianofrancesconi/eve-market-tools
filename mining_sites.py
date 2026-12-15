@@ -3,8 +3,9 @@ each place is.
 
 CCP's Agency window (which lists ore sites per system) has no API, so what a
 system holds is predicted from the published spawn rules (EVE University,
-"Asteroids and ore" and "Ice harvesting", read Dec 2026) and then overridden by
-evidence: what *you* actually mined there, from your own mining ledger.
+"Asteroids and ore", "Ice harvesting" and "Gas cloud harvesting", read Dec
+2026) and then overridden by evidence: what *you* actually mined there, from
+your own mining ledger.
 
 Danger is scored from public data only:
   * the system's security band (and whether a 0.5 system borders lowsec),
@@ -41,11 +42,23 @@ ICE_IDS = {
     "Glacial Mass": 16263, "Glare Crust": 16266, "Dark Glitter": 16267,
     "Gelidus": 16268, "Krystallos": 16269,
 }
-RESOURCE_IDS = {**ORE_IDS, **ICE_IDS}
+# Booster gases, the only gas in known space (fullerenes are wormhole-only).
+# 10 m³ a unit, all in group 711 "Harvestable Cloud".
+GAS_IDS = {
+    "Amber Mykoserocin": 28694, "Azure Mykoserocin": 28695, "Celadon Mykoserocin": 28696,
+    "Golden Mykoserocin": 28697, "Lime Mykoserocin": 28698, "Malachite Mykoserocin": 28699,
+    "Vermillion Mykoserocin": 28700, "Viridian Mykoserocin": 28701,
+    "Amber Cytoserocin": 25268, "Azure Cytoserocin": 25279, "Celadon Cytoserocin": 25275,
+    "Golden Cytoserocin": 25273, "Lime Cytoserocin": 25277, "Malachite Cytoserocin": 25276,
+    "Vermillion Cytoserocin": 25278, "Viridian Cytoserocin": 25274,
+}
+RESOURCE_IDS = {**ORE_IDS, **ICE_IDS, **GAS_IDS}
 
 
 def resource_kind(name):
-    return "ice" if name in ICE_IDS else "ore"
+    if name in ICE_IDS:
+        return "ice"
+    return "gas" if name in GAS_IDS else "ore"
 
 
 # ── quarters (which empire's ore set a system gets) ─────────────────────────
@@ -121,6 +134,53 @@ FACTION_ICE = {AMARR: "Clear Icicle", CALDARI: "White Glaze", GALLENTE: "Blue Ic
                MINMATAR: "Glacial Mass"}
 
 
+# Gas sites (EVE University "Gas cloud harvesting", read Dec 2026). They're
+# cosmic signatures: probe them down. Each colour spawns per region, not in a
+# set list of systems, so any system of the region can hold one.
+# Mykoserocin: the regions of the colour's two nebulae (small + large), any
+# security. The wiki calls its list "not exhaustive".
+MYKO_REGIONS = {c: frozenset(r.split(", ")) for c, r in {
+    "Lime": "Aridia, Curse, Derelik, Kador, Khanid, Kor-Azor, Omist, Solitude, Wicked Creek",
+    "Malachite": "Aridia, Insmother, Kor-Azor, Curse, Omist, Solitude, Tash-Murkon, Khanid, "
+                 "Scalding Pass",
+    "Amber": "Black Rise, Lonetrek, Outer Passage, Sinq Laison, The Citadel, The Forge, "
+             "The Spire, Everyshore, Vale of the Silent",
+    "Golden": "Black Rise, Etherium Reach, Everyshore, Lonetrek, Outer Passage, Perrigen Falls, "
+              "Sinq Laison, The Citadel, The Spire, Malpais",
+    "Celadon": "Domain, Genesis, Placid, Solitude, Fountain, Essence, Pure Blind",
+    "Viridian": "Essence, Fountain, Placid, Tenal, Venal, Domain, Genesis, Pure Blind",
+    "Azure": "Curse, Derelik, Devoid, The Bleak Lands, Heimatar, Molden Heath, Insmother, "
+             "Metropolis, Tenerifis",
+    "Vermillion": "Curse, Derelik, Devoid, The Bleak Lands, Great Wildlands, Detorid, Heimatar, "
+                  "Insmother, Metropolis, Omist, Tenerifis, Immensea",
+}.items()}
+# Cytoserocin: one empire region's low-sec systems per colour (safe, stable
+# clouds), plus one null region per colour whose clouds are unstable.
+CYTO_LOW = {"Lime": "Derelik", "Malachite": "Aridia", "Amber": "The Forge",
+            "Golden": "Lonetrek", "Celadon": "Solitude", "Viridian": "Placid",
+            "Azure": "Molden Heath", "Vermillion": "Heimatar"}
+CYTO_NULL = {"Lime": "Catch", "Malachite": "Delve", "Amber": "Vale of the Silent",
+             "Golden": "Tenal", "Celadon": "Fountain", "Viridian": "Cloud Ring",
+             "Azure": "Wicked Creek", "Vermillion": "Feythabolis"}
+CYTO_HAZARD = ("Null-sec Cytoserocin clouds are unstable: a harvester cycle can make one "
+               "explode and damage your ship, and the bigger sites have NPCs")
+
+
+def expected_gas(sec, region_name):
+    """[{name, kind "gas", source "gas", hazard?}] a system's region can spawn."""
+    ds = display_sec(sec)
+    out = [{"name": f"{c} Mykoserocin", "kind": "gas", "source": "gas"}
+           for c, regions in MYKO_REGIONS.items() if region_name in regions]
+    for c, region in CYTO_LOW.items():
+        if region == region_name and 0.0 < ds < 0.5:
+            out.append({"name": f"{c} Cytoserocin", "kind": "gas", "source": "gas"})
+    for c, region in CYTO_NULL.items():
+        if region == region_name and ds <= 0.0:
+            out.append({"name": f"{c} Cytoserocin", "kind": "gas", "source": "gas",
+                        "hazard": CYTO_HAZARD})
+    return out
+
+
 # ── security ─────────────────────────────────────────────────────────────────
 def display_sec(sec):
     """The security status EVE shows: rounded to 0.1, but anything just above
@@ -180,7 +240,8 @@ def region_quarters(systems):
 # ── what spawns where ───────────────────────────────────────────────────────
 def expected_resources(sys, quarter, region_name, borders_low=False, fw=False):
     """[{name, kind, source}] predicted for a system. Sources: "belt",
-    "anomaly" (common Agency ore site), "rare" (rare Agency site), "ice"."""
+    "anomaly" (common Agency ore site), "rare" (rare Agency site), "ice",
+    "gas" (a gas site: a cosmic signature you probe down)."""
     sec = sys["s"]
     ds = display_sec(sec)
     out = []
@@ -228,6 +289,9 @@ def expected_resources(sys, quarter, region_name, borders_low=False, fw=False):
         if ds <= 0.1:
             ices.append("Dark Glitter")
         add(ices, "ice", kind="ice")
+    for g in expected_gas(sec, region_name):
+        if not any(r["name"] == g["name"] for r in out):
+            out.append(g)
     return out
 
 
@@ -481,6 +545,10 @@ WHERE = {
             "to it. Not listed there = not up right now: mine the belts and check back later.",
     "ice": "An ice field (cosmic anomaly) in this system. It shows in the probe scanner and "
            "the Agency; no probes needed. Respawns 6 hours after it's mined out.",
+    "gas": "A gas site (cosmic signature, a named Nebula): this region spawns it, but it can be "
+           "in any of the region's systems, and often isn't up in this one. Probe it down with "
+           "core scanner probes (the probe scanner's signature list, then warp). No NPCs at "
+           "Mykoserocin or low-sec Cytoserocin sites.",
     "mined": "You mined it here (your mining ledger), though the spawn rules don't predict it.",
 }
 

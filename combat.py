@@ -743,3 +743,83 @@ def add_loot(rates, loot):
     for e in rates.values():
         e["isk_h"] = e["isk"] / e["hours"] if e["hours"] else None
     return rates
+
+
+# ── your scans ───────────────────────────────────────────────────────────────
+# Which anomalies a system has isn't public, and a band's best site isn't in
+# every system (plenty of high-sec has none). So what you saw on the probe
+# scanner (a paste, or "no combat sites") overrides the guess for a while.
+SCAN_FRESH = 3 * 86400
+SCAN_KEEP = 14 * 86400
+_SIG_ID = re.compile(r"^[A-Z]{3}-\d{3}$")
+_FACTION_PREFIX = {"Angel ": "angel", "Blood ": "blood", "Guristas ": "guristas",
+                   "Sansha ": "sansha", "Serpentis ": "serpentis"}
+_DRONE_BASE = {}
+for _base, _drone in DRONE_SITE.items():
+    _DRONE_BASE.setdefault(_drone, _base)
+
+
+def site_of(name):
+    """(base site name, faction) for an anomaly name, or (None, faction)."""
+    for p, fac in _FACTION_PREFIX.items():
+        if name.startswith(p):
+            base = name[len(p):]
+            return (base if base in SITES else None), fac
+    if name in _DRONE_BASE:
+        return _DRONE_BASE[name], "drones"
+    return None, None
+
+
+def parse_combat_scan(text):
+    """What a pasted probe-scanner result (select the results in game, Ctrl+A,
+    Ctrl+C) says about combat: {"rows", "anoms": combat anomaly names,
+    "sigs": combat signature names}. None if it holds no scanner rows."""
+    rows, anoms, sigs = 0, [], []
+    for line in (text or "").splitlines():
+        cols = [c.strip() for c in line.split("\t")]
+        if not cols or not _SIG_ID.match(cols[0]):
+            continue
+        rows += 1
+        if "Combat Site" not in cols:
+            continue
+        i = cols.index("Combat Site")
+        name = cols[i + 1] if i + 1 < len(cols) and cols[i + 1] and not cols[i + 1].endswith("%") else ""
+        (anoms if "Cosmic Anomaly" in cols else sigs).append(name or "Combat Site")
+    if not rows:
+        return None
+    return {"rows": rows, "anoms": anoms, "sigs": sigs}
+
+
+def record_scan(store, system_id, report, now):
+    """Keep a system's latest scan in store (in place): report is
+    parse_combat_scan()'s result or {"verdict": "none"}. Returns the entry."""
+    if "verdict" in report:
+        entry = {"verdict": "none", "anoms": [], "sigs": []}
+    else:
+        entry = {"verdict": "sites" if report["anoms"] else "none",
+                 "anoms": report["anoms"], "sigs": report["sigs"]}
+    entry["at"] = now
+    store[str(int(system_id))] = entry
+    prune_scans(store, now)
+    return entry
+
+
+def prune_scans(store, now):
+    for k in [k for k, v in store.items() if now - (v.get("at") or 0) > SCAN_KEEP]:
+        del store[k]
+    return store
+
+
+def seen_sites(entry, space):
+    """The scan's anomalies as site_list() entries (best paying first), with
+    our bounty figures where the name is one we know."""
+    out = []
+    for name in dict.fromkeys(entry.get("anoms") or []):
+        base, _fac = site_of(name)
+        s = SITES.get(base)
+        out.append({"name": name, "base": base, "seen": True,
+                    "bounty": s["bounty"] if s else None, "mins": s["mins"] if s else None,
+                    "needs": s["needs"] if s else 1,
+                    "isk_h": s["bounty"] * 60 / s["mins"] if s else 0})
+    out.sort(key=lambda x: -x["isk_h"])
+    return out

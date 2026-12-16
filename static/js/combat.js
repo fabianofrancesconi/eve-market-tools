@@ -83,39 +83,57 @@ function _cmbSite(site){
 }
 function _cmbNpc(r){
   if(r.npc_24h==null) return `<span class="lg-dimval" data-tip="No NPC kills recorded here yet (counted hourly from ESI)">—</span>`;
-  return `<span data-tip="NPCs killed here in the last 24h (ESI): people rat here, so sites keep spawning and paying">${fmtNum(r.npc_24h)}</span>`;
+  return `<span data-tip="NPCs killed here in the last 24h (ESI). Missions, events and belt rats count too, so it doesn't prove there are combat anomalies">${fmtNum(r.npc_24h)}</span>`;
 }
 
 
 // ── the plan for a place ─────────────────────────────────────────────────────
-// The best-paying site a ship of class `cls` can run in this system.
-function _cmbSiteFor(r, cls){ return (r.sites||[]).filter(x=>x.needs<=cls).sort((a,b)=>b.isk_h-a.isk_h)[0]||null; }
+// The best-paying site a ship of class `cls` can run, from a site list.
+function _cmbSiteFor(list, cls){ return (list||[]).filter(x=>x.bounty && x.needs<=cls).sort((a,b)=>b.isk_h-a.isk_h)[0]||null; }
+// Your latest probe scan of a system, with its age and whether it still counts.
+function _cmbScan(r){
+  const d=CMB.data||{}, e=(d.scans||{})[String(r.system_id)];
+  if(!e) return null;
+  const age=Math.max(0, Date.now()/1000-e.at);
+  return {...e, age, fresh:age<(d.scan_fresh||259200)};
+}
+function _cmbAgo(secs){
+  if(secs<90) return "just now";
+  if(secs<5400) return `${Math.round(secs/60)} min ago`;
+  if(secs<129600) return `${Math.round(secs/3600)} h ago`;
+  return `${Math.round(secs/86400)} days ago`;
+}
 function _cmbHasFleet(){ const d=CMB.data||{}; return !!(d.fleet_known && (d.fleet||[]).length); }
 // What a place pays you: the best site your best ship for these pirates can
 // run there (scaled down if it can't hit their weakness), or what you measured.
 function _cmbPlan(r){
   const d=CMB.data||{};
+  const scan=_cmbScan(r), state=scan&&scan.fresh?scan.verdict:null;   // "sites" | "none" | null
+  const list=state==="sites"?scan.sites:r.sites;
   let best=null;
   (d.fleet||[]).forEach(s=>{
     const v=s.vs&&s.vs[r.faction]; if(!v) return;
-    const site=_cmbSiteFor(r, v.class||3); if(!site) return;
+    const site=_cmbSiteFor(list, v.class||3); if(!site) return;
     const isk=site.isk_h*(v.factor||1);
     if(!best || isk>best.isk || (isk===best.isk && v.score>best.ship.vs[r.faction].score)) best={ship:s, site, isk};
   });
-  const top=_cmbSiteFor(r, 5);
+  const top=_cmbSiteFor(list, 5);
   const paid=((d.bounties||{}).systems||{})[String(r.system_id)];
   const measured=paid&&paid.hours>=1?paid.isk_h:null;
   const est=best?best.isk:(_cmbHasFleet()?null:(top?top.isk_h:null));
+  const value=state==="none"?0:(measured!=null?measured:(est||0));
   return {r, k:r.faction, f:_cmbFaction(r.faction), ship:best?best.ship:null, site:best?best.site:top, top,
-          est, measured, paid, value:measured!=null?measured:(est||0)};
+          est:state==="none"?null:est, measured, paid, value, scan, state};
 }
 function _cmbCmp(a,b){ for(let i=0;i<a.length;i++){ if(a[i]!==b[i]) return a[i]<b[i]?-1:1; } return 0; }
+// Systems you found empty go last whatever the sort; ones where you saw
+// sites win ties.
 function _cmbKey(p){
-  const r=p.r;
-  return {pay:[-p.value, -(r.npc_24h||0), _cmbLvl(r), r.jumps],
-          near:[r.jumps, -p.value, _cmbLvl(r)],
-          busy:[-(r.npc_24h||0), -p.value, r.jumps],
-          safe:[_cmbLvl(r), -p.value, r.jumps]}[CMB.sort] || [-p.value, -(r.npc_24h||0), _cmbLvl(r), r.jumps];
+  const r=p.r, none=p.state==="none"?1:0, seen=p.state==="sites"?0:1;
+  return {pay:[none, -p.value, seen, -(r.npc_24h||0), _cmbLvl(r), r.jumps],
+          near:[none, r.jumps, seen, -p.value, _cmbLvl(r)],
+          busy:[none, -(r.npc_24h||0), seen, -p.value, r.jumps],
+          safe:[none, _cmbLvl(r), seen, -p.value, r.jumps]}[CMB.sort] || [none, -p.value, seen, -(r.npc_24h||0), _cmbLvl(r), r.jumps];
 }
 function _cmbPlans(rows, sort){
   const keep=CMB.sort; if(sort) CMB.sort=sort;
@@ -221,6 +239,16 @@ function _cmbUpgrade(p){
   return `<div class="msite-hero-sub cmb-upgrade">With ${authEsc(cls)} you could run <b>${authEsc(p.top.name)}</b> here: ~<b>${fmtISK(p.top.isk_h)}</b>/h.</div>`;
 }
 
+// What your scan of the place says, or a nudge to scan it.
+function _cmbHeroScan(p){
+  const r=p.r, sc=p.scan;
+  const btns=`<button class="msite-act msite-act-sm cmb-scan-q" data-sys="${r.system_id}" data-v="none" data-tip="You looked: no combat anomalies here. It drops to the bottom for 3 days">No combat sites here</button>
+      <button class="msite-act msite-act-sm cmb-scan-paste" data-sys="${r.system_id}" data-tip="Paste ${authEsc(r.name)}'s probe scanner results: the sites you saw rank it">Paste scan…</button>`;
+  if(p.state==="sites") return `<div class="msite-hero-sub cmb-scanline">You saw <b>${authEsc((sc.anoms||[]).join(", "))}</b> here ${_cmbAgo(sc.age)}. ${btns}</div>`;
+  if(p.state==="none") return `<div class="msite-warn msite-hero-note">No combat sites here when you checked ${_cmbAgo(sc.age)}. ${btns}</div>`;
+  return `<div class="msite-hero-sub cmb-scanline">Which anomalies ${authEsc(r.name)} has right now isn't public: this assumes its band's best one. Check the Probe Scanner when you get there. ${btns}</div>`;
+}
+
 function _cmbHeroHtml(p, detail){
   const d=CMB.data, r=p.r, s=p.ship, f=p.f;
   const fact=(label, value, sub, tip)=>`<div class="msite-fact"${tip?` data-tip="${authEsc(tip)}"`:""}>
@@ -231,7 +259,8 @@ function _cmbHeroHtml(p, detail){
     <div class="msite-hero-kicker">${detail?`Best place for ${authEsc(f.short||f.name)}`:"Most lucrative"}</div>
     <div class="msite-hero-title">Run <b>${authEsc(p.site?p.site.name:"combat anomalies")}</b> in <b>${authEsc(r.name)}</b>${s?` with <b>${authEsc(_cmbShipLabel(s))}</b>`:""}</div>
     <div class="msite-hero-sub">${_cmbSec(r.sec)} ${authEsc(r.region)} · ${r.jumps===0?"in Jita":`${r.jumps} jump${r.jumps===1?"":"s"} from Jita`} · ${authEsc(f.name)}${s?` · your ship is in ${authEsc(s.place)}`:""}</div>
-    ${!s&&_cmbHasFleet()?`<div class="msite-warn msite-hero-note">None of your ships can run sites here.</div>`:""}
+    ${_cmbHeroScan(p)}
+    ${!s&&_cmbHasFleet()&&p.state!=="none"?`<div class="msite-warn msite-hero-note">None of your ships can run sites here.</div>`:""}
     ${_cmbUpgrade(p)}
     <div class="msite-facts">
       ${fact("ISK / hour", earn, p.measured!=null?`yours here, bounties${p.paid.loot?" + loot":""}, over ${_cmbHours(p.paid.hours)}`:"estimate, bounties only", "Bounty per site (EVE University) over our clear-time estimate; what you measured (wallet bounties plus loot from your cargo holds) replaces it once you've ratted here an hour. ESS payouts are on top")}
@@ -245,6 +274,55 @@ function _cmbHeroHtml(p, detail){
     ${s?`<div class="cmb-fitbox"><div class="msite-fact-l">Best fit for ${authEsc(f.short||f.name)}</div>${_cmbRefitHtml(s, p.k, false)}</div>`:""}
     <div class="msite-acts">${_cmbDest(r, true)}${detail?"":`<button class="msite-act cmb-pick" data-f="${p.k}">${authEsc(f.name)}: your ships and every system →</button>`}</div>
   </section>`;
+}
+
+function _cmbScanCell(p){
+  const r=p.r, sc=p.scan;
+  let st="";
+  if(sc){
+    const x=`<button class="msite-act msite-act-sm cmb-scan-q" data-sys="${r.system_id}" data-v="clear" data-tip="Forget this scan">✕</button>`;
+    st=sc.verdict==="sites"
+      ?`<div class="lg-dimval mine-sub">${authEsc((sc.anoms||[]).slice(0,3).join(", "))}${(sc.anoms||[]).length>3?", …":""} · ${_cmbAgo(sc.age)}${sc.fresh?"":" (old)"} ${x}</div>`
+      :`<div class="mine-sub ${sc.fresh?"msite-warn":"lg-dimval"}">no combat sites · ${_cmbAgo(sc.age)}${sc.fresh?"":" (old)"} ${x}</div>`;
+  }
+  return `<button class="msite-act msite-act-sm cmb-scan-q" data-sys="${r.system_id}" data-v="none" data-tip="You looked: no combat anomalies here. It drops to the bottom for 3 days">None</button>
+    <button class="msite-act msite-act-sm cmb-scan-paste" data-sys="${r.system_id}" data-tip="Paste this system's probe scanner results">Paste…</button>${st}`;
+}
+
+// Where you paste a probe-scanner result. It starts on the system one of your
+// ships is in, if that's in the list.
+function _cmbLogHtml(plans){
+  const d=CMB.data||{};
+  const list=plans.slice(0, _CMB_TOP).map(p=>p.r);
+  const here=(d.fleet||[]).filter(s=>s.flying && s.system_id).map(s=>String(s.system_id));
+  (d.rows||[]).forEach(r=>{ if(here.includes(String(r.system_id)) && !list.includes(r)) list.unshift(r); });
+  if(!list.length) return "";
+  const ids=list.map(r=>String(r.system_id));
+  const sel=ids.includes(String(CMB.scanSys))?String(CMB.scanSys):(ids.find(i=>here.includes(i))||ids[0]);
+  const opts=list.map(r=>`<option value="${r.system_id}" ${String(r.system_id)===sel?"selected":""}>${authEsc(r.name)}${here.includes(String(r.system_id))?" (you're here)":""}</option>`).join("");
+  return `<div class="msite-log">
+      <label>Scanned <select id="cmb-scan-sys">${opts}</select></label>
+      <textarea id="cmb-scan-text" rows="2" placeholder="Paste the probe scanner: in game, click a result, Ctrl+A, Ctrl+C. Combat anomalies show without probes."></textarea>
+      <button class="msite-act" id="cmb-scan-save">Save scan</button>
+    </div>`;
+}
+
+async function cmbLogScan(payload){
+  try{
+    const r=await fetch("/api/combat/scan",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(payload)});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok || d.error) throw new Error(d.error||("HTTP "+r.status));
+    if(CMB.data) CMB.data.scans=d.scans||{};
+    const e=d.entry;
+    if(typeof showToast==="function")
+      showToast(!e?"Scan forgotten":e.verdict==="sites"?`Logged: ${(e.anoms||[]).join(", ")}`:"Logged: no combat sites there", 3000);
+    renderCombat();
+    return true;
+  }catch(err){
+    if(typeof showToast==="function") showToast(String((err&&err.message)||err), 6000);
+    return false;
+  }
 }
 
 function _cmbPlacesHtml(plans){
@@ -263,16 +341,19 @@ function _cmbPlacesHtml(plans){
       <td class="num">${_cmbEarn(p)}</td>
       <td class="num">${_cmbNpc(r)}</td>
       <td>${_cmbDanger(r.danger)}</td>
+      <td class="lg-item msite-scan-cell">${_cmbScanCell(p)}</td>
     </tr>`;}).join("");
   return `<section class="stats-card"><div class="stats-card-head"><span class="stats-card-title">Where to rat</span>
       <span class="stats-card-note">${plans.length>shown.length?`top ${shown.length} of ${plans.length}`:`${plans.length}`} system${plans.length===1?"":"s"} within ${d.jumps} jump${d.jumps===1?"":"s"} of ${authEsc(d.origin.name)}, by what your best ship would earn there. Click one for the fit.</span>
       <div class="stats-seg">${seg}</div></div>
+    ${_cmbLogHtml(shown)}
     <div class="stats-table-wrap"><table class="ledger-table mine-table cmb-otable">
       <thead><tr><th class="num">#</th><th class="lg-item">System</th><th class="lg-item">Pirates</th>
         <th class="lg-item" data-tip="The best-paying combat anomaly there that your ship can run">Run</th>
         <th class="lg-item" data-tip="Your fitted ship that earns most there: the sites its class can run, its damage against their weakness, its tank against their damage">Your ship</th>
         <th class="num" data-tip="Estimated bounties per hour, or what your wallet measured there">ISK/h</th>
-        <th class="num" data-tip="NPCs killed there in the last 24h (ESI)">NPC kills</th><th>Danger</th></tr></thead>
+        <th class="num" data-tip="NPCs killed there in the last 24h (ESI)">NPC kills</th><th>Danger</th>
+        <th class="lg-item" data-tip="What you saw on the probe scanner there. A system with no combat sites drops to the bottom for 3 days; one where you saw sites ranks by them">Your scan</th></tr></thead>
       <tbody>${body}</tbody></table></div></section>`;
 }
 
@@ -361,6 +442,7 @@ function _cmbCopy(text, btn){
   body.addEventListener("change", e=>{
     const id=e.target.id;
     if(id==="cmb-faction"){ CMB.faction=e.target.value; _cmbSave(); renderCombat(); }
+    else if(id==="cmb-scan-sys"){ CMB.scanSys=e.target.value; }
     else if(id==="cmb-jumps"){ CMB.jumps=parseInt(e.target.value,10)||5; _cmbSave(); cmbLoad(); }
   });
   body.addEventListener("click", e=>{
@@ -368,6 +450,26 @@ function _cmbCopy(text, btn){
     if(at("#cmb-refresh")){ cmbLoad(); return; }
     const dest=at(".msite-dest");
     if(dest){ e.preventDefault(); e.stopPropagation(); if(typeof msiteSetDest==="function") msiteSetDest(dest, e.shiftKey); return; }
+    const sq=at(".cmb-scan-q");
+    if(sq){ e.stopPropagation(); cmbLogScan({system_id:sq.dataset.sys, verdict:sq.dataset.v}); return; }
+    const sp_=at(".cmb-scan-paste");
+    if(sp_){
+      e.stopPropagation(); CMB.scanSys=sp_.dataset.sys;
+      let s_=document.getElementById("cmb-scan-sys");
+      if(s_ && ![...s_.options].some(o=>o.value===sp_.dataset.sys)){ renderCombat(); s_=document.getElementById("cmb-scan-sys"); }
+      const t_=document.getElementById("cmb-scan-text");
+      if(s_) s_.value=sp_.dataset.sys;
+      if(t_){ t_.focus(); if(t_.scrollIntoView) t_.scrollIntoView({block:"center"}); }
+      return;
+    }
+    if(at("#cmb-scan-save")){
+      const s_=document.getElementById("cmb-scan-sys"), t_=document.getElementById("cmb-scan-text");
+      const text=t_?t_.value:"";
+      if(!text.trim()){ if(typeof showToast==="function") showToast("Paste the probe scanner results first", 4000); return; }
+      CMB.scanSys=s_?s_.value:"";
+      cmbLogScan({system_id:CMB.scanSys, text});
+      return;
+    }
     const cp=at(".cmb-copy");
     if(cp){ e.stopPropagation(); const t=CMB.efts[parseInt(cp.dataset.i,10)]; if(t) _cmbCopy(t, cp); return; }
     const lv=at(".cmb-dgf");

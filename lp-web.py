@@ -4736,6 +4736,58 @@ def _combat_refits(fleet):
 
 
 COMBAT_LOOT_PATH = CACHE_DIR / "combat_loot.json"
+COMBAT_SCANS_PATH = CACHE_DIR / "combat_scans.json"
+
+
+def _load_combat_scans(acct):
+    store = _acct_kv_load(acct, "combat_scans", COMBAT_SCANS_PATH, None)
+    return combat.prune_scans(store if isinstance(store, dict) else {}, time.time())
+
+
+def do_combat_scan(q):
+    """Record what the probe scanner showed in one system: a pasted result
+    (text), verdict=none (no combat sites), or verdict=clear (forget it).
+    Returns every stored scan."""
+    acct = require_account()
+    try:
+        sid = int(q.get("system_id", [""])[0])
+    except (TypeError, ValueError):
+        sid = 0
+    if sid not in _sites_world()["systems"]:
+        raise LPError("Unknown system.")
+    text = q.get("text", [""])[0] or ""
+    verdict = (q.get("verdict", [""])[0] or "").strip()
+    if text.strip():
+        report = combat.parse_combat_scan(text)
+        if report is None:
+            raise LPError("No probe scanner rows in that paste. In game, click a result in "
+                          "the probe scanner, press Ctrl+A then Ctrl+C, and paste here.")
+    elif verdict == "none":
+        report = {"verdict": "none"}
+    elif verdict == "clear":
+        report = None
+    else:
+        raise LPError("Paste the probe scanner results, or say there are no combat sites.")
+    with _combat_lock(acct):
+        store = _load_combat_scans(acct)
+        if report is None:
+            store.pop(str(sid), None)
+            entry = None
+        else:
+            entry = combat.record_scan(store, sid, report, time.time())
+        _acct_kv_save(acct, "combat_scans", COMBAT_SCANS_PATH, store)
+    return {"ok": True, "system_id": sid, "entry": entry, "scans": _combat_scan_view(store)}
+
+
+def _combat_scan_view(store):
+    """Stored scans as the page uses them: each with the seen sites priced."""
+    world = _sites_world()
+    out = {}
+    for k, e in store.items():
+        sysinfo = world["systems"].get(int(k)) or {}
+        space = mining_sites.space_of(sysinfo["s"]) if sysinfo else None
+        out[k] = {**e, "sites": combat.seen_sites(e, space)}
+    return out
 COMBAT_POLL_INTERVAL = 300       # loop tick; ESI's asset cache gates real fetches
 
 
@@ -4920,6 +4972,8 @@ def do_combat_sites(q):
                      for k, v in combat.FACTIONS.items()},
         "tiers": combat.SITE_TIERS, "damage_names": combat.DAMAGE_NAME,
         "classes": combat.CLASS_NAME,
+        "scans": _combat_scan_view(_load_combat_scans(acct)) if acct else {},
+        "scan_fresh": combat.SCAN_FRESH, "now": time.time(),
         "fleet": fleet, "fleet_known": fleet_ok,
         "bounties": {
             "loot": sum(e["isk"] for e in loot.values()),
@@ -6660,6 +6714,7 @@ _POST_ROUTES = {
     "/api/ind/builds/sell/abandon": do_ind_builds_sell_abandon,
     "/api/ui/waypoint": do_ui_waypoint,
     "/api/mining/scan": do_mining_scan,
+    "/api/combat/scan": do_combat_scan,
 }
 
 # Session cookie + the endpoints reachable without one (multi-user mode). The app

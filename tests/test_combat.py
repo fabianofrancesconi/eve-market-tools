@@ -349,6 +349,47 @@ class TestLoot:
         assert rates[L]["hours"] == 0 and rates[L]["isk_h"] is None and rates[L]["loot"] == 40000
 
 
+# What EVE's probe scanner copies (Ctrl+A, Ctrl+C): ID, scan group, group,
+# name, signal, distance, tab-separated. The first three are Alikara's, Dec 2026.
+SCAN_EMPTY = ("JWJ-631\tCosmic Signature\tHomefront\tEmergency Aid: Convoy\t100.0%\t18.63 AU\n"
+              "DJZ-414\tCosmic Signature\t\t\t0.0%\t22.88 AU\n"
+              "ONM-576\tCosmic Signature\t\t\t0.0%\t22.34 AU\n")
+SCAN_SITES = SCAN_EMPTY + (
+    "ABC-123\tCosmic Anomaly\tCombat Site\tGuristas Hidden Hideaway\t100.0%\t3.1 AU\n"
+    "XYZ-999\tCosmic Anomaly\tCombat Site\tDrone Cluster\t100.0%\t1 AU\n"
+    "QQQ-111\tCosmic Signature\tCombat Site\tGuristas Kidnappers\t100.0%\t2 AU\n"
+    "WWW-222\tCosmic Anomaly\tCombat Site\tGuristas Forlorn Hub\t100.0%\t2 AU\n")
+
+
+class TestScans:
+    def test_parse(self):
+        assert combat.parse_combat_scan(SCAN_EMPTY) == {"rows": 3, "anoms": [], "sigs": []}
+        r = combat.parse_combat_scan(SCAN_SITES)
+        assert r["anoms"] == ["Guristas Hidden Hideaway", "Drone Cluster", "Guristas Forlorn Hub"]
+        assert r["sigs"] == ["Guristas Kidnappers"]
+        assert combat.parse_combat_scan("hello") is None
+
+    def test_site_of(self):
+        assert combat.site_of("Guristas Hidden Hideaway") == ("Hidden Hideaway", "guristas")
+        assert combat.site_of("Drone Cluster") == ("Hideaway", "drones")
+        assert combat.site_of("Guristas Forlorn Hub") == (None, "guristas")
+        assert combat.site_of("Emergency Aid: Convoy") == (None, None)
+
+    def test_record_and_seen(self):
+        st = {}
+        e = combat.record_scan(st, A, combat.parse_combat_scan(SCAN_EMPTY), 1000)
+        assert e["verdict"] == "none" and st[str(A)]["at"] == 1000
+        e = combat.record_scan(st, A, combat.parse_combat_scan(SCAN_SITES), 2000)
+        assert e["verdict"] == "sites"
+        seen = combat.seen_sites(e, "high")
+        assert [x["name"] for x in seen] == ["Guristas Hidden Hideaway", "Drone Cluster",
+                                            "Guristas Forlorn Hub"]
+        assert seen[0]["bounty"] == 500_000 and seen[2]["bounty"] is None
+        combat.record_scan(st, L, {"verdict": "none"}, 2000)
+        combat.prune_scans(st, 2000 + 15 * 86400)
+        assert st == {}
+
+
 # ── server glue ─────────────────────────────────────────────────────────────
 STATION = 60003760
 ASSETS = [
@@ -415,6 +456,7 @@ def glue(monkeypatch, tmp_path):
     monkeypatch.setattr(lp_web, "_pilots", lambda a: [])
     look = {"assets": ASSETS, "last_modified": 1.0}
     monkeypatch.setattr(lp_web, "COMBAT_LOOT_PATH", tmp_path / "loot.json")
+    monkeypatch.setattr(lp_web, "COMBAT_SCANS_PATH", tmp_path / "scans.json")
     monkeypatch.setattr(lp_web, "_mining_prices", lambda tids, *a: {25600: 1e6})
     monkeypatch.setattr(lp_web, "_mining_assets", lambda a, cid: {
         "assets": look["assets"], "last_modified": look["last_modified"], "expires": 2.0, "err": None})
@@ -527,6 +569,23 @@ def test_combat_loot_tracked(glue):
     assert saved["rows"][-1]["items"] == {"25600": 2}
 
 
+def test_combat_scan_endpoint(glue):
+    out = lp_web.do_combat_scan({"system_id": [str(A)], "text": [SCAN_SITES]})
+    assert out["entry"]["verdict"] == "sites"
+    assert out["scans"][str(A)]["sites"][0]["name"] == "Guristas Hidden Hideaway"
+    lp_web.do_combat_scan({"system_id": [str(L)], "verdict": ["none"]})
+    page = lp_web.do_combat_sites({"jumps": ["5"]})
+    assert set(page["scans"]) == {str(A), str(L)} and page["scans"][str(L)]["verdict"] == "none"
+    assert page["scan_fresh"] == 3 * 86400
+    lp_web.do_combat_scan({"system_id": [str(L)], "verdict": ["clear"]})
+    assert set(lp_web.do_combat_sites({"jumps": ["5"]})["scans"]) == {str(A)}
+    with pytest.raises(lp_web.LPError):
+        lp_web.do_combat_scan({"system_id": [str(A)], "text": ["nothing useful"]})
+    with pytest.raises(lp_web.LPError):
+        lp_web.do_combat_scan({"system_id": ["123"], "verdict": ["none"]})
+    assert lp_web._POST_ROUTES["/api/combat/scan"] is lp_web.do_combat_scan
+
+
 def test_combat_endpoint_filters(glue):
     out = lp_web.do_combat_sites({"jumps": ["1"], "space": ["high"], "faction": ["nope"]})
     assert out["faction"] is None and {r["name"] for r in out["rows"]} == {"Jita", "Alpha"}
@@ -636,6 +695,33 @@ assert.match(h, /Your ships against Blood Raiders/);
 assert.match(h, /swap 1× Kin Rig → <b>EM Rig<\\/b>/);
 assert.match(h, /30% → <b>45%<\\/b>/);
 assert.ok(CMB.efts.includes("[Caracal, Kate]\\nEM Rig\\n"));
+
+// Your scans: Busy had nothing when you looked, so it goes last; Alpha's
+// scan shows a plain Hideaway, so that's what it ranks by (but your measured
+// 6M/h still wins).
+const now = Date.now()/1000;
+CMB.faction = "";
+CMB.data.scan_fresh = 259200;
+CMB.data.scans = {"2":{verdict:"none", at:now-3600, anoms:[], sites:[]},
+                  "3":{verdict:"sites", at:now-600, anoms:["X Den"], sites:[{...site("X Den",4e5,12,3), seen:true}]}};
+plans = _cmbPlans(_cmbShown());
+assert.equal(plans[plans.length-1].r.name, "Busy");
+assert.equal(plans[plans.length-1].state, "none");
+assert.equal(plans[plans.length-1].value, 0);
+assert.equal(plans.find(p=>p.r.name==="Lowly").state, "sites");
+CMB.sort = "near";
+assert.equal(_cmbPlans(_cmbShown()).slice(-1)[0].r.name, "Busy");   // empty last whatever the sort
+CMB.sort = "pay";
+renderCombat();
+h = body.innerHTML;
+assert.match(h, /no combat sites · 60 min ago/);
+assert.match(h, /X Den · 10 min ago/);
+assert.match(h, /id="cmb-scan-text"/);
+assert.match(h, /Check the Probe Scanner when you get there/);       // Alpha: not scanned
+// An old scan stops counting.
+CMB.data.scans["2"].at = now - 4*86400;
+assert.equal(_cmbPlan(CMB.data.rows[1]).state, null);
+CMB.data.scans = {};
 
 // Sorting the places.
 CMB.faction = "";

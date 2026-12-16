@@ -76,8 +76,14 @@ function applyLiveDepth(r, e){
 // that high instead. Revenue is linear in the ask, so the patient profit moves by
 // out_qty × (cap − ask) × the row's own fee factor. Idempotent.
 const IND_ASK_OUTLIER=1.5;
+// Mirror of ind_core.price_ceiling: a real recent spike lifts the ceiling to its
+// own median high, so a genuine spike price is never clipped as a troll listing.
+function indPriceCeiling(hist, spike){
+  const hi=spike&&spike.recent_high;
+  return (hi && (!hist || hi>hist)) ? hi : hist;
+}
 function applyAskCap(r, e){
-  const hi=e&&e.hist_high, ask=r.ask;
+  const hi=e&&indPriceCeiling(e.hist_high, e.spike), ask=r.ask;
   if(!ask || !(hi>0) || ask<=hi*IND_ASK_OUTLIER) return;
   const cap=hi, outQty=r.out_qty||1, runs=r.runs||1, cost=r.total_cost||0;
   const hrs=r.build_time?r.build_time/3600:null;
@@ -100,6 +106,15 @@ function applyAskCap(r, e){
   r.ask_live=ask; r.ask=cap; r.ask_capped=true;
 }
 
+// Plain-text summary of a recent price spike (lp_core._price_spike) for tooltips.
+function indSpikeTip(sp){
+  const fading=sp.last<sp.peak*0.95;
+  return `Price spike: for the last ${sp.days} day${sp.days===1?"":"s"} it has traded around ${fmtISK(sp.recent_avg)}, `
+    +`${Math.round((sp.ratio-1)*100)}% above its old ceiling of ${fmtISK(sp.base_high)}`
+    +(fading?` — and it's fading (peaked at ${fmtISK(sp.peak)}, last ${fmtISK(sp.last)})`:"")
+    +`. A sudden recent rise may revert before your build sells; tradeability is scaled down to match.`;
+}
+
 const IND_COLS = [
   {k:"_fav",               t:"★",              w: 30, tip:"Add to Watchlist — track blueprints you don't own. Your owned blueprints appear in 'My Blueprints' automatically.", raw:true},
   {k:"product_name",       t:"Item",           w:210, tip:"The manufactured item. * = an input has no sell price at the source hub."},
@@ -115,7 +130,7 @@ const IND_COLS = [
   {k:"total_cost",         t:"Cost/run",       w: 98, tip:"Materials + job install + blueprint, per run.", f:fmtISK},
   {k:"bp_price",           t:"BP price",       w:108, tip:"For blueprints you own: the type — BPO (green) or BPC (cyan, with its remaining runs in parentheses). Current BPO ME/TE levels appear under the item name. If only another of your characters owns it, their name is shown below the type. Otherwise the cheapest BPO sell price in The Forge (open an item to see WHERE it's sold). 'invent' = T2, obtained by invention.", f:_bpPriceCell},
   {k:"payback_runs",       t:"Payback",        w: 88, tip:"Runs of profit needed to recoup the BPO purchase (T1 you don't own).", f:(v,r)=> r.owned_bp_me_te?"—":(v==null?"—":fmtNum(v)+" runs")},
-  {k:"ask",                t:"Sell price",     w: 98, tip:"Item's lowest sell order at the source hub. ≈ marks a lowest ask so far above the 30-day median daily high that it's a lone listing the market doesn't pay — the list figures are valued at that high instead (hover for the live ask).", f:(v,r)=>v===null?"—":(r&&r.ask_capped?`<span title="Live lowest ask ${fmtISK(r.ask_live)} is an outlier — valued at the 30-day median daily high">≈${fmtISK(v)}</span>`:fmtISK(v))},
+  {k:"ask",                t:"Sell price",     w: 98, tip:"Item's lowest sell order at the source hub. ≈ marks a lowest ask so far above the 30-day median daily high that it's a lone listing the market doesn't pay — the list figures are valued at that high instead (hover for the live ask).", f:(v,r)=>v===null?"—":(r&&r.ask_capped?`<span title="Live lowest ask ${fmtISK(r.ask_live)} is an outlier — valued at the 30-day median daily high">≈${fmtISK(v)}</span>`:(r&&r.spike?`<span class="ind-spike" title="${indSpikeTip(r.spike)}">${fmtISK(v)} ↑</span>`:fmtISK(v)))},
   {k:"in_vol_run",         t:"Cargo in",       w: 85, tip:"m³ of materials to haul in per run.", f:v=>v?fmtVol(v):"—"},
   {k:"out_vol_run",        t:"Cargo out",      w: 85, tip:"m³ of finished items to haul out per run.", f:v=>v?fmtVol(v):"—"},
   {k:"daily_vol",          t:"Vol/day",        w: 84, tip:"Units of this item traded per day on the market (~30-day median), at the source hub. The market's appetite — how much it can absorb. Populated by a Scan; spins only while that fill is running.", f:(v,r)=> _indLiqSpin(r) ? _SPIN : (v==null?"no data":fmtNum(v))},
@@ -804,6 +819,7 @@ async function pollIndFill(){
             // price and to score tradeability against the current book.
             if(e.buy_volume!==undefined) r.buy_volume=e.buy_volume;
             if(e.sell_volume!==undefined) r.sell_volume=e.sell_volume;
+            r.spike=e.spike||null;
             applyAskCap(r, e);
             applyLiveDepth(r, e);
           }
@@ -1228,10 +1244,23 @@ function renderIndDetail(d, container){
       : `Instant profit differs from the table: reachable bid is <b>${isk(effBid)}</b>, not the table's <b>${isk(aggBid)}</b> (bigger bids need a minimum volume you can't meet).`,
       `The table's instant figures use the aggregate top buy price and total buy volume, ignoring each buy order's minimum volume. This panel walks the live buy book for your ${fmtNum(qtyBatchTot)}-unit batch and skips orders whose minimum you can't meet — so the reachable price here is the honest one.`);
   }
+  if(d.spike){
+    // A sudden recent rise: the list price is real today, but you sell after the
+    // build (and haul). Show what listing earns if it settles back to the old
+    // ceiling — the honest downside — next to the spike's shape.
+    const sp=d.spike, fading=sp.last<sp.peak*0.95;
+    const revRev=(batchRevL!=null&&d.ask>0)?batchRevL*(sp.base_high/d.ask):null;
+    const revProfit=(revRev!=null&&batchCost!=null)?revRev-batchCost:null;
+    addAlert("warn", "ind-list-warn ind-spike-warn",
+      `Price spike: <b>+${Math.round((sp.ratio-1)*100)}%</b> over its old ceiling of <b>${isk(sp.base_high)}</b> in the last ${sp.days} day${sp.days===1?"":"s"}`
+      +(fading?`, already fading (peak ${isk(sp.peak)} → ${isk(sp.last)})`:"")
+      +(revProfit!=null?`. If it settles back, listing ${revProfit>=0?"still makes":"loses"} <b class="${revProfit>=0?"pos":"neg"}">${isk(Math.abs(revProfit))}</b>.`:"."),
+      indSpikeTip(sp));
+  }
   if(d.ask_capped) addAlert("warn", "ind-list-warn",
     `Lowest ask <b>${isk(d.ask_live)}</b> is <b>${(d.ask_live/d.ask).toFixed(1)}×</b> the 30-day median high — a lone listing the market doesn't pay. List &amp; wait is valued at <b>${isk(d.ask)}</b> instead.`,
     `The cheapest sell order sits more than ${IND_ASK_OUTLIER}× above the 30-day median daily high (the most the market actually paid on a typical day), so "list at the ask" would be fiction. Profit, margin and ISK/hr for listing are computed at the median high of ${isk(d.ask)} ISK.`);
-  else if(listOverHigh) addAlert("warn", "ind-list-warn",
+  else if(listOverHigh && !d.spike) addAlert("warn", "ind-list-warn",
     `Ask <b>${isk(d.ask)}</b> is <b>${fmtPct1(listOverPct)}</b> above the 30-day median high of <b>${isk(histHigh)}</b> — it may not sell at that price.`,
     `The list price is the current lowest sell order, which can be an aspirational relist. The 30-day median daily high — the most the market actually paid on a typical day — is ${isk(histHigh)} ISK. Listing above what genuinely clears means sitting at the back of the queue; the profit shown is theoretical.`);
   const alertsHtml=alerts.length?`<ul class="ind-d-alerts">${alerts.join("")}</ul>`:"";

@@ -726,6 +726,29 @@ def apply_live_depth(r, e):
 ASK_OUTLIER_FACTOR = 1.5
 
 
+def price_ceiling(hist_high, spike=None):
+    """What the market genuinely pays at the top: the 30-day median daily high,
+    or — during a real recent spike (lp_core._price_spike) — the spike's own
+    median high when that's higher. A fresh spike is a real price, not a troll
+    listing, so it must not be clipped back to the pre-spike ceiling (its risk is
+    flagged separately: see spike_trade_factor)."""
+    hi = (spike or {}).get("recent_high")
+    if hi and (not hist_high or hi > hist_high):
+        return hi
+    return hist_high
+
+
+def spike_trade_factor(spike):
+    """Tradeability multiplier for a recent price spike: selling at a price the
+    market only started paying days ago is less certain the bigger the jump, so
+    scale by old ceiling ÷ recent price (1.48× spike → ×0.68), floored at 0.3.
+    1.0 without a spike."""
+    ratio = (spike or {}).get("ratio")
+    if not ratio or ratio <= 1:
+        return 1.0
+    return max(0.3, min(1.0, 1.0 / ratio))
+
+
 def list_price_cap(ask, hist_high, factor=ASK_OUTLIER_FACTOR):
     """The price to value a patient (list) sale at instead of ``ask`` when the ask
     is an outlier above the 30-day median daily high — else None (ask stands)."""
@@ -776,7 +799,10 @@ def apply_liquidity(r, e):
     liquidity_entry) — or mark it done with no data when `e` is None — so the
     saved scan carries the result and a reload shows it."""
     if e is not None:
-        apply_ask_cap(r, list_price_cap(r.get("ask"), e.get("hist_high")))
+        spike = e.get("spike")
+        r["spike"] = spike
+        apply_ask_cap(r, list_price_cap(r.get("ask"),
+                                        price_ceiling(e.get("hist_high"), spike)))
         dv = e.get("daily_vol")
         r["daily_vol"] = dv
         r["days_to_sell"] = ((r.get("out_qty") or 1) * (r.get("runs") or 1) / dv) if dv else None
@@ -789,15 +815,19 @@ def apply_liquidity(r, e):
     r["liq_loaded"] = True
 
 
-def liquidity_entry(daily_vol, live, hist_high=None):
+def liquidity_entry(daily_vol, live, hist_high=None, spike=None):
     """The per-product payload a tradeability fill produces from its market
-    reads: ~30d median daily volume, the live book summary, and the 30-day median
-    daily high (the realistic list-price ceiling; see list_price_cap)."""
+    reads: ~30d median daily volume, the live book summary, the 30-day median
+    daily high (the realistic list-price ceiling; see list_price_cap) and any
+    recent price spike (lp_core._price_spike)."""
     live = live or {}
+    t = tradeability(daily_vol)
     return {
         "daily_vol": daily_vol,
         "hist_high": hist_high,
-        "tradeability": tradeability(daily_vol),
+        "spike": spike,
+        "tradeability": (None if t is None
+                         else int(round(t * spike_trade_factor(spike)))),
         "buy_volume": live.get("buy_volume"),
         "sell_volume": live.get("sell_volume"),
         "bid": live.get("buy_max"),

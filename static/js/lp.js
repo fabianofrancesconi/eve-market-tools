@@ -42,6 +42,14 @@ function _tradeScore(dailyVol, volTarget){
 // is deliberate: a transient ESI error sends null, and scoring a liquid item 0
 // on a hiccup — then hiding it under a min-tradeability filter — is worse than
 // leaving it unpenalised until the next fill lands real depth.
+// Mirror of ind_core.spike_trade_factor: a price the market only started paying
+// days ago (a sudden recent spike) is less certain the bigger the jump — scale by
+// old ceiling ÷ recent price, floored at 0.3. 1 without a spike (LP rows never
+// carry one).
+function _spikeFactor(sp){
+  const ratio=sp&&sp.ratio;
+  return (!ratio||ratio<=1) ? 1 : Math.max(0.3, Math.min(1, 1/ratio));
+}
 function _liveBookFactor(r, volTarget){
   const buy=r.buy_volume, sell=r.sell_volume;
   if(buy==null && sell==null) return 1;   // depth unknown (not verified / errored)
@@ -70,7 +78,7 @@ function _computeTradeability(rows, volTarget){
     if(!r.liq_loaded || r.daily_vol===null||r.daily_vol===undefined
        || !_isProfitable(r)){ r.tradeability=null; continue; }
     const base=_tradeScore(r.daily_vol, volTarget);
-    r.tradeability=Math.round(base*_liveBookFactor(r, volTarget));
+    r.tradeability=Math.round(base*_liveBookFactor(r, volTarget)*_spikeFactor(r.spike));
   }
 }
 function computeTradeability(){ _computeTradeability(STATE.rows, STATE.tradeWeight); }

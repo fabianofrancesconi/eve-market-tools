@@ -12,7 +12,7 @@ Three apps in one local server:
     python lp-web.py            # opens http://localhost:8765
     python lp-web.py --port 9000 --no-browser
 """
-__version__ = "1.169.5"
+__version__ = "1.169.6"
 
 import argparse
 import base64
@@ -62,7 +62,7 @@ import sso_core
 import pg_store
 from lp_core import (
     ESI, HEADERS, HIGH_SPREAD_PCT, JITA_STATION_ID, LPError, build_detail, default_cache_dir,
-    TRADE_HUBS, enrich_liquidity, evaluate, fetch_history_highs,
+    TRADE_HUBS, enrich_liquidity, evaluate, fetch_history_highs, fetch_history_spikes,
     fetch_history_prices, fetch_history_series, fetch_history_volumes,
     fetch_orderbook_jita, fetch_order_rank, fetch_prices, fetch_prices_esi,
     fetch_sell_order_stats, get_offers,
@@ -6330,14 +6330,20 @@ def do_ind_scan(q, emit=None):
         # the ISK/hr ranking, so the head is where it matters most.
         highs = fetch_history_highs(product_ids, region_id, SESSION, CACHE_DIR,
                                     workers=IND_FILL_WORKERS)
+        spikes = fetch_history_spikes(product_ids, region_id, SESSION, CACHE_DIR,
+                                      workers=IND_FILL_WORKERS)
         for r in scored:
+            spike = spikes.get(r["product_id"])
+            r["spike"] = spike
             ind_core.apply_ask_cap(r, ind_core.list_price_cap(
-                r.get("ask"), highs.get(r["product_id"])))
+                r.get("ask"), ind_core.price_ceiling(highs.get(r["product_id"]), spike)))
         for r in scored:
             dv = daily.get(r["product_id"])
             r["daily_vol"] = dv
             r["days_to_sell"] = ((r["out_qty"] * r["runs"]) / dv) if dv else None
-            r["tradeability"] = ind_core.tradeability(dv)
+            t = ind_core.tradeability(dv)
+            r["tradeability"] = (None if t is None else
+                                 int(round(t * ind_core.spike_trade_factor(r["spike"]))))
             r["liq_loaded"] = True   # the rest get scored by the background fill
 
     _emit({"type": "progress", "pct": 97, "msg": "Formatting results…", "sub": ""})
@@ -6398,8 +6404,10 @@ def do_ind_liquidity(q):
     # Same history cache as the volumes above — no extra ESI calls.
     highs = fetch_history_highs(set(type_ids), region_id, SESSION, CACHE_DIR,
                                 workers=IND_FILL_WORKERS)
+    spikes = fetch_history_spikes(set(type_ids), region_id, SESSION, CACHE_DIR,
+                                  workers=IND_FILL_WORKERS)
     return {"liquidity": {str(tid): ind_core.liquidity_entry(daily.get(tid), live.get(tid),
-                                                             highs.get(tid))
+                                                             highs.get(tid), spikes.get(tid))
                           for tid in type_ids}}
 
 
@@ -6479,8 +6487,10 @@ class _IndFillJob:
                                         workers=IND_FILL_WORKERS)
                 highs = fetch_history_highs(chunk, region_id, SESSION, CACHE_DIR,
                                             workers=IND_FILL_WORKERS)
+                spikes = fetch_history_spikes(chunk, region_id, SESSION, CACHE_DIR,
+                                              workers=IND_FILL_WORKERS)
                 return {pid: ind_core.liquidity_entry(daily.get(pid), live.get(pid),
-                                                      highs.get(pid))
+                                                      highs.get(pid), spikes.get(pid))
                         for pid in chunk}
             except Exception as e:  # noqa: BLE001
                 print(f"[ind-fill] round failed (attempt {attempt + 1}): "
@@ -6668,19 +6678,23 @@ def do_ind_detail(q):
     # ESI call). A lowest ask far above it is a lone aspirational listing, not a
     # price you'll get: value "List & wait" at the ceiling instead (the live ask
     # is kept as ask_live for display). Optional: an ESI hiccup leaves no ceiling.
+    # A recent spike (lp_core._price_spike) is a real price, so it lifts the
+    # ceiling rather than being capped — the panel warns about it instead.
     pid = bp["product_id"]
     try:
         hist_high = fetch_history_highs([pid], region_id, SESSION, CACHE_DIR).get(pid)
+        spike = fetch_history_spikes([pid], region_id, SESSION, CACHE_DIR).get(pid)
     except requests.RequestException as e:
         print(f"[ind] history highs for {pid} failed: {type(e).__name__}: {e}",
               file=sys.stderr)
-        hist_high = None
+        hist_high = spike = None
     live_ask = (prices.get(pid) or {}).get("sell_min")
-    ask_cap = ind_core.list_price_cap(live_ask, hist_high)
+    ask_cap = ind_core.list_price_cap(live_ask, ind_core.price_ceiling(hist_high, spike))
     if ask_cap is not None:
         prices = {**prices, pid: {**prices[pid], "sell_min": ask_cap}}
     detail = ind_core.build_industry_detail(bp, prices, names, volumes, params)
     detail["hist_high"] = hist_high
+    detail["spike"] = spike
     detail["ask_live"] = live_ask if ask_cap is not None else None
     detail["ask_capped"] = ask_cap is not None
     detail["product"]["tech_level"] = bp.get("tech_level")
@@ -6715,7 +6729,9 @@ def do_ind_detail(q):
                                TRADE_HUBS[station_id]["region_id"],
                                SESSION, CACHE_DIR).get(bp["product_id"])
     detail["daily_units"] = dv
-    detail["tradeability"] = ind_core.tradeability(dv)
+    t = ind_core.tradeability(dv)
+    detail["tradeability"] = (None if t is None
+                              else int(round(t * ind_core.spike_trade_factor(spike))))
     detail["esi_prices"] = refresh_prices
     # Live buy-order book for the product so the client can value an instant
     # ("dump now") sale HONESTLY for the current batch size: each buy order carries

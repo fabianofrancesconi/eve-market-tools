@@ -698,6 +698,68 @@ def fetch_history_highs(type_ids, region_id, session, cache_dir, refresh=False,
                                   _median_daily_high_price, refresh, workers)
 
 
+# A recent price spike: the last SPIKE_RECENT_DAYS calendar days' typical traded
+# price (median daily average) sits SPIKE_MIN_RATIO above the CEILING of the
+# weeks before (their median daily high). Comparing to the old ceiling — not the
+# old average — means a noisy thin market whose days scatter widely around a
+# stable level doesn't trip it; only a market now trading above everything it
+# used to pay does. Once the new level has held for most of the window, the
+# baseline catches up and the flag clears on its own.
+SPIKE_RECENT_DAYS = 7
+SPIKE_MIN_RATIO = 1.25
+SPIKE_MIN_RECENT_DAYS = 2      # traded days in the recent window (one trade ≠ a trend)
+SPIKE_MIN_BASE_DAYS = 5        # traded days in the baseline window
+
+
+def _price_spike(history, days=HISTORY_DAYS, recent_days=SPIKE_RECENT_DAYS,
+                 min_ratio=SPIKE_MIN_RATIO):
+    """Detect a sudden, recent price rise in an ESI history list (see above).
+    Returns None, or {ratio, base_high, recent_avg, recent_high, peak, last,
+    days}: the recent typical price ÷ the old ceiling, the old ceiling, the recent
+    median average and median high, the highest and the latest daily average in
+    the recent window, and how many days ago the first above-ceiling day was."""
+    rows = []
+    for d in history:
+        try:
+            day = datetime.strptime(d["date"], "%Y-%m-%d").date()
+        except (KeyError, TypeError, ValueError):
+            continue
+        if d.get("volume") and d.get("average") and d.get("highest"):
+            rows.append((day, d))
+    if not rows:
+        return None
+    ref = max(day for day, _ in rows)
+    cut = ref - timedelta(days=recent_days)
+    start = ref - timedelta(days=days)
+    recent = [d for day, d in sorted(rows, key=lambda x: x[0]) if day > cut]
+    base = [d for day, d in rows if start < day <= cut]
+    if len(recent) < SPIKE_MIN_RECENT_DAYS or len(base) < SPIKE_MIN_BASE_DAYS:
+        return None
+    base_high = statistics.median(d["highest"] for d in base)
+    recent_avg = statistics.median(d["average"] for d in recent)
+    if base_high <= 0 or recent_avg < base_high * min_ratio:
+        return None
+    first = next(day for day, d in sorted(rows, key=lambda x: x[0])
+                 if day > cut and d["average"] >= base_high * min_ratio)
+    return {
+        "ratio": recent_avg / base_high,
+        "base_high": base_high,
+        "recent_avg": recent_avg,
+        "recent_high": statistics.median(d["highest"] for d in recent),
+        "peak": max(d["average"] for d in recent),
+        "last": recent[-1]["average"],
+        "days": (ref - first).days + 1,
+    }
+
+
+def fetch_history_spikes(type_ids, region_id, session, cache_dir, refresh=False,
+                         workers=1):
+    """type_id -> recent price spike (see _price_spike) or None, in `region_id`.
+    Reuses the same history cache files, so it costs no extra ESI calls."""
+    return _fetch_history_summary(type_ids, region_id, session, cache_dir,
+                                  _price_spike, refresh, workers)
+
+
 def fetch_history_series(type_ids, region_id, session, cache_dir, refresh=False):
     """type_id -> compact per-day {volume, low, high, average} series (last
     HISTORY_DAYS) in `region_id`, for the price-conditioned sell-through model.

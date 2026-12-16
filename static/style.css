@@ -1152,6 +1152,9 @@
   .ind-d-alert.ok::before { background:var(--green2); }
   .ind-d-alert b { color:#fff; font-weight:600; }
   .ind-d-alert[title], .ind-d-alert.ind-instant-warn, .ind-d-alert.ind-list-warn { cursor:help; }
+  /* Sell price of a row whose market spiked recently (see indSpikeTip). */
+  .ind-spike { color:var(--amber,#d9a441); cursor:help; }
+  .ind-d-alert b.pos { color:var(--green2); } .ind-d-alert b.neg { color:var(--red); }
   .ind-d-alert .ind-timer-remaining { font-family:"IBM Plex Mono",monospace; }
   /* ── Sell decision: the signature ─────────────────────────────────────────
      Selling in EVE is a fork — list patiently at the ask, or dump instantly into

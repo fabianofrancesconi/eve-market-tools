@@ -131,7 +131,8 @@ def test_js_mirror_matches_python(high):
     src = _IND_JS.read_text()
     script = ("const IND_ASK_OUTLIER=%s;\n%s\nconst r=%s; applyAskCap(r, {hist_high:%s});\n"
               "process.stdout.write(JSON.stringify(r));"
-              % (ind_core.ASK_OUTLIER_FACTOR, _extract_fn(src, "applyAskCap"),
+              % (ind_core.ASK_OUTLIER_FACTOR,
+                 _extract_fn(src, "indPriceCeiling") + "\n" + _extract_fn(src, "applyAskCap"),
                  json.dumps(_row(runs=2)), json.dumps(high)))
     out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=20)
     assert out.returncode == 0, out.stderr

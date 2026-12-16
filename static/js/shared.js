@@ -1,6 +1,15 @@
 const $ = s => document.querySelector(s);
 const COL_LAYOUT_VERSION = 6;
 
+// The page itself never scrolls: every tab pins its layout to 100vh and scrolls
+// inside its own panes (style.css clips the body). scrollIntoView() still walks
+// up to the viewport, though — clicking a Tracker tile slid the whole app, header
+// included, partly off-screen. Snap any stray viewport scroll straight back; the
+// inner pane's own scroll (the one the call was really for) is unaffected.
+window.addEventListener("scroll", ()=>{
+  if(window.scrollX || window.scrollY) window.scrollTo(0, 0);
+}, {passive:true});
+
 // Session-expiry handling (multi-user deploy): the server returns
 // 401 {login_required:true} once a session cookie is gone/expired. Wrap fetch so
 // any API call hitting that shows a one-time "log in again" banner instead of

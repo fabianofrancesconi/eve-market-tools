@@ -513,14 +513,20 @@ def test_system_stats_sampler(glue, monkeypatch):
     def get(url, headers=None, timeout=None):
         hdr = {"Last-Modified": "Sun, 13 Dec 2026 11:00:00 GMT"}
         if "system_kills" in url:
-            return _Resp([{"system_id": A, "ship_kills": 2, "pod_kills": 1}], headers=hdr)
+            return _Resp([{"system_id": A, "ship_kills": 2, "pod_kills": 1, "npc_kills": 40},
+                          {"system_id": L, "ship_kills": 0, "pod_kills": 0, "npc_kills": 9}],
+                         headers=hdr)
         return _Resp([{"system_id": A, "ship_jumps": 50}], headers=hdr)
     monkeypatch.setattr(lp_web.SESSION, "get", get)
     lp_web._sample_system_stats()
     saved = json.loads((glue / "s.json").read_text())
-    assert list(saved["kills"].values()) == [{str(A): [2, 1]}]
+    assert list(saved["kills"].values()) == [{str(A): [2, 1, 40], str(L): [0, 0, 9]}]
     stats, hours = ms.system_stats(saved, 1_797_166_800 + 60)
     assert stats[A]["kills_24h"] == 2 and hours == 1
+    assert stats[A]["npc_24h"] == 40 and stats[L]["npc_24h"] == 9 and stats[L]["kills_24h"] == 0
+    # snapshots stored before NPC kills were kept still read
+    old = {"kills": {"1797166800": {str(A): [3, 0]}}, "kill_hours": ["1797166800"]}
+    assert ms.system_stats(old, 1_797_166_800 + 60)[0][A]["npc_24h"] == 0
 
 
 def test_frontend_wiring():

@@ -465,7 +465,7 @@ def danger(sec, borders_low=False, miner_losses=0, miner_losses_near=0,
 # ── ESI system stats accumulation ────────────────────────────────────────────
 def ingest_system_stats(store, kind, rows, stamp, keep):
     """Fold one hourly ESI snapshot into store (in place). kind "kills" rows are
-    {system_id, ship_kills, pod_kills}; "jumps" rows are {system_id, ship_jumps}.
+    {system_id, ship_kills, pod_kills, npc_kills}; "jumps" rows are {system_id, ship_jumps}.
     stamp is the snapshot's Last-Modified epoch (dedupes repeats); only systems
     in keep are stored. Returns True if this snapshot was new."""
     seen = store.setdefault("seen", {})
@@ -478,8 +478,9 @@ def ingest_system_stats(store, kind, rows, stamp, keep):
         for r in rows:
             sid = r.get("system_id")
             k, p = r.get("ship_kills") or 0, r.get("pod_kills") or 0
-            if sid in keep and (k or p):
-                bucket[str(sid)] = [k, p]
+            n = r.get("npc_kills") or 0
+            if sid in keep and (k or p or n):
+                bucket[str(sid)] = [k, p, n]      # older snapshots hold [k, p]
         store.setdefault("kill_hours", [])
         if hour not in store["kill_hours"]:
             store["kill_hours"].append(hour)
@@ -505,19 +506,24 @@ def prune_system_stats(store, now):
 
 
 def system_stats(store, now):
-    """{system_id: {kills_24h, pods_24h, kills_7d, jumps_per_hour}} plus the
-    number of hours of kill data in the last 24h."""
+    """{system_id: {kills_24h, pods_24h, kills_7d, npc_24h, npc_7d,
+    jumps_per_hour}} plus the number of hours of kill data in the last 24h.
+    npc_* count NPCs killed (ratting), from snapshots taken since they were
+    first stored."""
     out = {}
     day_ago = now - 86400
     hours_24 = sum(1 for h in store.get("kill_hours", []) if int(h) >= day_ago - 3600)
     for hour, bucket in store.get("kills", {}).items():
         recent = int(hour) >= day_ago - 3600
-        for sid, (k, p) in bucket.items():
+        for sid, v in bucket.items():
+            k, p, n = (list(v) + [0])[:3]
             e = out.setdefault(int(sid), {"kills_24h": 0, "pods_24h": 0, "kills_7d": 0})
             e["kills_7d"] += k
+            e["npc_7d"] = e.get("npc_7d", 0) + n
             if recent:
                 e["kills_24h"] += k
                 e["pods_24h"] += p
+                e["npc_24h"] = e.get("npc_24h", 0) + n
     total_hours = sum(store.get("jump_hours", {}).values())
     if total_hours:
         sums = {}

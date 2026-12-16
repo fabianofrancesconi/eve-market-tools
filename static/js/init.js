@@ -129,6 +129,8 @@ async function loadSettings(){
       if(ind.include_unbuildable==="1") $("#ind-unobtainable").checked=true;
       if(ind.hide_t2==="1") $("#ind-hidet2").checked=true;
       if(ind.hide_bpc==="1") $("#ind-hidebpc").checked=true;
+      // Default ON: only an explicit "0" turns it off.
+      if(ind.hide_unaffordable==="0") $("#ind-hideunaffordable").checked=false;
       if(ind.min_tradeability!==undefined&&ind.min_tradeability!=="") $("#ind-mintrade").value=ind.min_tradeability;
       if(ind.ind_trade_weight!==undefined){ IND.tradeWeight=migrateTradeWeight(parseFloat(ind.ind_trade_weight)); syncIndBalanceButtons(); }
       if(ind.profiles){ try{ IND.profiles=JSON.parse(ind.profiles)||[]; }catch(e){} }

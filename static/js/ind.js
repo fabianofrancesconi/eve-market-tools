@@ -467,6 +467,10 @@ function renderIndTable(){
     keep(r=>r.bp_available||r.owned_bp_me_te);
   if($("#ind-hidet2").checked)
     keep(r=>!(r.requires_invention||r.tech_level===2));
+  if($("#ind-hideunaffordable").checked){
+    const wallet=indWallet();
+    if(wallet!=null) keep(r=>!indBpoUnaffordable(r, wallet));
+  }
   favs=indSortRows(favs); myBps=indSortRows(myBps);
   hiddenBps=indSortRows(hiddenBps); rest=indSortRows(rest);
 
@@ -668,6 +672,23 @@ function showIndProgress(msg, sub, pct){
 function hideIndProgress(){
   $("#ind-progress").classList.add("hidden");
   $("#ind-tbl").classList.remove("hidden");
+}
+
+// ISK in the wallet of the character the Industry page is assigned to (the one
+// who'd buy the blueprint) — the same figure "Max wallet" uses. null until the
+// character data has loaded (or when logged out).
+function indWallet(){
+  if(!(AUTH&&AUTH.loggedIn&&AUTH.data)) return null;
+  const cid=(typeof assignedCharId==="function")?assignedCharId("ind"):AUTH.activeCharId;
+  const bundle=(AUTH.data.characters||[]).find(c=>c.character_id===cid);
+  const w=bundle?bundle.wallet:AUTH.data.wallet;
+  return (w==null||!isFinite(w))?null:w;
+}
+// A row whose T1 BPO you'd have to buy, for more than `wallet` holds. Owning it
+// (you or an alt) means there's nothing to buy; T2 is invented, not bought.
+function indBpoUnaffordable(r, wallet){
+  if(r.owned_bp_me_te || (r.other_owners&&r.other_owners.length)) return false;
+  return r.bp_price!=null && wallet!=null && r.bp_price>wallet;
 }
 
 function indParams(extra){

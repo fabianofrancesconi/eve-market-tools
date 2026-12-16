@@ -2160,6 +2160,7 @@ function saveIndPrefs(){
   setPref('ind.include_unbuildable', $("#ind-unobtainable").checked?'1':'0');
   setPref('ind.hide_t2', $("#ind-hidet2").checked?'1':'0');
   setPref('ind.hide_bpc', $("#ind-hidebpc").checked?'1':'0');
+  setPref('ind.hide_unaffordable', $("#ind-hideunaffordable").checked?'1':'0');
   setPref('ind.min_tradeability', $("#ind-mintrade").value);
   setPref('ind.profile', $("#ind-profile").value);
   setPref('ind.sort_key', IND.sort.key);
@@ -2259,6 +2260,7 @@ $("#ind-buildable").addEventListener("change", ()=>{ setPref('ind.buildable_only
 $("#ind-unobtainable").addEventListener("change", ()=>{ setPref('ind.include_unbuildable', $("#ind-unobtainable").checked?'1':'0'); renderIndTable(); });
 $("#ind-hidet2").addEventListener("change", ()=>{ setPref('ind.hide_t2', $("#ind-hidet2").checked?'1':'0'); renderIndTable(); });
 $("#ind-hidebpc").addEventListener("change", ()=>{ setPref('ind.hide_bpc', $("#ind-hidebpc").checked?'1':'0'); renderIndTable(); });
+$("#ind-hideunaffordable").addEventListener("change", ()=>{ setPref('ind.hide_unaffordable', $("#ind-hideunaffordable").checked?'1':'0'); renderIndTable(); });
 // Min-tradeability is a client-side filter — re-render immediately (no rescan).
 $("#ind-mintrade").addEventListener("input", ()=>{ setPref('ind.min_tradeability', $("#ind-mintrade").value); renderIndTable(); });
 // Industry tradeability balance presets

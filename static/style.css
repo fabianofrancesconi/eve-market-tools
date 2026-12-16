@@ -3483,6 +3483,17 @@
   .msite-odds-better { color:#8fd16a; border-color:#5d8a45; }
   .msite-odds-fair { color:var(--fg); }
   .msite-odds-low, .msite-odds-checked { color:var(--dim); }
+  /* Combat tab */
+  .cmb-grade { display:inline-block; font-size:11px; padding:0 6px; border-radius:8px; border:1px solid var(--line2); white-space:nowrap; font-weight:600; }
+  .cmb-grade-good { color:#8fd16a; border-color:#5d8a45; }
+  .cmb-grade-ok { color:#e0b43c; border-color:rgba(224,180,60,.5); }
+  .cmb-grade-weak { color:#e8794a; border-color:rgba(232,121,74,.55); }
+  .cmb-dmg { font-weight:600; white-space:nowrap; }
+  .cmb-dmg-em { color:#7fb2ff; }
+  .cmb-dmg-therm { color:#f08a5d; }
+  .cmb-dmg-kin { color:#c8c8c8; }
+  .cmb-dmg-exp { color:#e0b43c; }
+  .cmb-otable tr.cmb-pick { cursor:pointer; }
   .msite-plan tr.msite-plan-checked td { opacity:.55; }
   .msite-log { display:flex; flex-wrap:wrap; gap:8px; align-items:flex-start; margin:8px 0 10px; }
   .msite-log textarea { flex:1 1 320px; min-height:54px; font:12px monospace; background:var(--bg); color:var(--fg); border:1px solid var(--line2); border-radius:4px; padding:4px 6px; }

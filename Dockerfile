@@ -8,7 +8,7 @@ RUN pip install --no-cache-dir --upgrade pip==26.2.2 \
     && pip install --no-cache-dir -r requirements-runtime.txt \
     && python -m pip uninstall --yes pip
 
-COPY lp_core.py arb_core.py ind_core.py ind_track.py ind_research.py sso_core.py pg_store.py pg_migrations.py exploration.py mining.py mining_sites.py lp-web.py ./
+COPY lp_core.py arb_core.py ind_core.py ind_track.py ind_research.py sso_core.py pg_store.py pg_migrations.py exploration.py combat.py mining.py mining_sites.py lp-web.py ./
 COPY static/ ./static/
 
 # Cache dir — mounted as a Railway volume in production so the SDE + JSON caches

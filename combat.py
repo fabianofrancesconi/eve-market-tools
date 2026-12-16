@@ -1,0 +1,432 @@
+"""Combat (ratting) finder: which pirates are where near a base, which of your
+fitted ships suits each, and what ratting has paid you.
+
+Sources (read Dec 2026):
+- Rats per region: Dotlan's region list (evemaps.dotlan.net/region, "Rats"
+  column), which EVE University's "Combat site" page points to. One faction
+  per k-space region; Rogue Drone sites can also turn up anywhere.
+- Damage dealt and weaknesses: EVE University "NPC damage types".
+- Combat anomaly tiers by security band: EVE University "Combat site" (lowest
+  tier in high-sec, middle in low-sec, highest in null). Which named sites a
+  given system spawns isn't published, so the names are examples of the tier.
+- Hull and module resistances, drone damage: the game's own dogma via ESI.
+No public source gives bounty totals per site, so ISK/hour comes only from
+your own wallet's bounty payouts.
+"""
+import math
+
+from mining_sites import display_sec, space_of
+
+DAMAGE_TYPES = ("em", "therm", "kin", "exp")
+DAMAGE_NAME = {"em": "EM", "therm": "Thermal", "kin": "Kinetic", "exp": "Explosive"}
+DAMAGE_NAME_ATTR = {"em": "Em", "therm": "Thermal", "kin": "Kinetic", "exp": "Explosive"}
+
+# deals: share of the damage they deal; weak: what to shoot them with, best first.
+FACTIONS = {
+    "angel": {"name": "Angel Cartel", "short": "Angels",
+              "deals": {"exp": 62, "kin": 22}, "weak": ["exp", "kin"],
+              "ewar": "target painters"},
+    "blood": {"name": "Blood Raiders", "short": "Blood Raiders",
+              "deals": {"em": 50, "therm": 48}, "weak": ["em", "therm"],
+              "ewar": "energy neutralizers, tracking disruptors"},
+    "guristas": {"name": "Guristas Pirates", "short": "Guristas",
+                 "deals": {"kin": 79, "therm": 18}, "weak": ["kin", "therm"],
+                 "ewar": "ECM (jamming)"},
+    "sansha": {"name": "Sansha's Nation", "short": "Sansha",
+               "deals": {"em": 53, "therm": 47}, "weak": ["em", "therm"],
+               "ewar": "tracking disruptors"},
+    "serpentis": {"name": "Serpentis", "short": "Serpentis",
+                  "deals": {"therm": 55, "kin": 45}, "weak": ["kin", "therm"],
+                  "ewar": "sensor dampeners"},
+    # The wiki: their damage "varies wildly"; low-level sites lean EM/thermal.
+    "drones": {"name": "Rogue Drones", "short": "Rogue Drones",
+               "deals": {"em": 25, "therm": 25, "kin": 25, "exp": 25}, "weak": ["em", "therm"],
+               "ewar": "none listed", "varies": True},
+}
+
+_RATS = {
+    "angel": "Heimatar, Metropolis, Molden Heath, Cache, Curse, Detorid, Feythabolis, "
+             "Great Wildlands, Immensea, Impass, Insmother, Omist, Scalding Pass, Tenerifis, "
+             "Wicked Creek",
+    "blood": "Aridia, The Bleak Lands, Genesis, Kador, Khanid, Kor-Azor, Delve, Period Basis, "
+             "Querious",
+    "guristas": "Black Rise, The Citadel, The Forge, Lonetrek, Branch, Deklein, Geminate, "
+                "Pure Blind, Tenal, Tribute, Vale of the Silent, Venal",
+    "sansha": "Derelik, Devoid, Domain, Tash-Murkon, Catch, Esoteria, Paragon Soul, Providence, "
+              "Stain",
+    "serpentis": "Essence, Everyshore, Placid, Sinq Laison, Solitude, Verge Vendor, Cloud Ring, "
+                 "Fade, Fountain, Outer Ring, Syndicate",
+    "drones": "Cobalt Edge, Etherium Reach, The Kalevala Expanse, Malpais, Oasa, "
+              "Outer Passage, Perrigen Falls, The Spire",
+}
+RATS_BY_REGION = {r: f for f, regions in _RATS.items() for r in regions.split(", ")}
+
+# Combat anomaly tier by security band. Names are examples of the tier.
+SITE_TIERS = {
+    "high": {"tier": 1, "label": "Lowest-tier anomalies",
+             "examples": ["Hideaway", "Hidden Hideaway", "Burrow", "Refuge"]},
+    "low": {"tier": 2, "label": "Mid-tier anomalies",
+            "examples": ["Forsaken Hideaway", "Den", "Yard", "Rally Point"]},
+    "null": {"tier": 3, "label": "Top-tier anomalies",
+             "examples": ["Port", "Hub", "Haven", "Sanctum"]},
+}
+DRONE_SITE = {"Hideaway": "Drone Cluster", "Hidden Hideaway": "Drone Cluster",
+              "Burrow": "Drone Collection", "Refuge": "Drone Assembly",
+              "Forsaken Hideaway": "Drone Cluster", "Den": "Drone Gathering",
+              "Yard": "Drone Surveillance", "Rally Point": "Drone Menagerie",
+              "Port": "Drone Herd", "Hub": "Drone Squad", "Haven": "Drone Patrol",
+              "Sanctum": "Drone Horde"}
+
+
+def site_names(faction, space):
+    """Example anomaly names for a faction in a security band."""
+    t = SITE_TIERS.get(space)
+    if not t:
+        return []
+    if faction == "drones":
+        return list(dict.fromkeys(DRONE_SITE[e] for e in t["examples"]))
+    prefix = {"angel": "Angel", "blood": "Blood", "guristas": "Guristas",
+              "sansha": "Sansha", "serpentis": "Serpentis"}.get(faction, "")
+    return [f"{prefix} {e}" for e in t["examples"]]
+
+
+# ── weapons ──────────────────────────────────────────────────────────────────
+# Damage types a weapon system can deal, by the module's inventory group.
+# Missiles and projectiles pick their type with the ammo; hybrid charges are
+# all kinetic/thermal, laser crystals all EM/thermal.
+def weapon_types(group):
+    g = group or ""
+    if g.startswith("Missile Launcher"):
+        return {"em", "therm", "kin", "exp"}
+    if g == "Projectile Weapon":
+        return {"em", "therm", "kin", "exp"}
+    if g == "Hybrid Weapon":
+        return {"kin", "therm"}
+    if g == "Energy Weapon":
+        return {"em", "therm"}
+    if g == "Precursor Weapon":
+        return {"therm", "exp"}
+    return set()
+
+
+MISSILE_AMMO = {"em": "Mjolnir", "therm": "Inferno", "kin": "Scourge", "exp": "Nova"}
+PROJECTILE_AMMO = {"em": "EMP", "therm": "Phased Plasma", "kin": "Titanium Sabot",
+                   "exp": "Fusion"}
+
+
+def ammo_advice(group, dmg):
+    """What to load to deal `dmg` with a weapon of this group, or None."""
+    g = group or ""
+    if g.startswith("Missile Launcher"):
+        return f"{MISSILE_AMMO[dmg]} missiles"
+    if g == "Projectile Weapon":
+        return f"{PROJECTILE_AMMO[dmg]} ammo"
+    if g == "Hybrid Weapon":
+        return "any hybrid charge (all kinetic/thermal; Antimatter or Void hit hardest)"
+    if g == "Energy Weapon":
+        return "any crystal (all EM/thermal; Multifrequency or Conflagration hit hardest)"
+    return None
+
+
+def drone_type(attrs):
+    """The damage type a combat drone deals (its largest), from dogma."""
+    names = {"em": "emDamage", "therm": "thermalDamage", "kin": "kineticDamage",
+             "exp": "explosiveDamage"}
+    dmg = {k: (attrs or {}).get(n) or 0 for k, n in names.items()}
+    best = max(dmg, key=dmg.get)
+    return best if dmg[best] > 0 else None
+
+
+# ── tank ─────────────────────────────────────────────────────────────────────
+# Dogma attribute ids → names (ESI /dogma/attributes, Dec 2026). Resonance is
+# 1 - resistance.
+DOGMA_ATTRS = {
+    9: "hp", 263: "shieldCapacity", 265: "armorHP",
+    113: "emDamageResonance", 110: "thermalDamageResonance",
+    109: "kineticDamageResonance", 111: "explosiveDamageResonance",
+    267: "armorEmDamageResonance", 270: "armorThermalDamageResonance",
+    269: "armorKineticDamageResonance", 268: "armorExplosiveDamageResonance",
+    271: "shieldEmDamageResonance", 274: "shieldThermalDamageResonance",
+    273: "shieldKineticDamageResonance", 272: "shieldExplosiveDamageResonance",
+    974: "hullEmDamageResonance", 977: "hullThermalDamageResonance",
+    976: "hullKineticDamageResonance", 975: "hullExplosiveDamageResonance",
+    984: "emDamageResistanceBonus", 987: "thermalDamageResistanceBonus",
+    986: "kineticDamageResistanceBonus", 985: "explosiveDamageResistanceBonus",
+    114: "emDamage", 118: "thermalDamage", 117: "kineticDamage", 116: "explosiveDamage",
+}
+HULL_RES = {
+    "shield": {"em": "shieldEmDamageResonance", "therm": "shieldThermalDamageResonance",
+               "kin": "shieldKineticDamageResonance", "exp": "shieldExplosiveDamageResonance"},
+    "armor": {"em": "armorEmDamageResonance", "therm": "armorThermalDamageResonance",
+              "kin": "armorKineticDamageResonance", "exp": "armorExplosiveDamageResonance"},
+    "hull": {"em": "emDamageResonance", "therm": "thermalDamageResonance",
+             "kin": "kineticDamageResonance", "exp": "explosiveDamageResonance"},
+}
+BONUS = {"em": "emDamageResistanceBonus", "therm": "thermalDamageResistanceBonus",
+         "kin": "kineticDamageResistanceBonus", "exp": "explosiveDamageResistanceBonus"}
+LAYER_HP = {"shield": "shieldCapacity", "armor": "armorHP", "hull": "hp"}
+# Groups whose resistance bonus applies to shield or to armor.
+SHIELD_RES_GROUPS = {"Shield Hardener", "Shield Resistance Amplifier", "Rig Shield"}
+ARMOR_RES_GROUPS = {"Armor Hardener", "Energized Armor Membrane", "Armor Coating", "Rig Armor",
+                    "Armor Resistance Shift Hardener"}
+SHIELD_TANK_GROUPS = {"Shield Booster", "Shield Extender", "Shield Hardener",
+                      "Shield Resistance Amplifier", "Ancillary Shield Booster"}
+ARMOR_TANK_GROUPS = {"Armor Repair Unit", "Armor Plate", "Armor Reinforcer", "Armor Hardener",
+                     "Energized Armor Membrane", "Armor Coating", "Ancillary Armor Repairer",
+                     "Armor Resistance Shift Hardener"}
+
+
+def _stack(resonance, bonuses):
+    """Apply percentage resistance bonuses (negative numbers) with EVE's
+    stacking penalty: the n-th strongest counts exp(-(n/2.67)^2)."""
+    for i, b in enumerate(sorted(bonuses, key=lambda x: x)):
+        resonance *= 1 + (b / 100.0) * math.exp(-((i / 2.67) ** 2))
+    return resonance
+
+
+def tank_profile(hull, modules):
+    """{layer: {hp, res {type: resonance}}} for shield, armor and hull. hull:
+    the hull's dogma attrs; modules: [(group_name, attrs, count)] for what's
+    fitted in mid, low and rig slots. Active hardeners count as on; skills
+    aren't counted. Damage controls aren't stacking-penalized."""
+    hull = hull or {}
+    out = {}
+    for layer, names in HULL_RES.items():
+        res = {}
+        for t, attr in names.items():
+            r = hull.get(attr)
+            r = 1.0 if r is None else float(r)
+            bonuses, direct = [], 1.0
+            for group, attrs, n in modules:
+                attrs = attrs or {}
+                if group == "Damage Control":
+                    key = {"shield": f"shield{DAMAGE_NAME_ATTR[t]}DamageResonance",
+                           "armor": f"armor{DAMAGE_NAME_ATTR[t]}DamageResonance",
+                           "hull": f"hull{DAMAGE_NAME_ATTR[t]}DamageResonance"}[layer]
+                    if attrs.get(key):
+                        direct *= float(attrs[key]) ** n
+                    continue
+                if layer == "armor" and group == "Armor Resistance Shift Hardener":
+                    v = attrs.get(HULL_RES["armor"][t])
+                    if v:
+                        bonuses += [(float(v) - 1) * 100] * n
+                    continue
+                if (layer == "shield" and group in SHIELD_RES_GROUPS) or \
+                        (layer == "armor" and group in ARMOR_RES_GROUPS):
+                    b = attrs.get(BONUS[t])
+                    if b:
+                        bonuses += [float(b)] * n
+            res[t] = _stack(r, bonuses) * direct
+        out[layer] = {"hp": float(hull.get(LAYER_HP[layer]) or 0), "res": res}
+    return out
+
+
+
+def tank_kind(groups):
+    """"shield", "armor" or None from the fitted modules' groups."""
+    s = sum(1 for g in groups if g in SHIELD_TANK_GROUPS)
+    a = sum(1 for g in groups if g in ARMOR_TANK_GROUPS)
+    if not s and not a:
+        return None
+    return "shield" if s >= a else "armor"
+
+
+def resist_vs(profile, layer, deals):
+    """Average resistance (0..1) of a layer against a damage mix {type: share}."""
+    total = sum(deals.values()) or 1
+    res = profile[layer]["res"]
+    return 1 - sum(res[t] * share for t, share in deals.items()) / total
+
+
+def ehp_vs(profile, deals):
+    """Effective hit points against a damage mix, all three layers."""
+    total = sum(deals.values()) or 1
+    out = 0.0
+    for layer in ("shield", "armor", "hull"):
+        p = profile[layer]
+        mult = sum(p["res"][t] * share for t, share in deals.items()) / total
+        if p["hp"] and mult:
+            out += p["hp"] / mult
+    return out
+
+
+def grade(score):
+    return "good" if score >= 2 else "ok" if score >= 1 else "weak"
+
+
+def score_ship(ship, faction):
+    """How a fitted ship suits a pirate faction. ship: {weapons [{group,
+    count}], drones [{name, type, count}], profile, tank}. Returns {damage
+    {grade, type, advice}, tank {grade, layer, resist, ehp}, score}."""
+    f = FACTIONS[faction]
+    weak = f["weak"]
+    dmg_types = set()
+    advice = []
+    for w in ship.get("weapons") or []:
+        types = weapon_types(w["group"])
+        dmg_types |= types
+        best = next((t for t in weak if t in types), None)
+        if best:
+            a = ammo_advice(w["group"], best)
+            if a:
+                advice.append(f"{w['name']}: {a}")
+    drones = ship.get("drones") or []
+    drone_best = next((t for t in weak if any(d.get("type") == t for d in drones)), None)
+    if drone_best:
+        names = sorted({d["name"] for d in drones if d.get("type") == drone_best})
+        advice.append(f"launch {', '.join(names)} ({DAMAGE_NAME[drone_best]})")
+    dmg_types |= {d["type"] for d in drones if d.get("type")}
+    if weak[0] in dmg_types:
+        d_score, d_type = 2, weak[0]
+    elif weak[1] in dmg_types:
+        d_score, d_type = 1, weak[1]
+    else:
+        d_score, d_type = 0, None
+    if not dmg_types:
+        d_note = "no weapons or combat drones fitted"
+    elif d_type:
+        d_note = f"can deal {DAMAGE_NAME[d_type]}" + ("" if d_score == 2 else
+                                                       f" (their {DAMAGE_NAME[weak[0]]} weakness is better)")
+    else:
+        d_note = f"can't deal {DAMAGE_NAME[weak[0]]} or {DAMAGE_NAME[weak[1]]}, which they're weak to"
+    prof = ship.get("profile")
+    layer = ship.get("tank") or "shield"
+    if prof:
+        resist = resist_vs(prof, layer, f["deals"])
+        ehp = ehp_vs(prof, f["deals"])
+        t_score = 2 if resist >= 0.6 else 1 if resist >= 0.4 else 0
+    else:
+        resist, ehp, t_score = None, None, 0
+    return {"damage": {"grade": grade(d_score), "type": d_type, "note": d_note,
+                       "advice": advice},
+            "tank": {"grade": grade(t_score), "layer": layer, "resist": resist,
+                     "ehp": ehp, "fitted": bool(ship.get("tank"))},
+            "score": d_score * 2 + t_score + (min(ehp or 0, 60000) / 60000)}
+
+
+def is_combat_ship(ship):
+    return bool(ship.get("weapons") or any(d.get("type") for d in ship.get("drones") or []))
+
+
+# ── where ────────────────────────────────────────────────────────────────────
+def find_rat_systems(world, dist, spaces, losses=None, stats=None, hours_sampled=0,
+                     danger_fn=None, faction=None):
+    """Systems in range with their pirate faction, site tier, ratting activity
+    (NPC kills) and danger. dist: {system_id: jumps}. Systems in regions with
+    no rats (e.g. CONCORD's) are left out."""
+    systems, regions, adj = world["systems"], world["regions"], world["adj"]
+    here, near, npc = losses or ({}, {}, {})
+    stats = stats or {}
+    rows = []
+    for sid, jumps in dist.items():
+        sys = systems.get(sid)
+        if not sys:
+            continue
+        space = space_of(sys["s"])
+        if space not in spaces:
+            continue
+        region = regions.get(sys["r"], "")
+        fac = RATS_BY_REGION.get(region)
+        if not fac or (faction and fac != faction):
+            continue
+        ds = display_sec(sys["s"])
+        borders_low = ds == 0.5 and any(
+            space_of(systems[n]["s"]) != "high" for n in adj.get(sid, ()) if n in systems)
+        st = stats.get(sid, {})
+        d = danger_fn(sys["s"], borders_low, here.get(sid, 0), near.get(sid, 0),
+                      st.get("kills_24h"), st.get("pods_24h"), st.get("jumps_per_hour"),
+                      hours_sampled) if danger_fn else None
+        rows.append({"system_id": sid, "name": sys["n"], "region": region, "faction": fac,
+                     "sec": ds, "true_sec": sys["s"], "space": space, "jumps": jumps,
+                     "tier": SITE_TIERS[space]["tier"], "sites": site_names(fac, space),
+                     "npc_24h": st.get("npc_24h"), "npc_7d": st.get("npc_7d"),
+                     "kills_24h": st.get("kills_24h"), "jumps_per_hour": st.get("jumps_per_hour"),
+                     "danger": d})
+    return rows
+
+
+# ── what it paid ─────────────────────────────────────────────────────────────
+BOUNTY_REFS = ("bounty_prizes", "ess_escrow_transfer")
+BOUNTY_KEEP = 90 * 86400
+TICK_SECS = 20 * 60           # bounties are paid out every 20 minutes
+SESSION_GAP = 45 * 60
+
+
+def merge_bounties(store, journal, cid, parse_ts, now):
+    """Fold wallet-journal bounty rows into store {"rows": {id: {ts, cid,
+    system_id, amount, ref}}} (in place); returns True if anything changed."""
+    rows = store.setdefault("rows", {})
+    changed = False
+    for e in journal or []:
+        if e.get("ref_type") not in BOUNTY_REFS or e.get("id") is None:
+            continue
+        key = str(e["id"])
+        if key in rows:
+            continue
+        ts = parse_ts(e.get("date"))
+        if ts is None or now - ts > BOUNTY_KEEP:
+            continue
+        sid = e.get("context_id") if e.get("context_id_type") == "system_id" else None
+        rows[key] = {"ts": ts, "cid": cid, "system_id": sid,
+                     "amount": float(e.get("amount") or 0), "ref": e["ref_type"]}
+        changed = True
+    for k in [k for k, v in rows.items() if now - v["ts"] > BOUNTY_KEEP]:
+        del rows[k]
+        changed = True
+    return changed
+
+
+def bounty_rates(rows):
+    """Per-system ratting income from bounty ticks: {system_id: {isk, hours,
+    isk_h, ticks, last}}. Each character's ticks are grouped into sessions (a
+    gap over 45 min starts a new one); a session lasts from 20 minutes before
+    its first tick (one tick pays the 20 minutes before it) to its last. ESS
+    payouts aren't tied to a system or a session, so they aren't counted."""
+    by = {}
+    for r in rows:
+        if r.get("ref") != "bounty_prizes" or not r.get("system_id"):
+            continue
+        by.setdefault((r["cid"], r["system_id"]), []).append(r)
+    out = {}
+    for (_cid, sid), ticks in by.items():
+        ticks.sort(key=lambda r: r["ts"])
+        secs, start, prev = 0.0, None, None
+        for t in ticks:
+            if prev is None or t["ts"] - prev > SESSION_GAP:
+                if start is not None:
+                    secs += prev - start + TICK_SECS
+                start = t["ts"]
+            prev = t["ts"]
+        secs += prev - start + TICK_SECS
+        e = out.setdefault(sid, {"isk": 0.0, "secs": 0.0, "ticks": 0, "last": 0})
+        e["isk"] += sum(t["amount"] for t in ticks)
+        e["secs"] += secs
+        e["ticks"] += len(ticks)
+        e["last"] = max(e["last"], ticks[-1]["ts"])
+    for e in out.values():
+        e["hours"] = e.pop("secs") / 3600
+        e["isk_h"] = e["isk"] / e["hours"] if e["hours"] else None
+    return out
+
+
+def rates_by_faction(rates, world):
+    """{faction: {isk, hours, isk_h, systems}} from bounty_rates()."""
+    out = {}
+    for sid, e in rates.items():
+        sys = world["systems"].get(sid)
+        if not sys:
+            continue
+        fac = RATS_BY_REGION.get(world["regions"].get(sys["r"], ""))
+        if not fac:
+            continue
+        f = out.setdefault(fac, {"isk": 0.0, "hours": 0.0, "systems": 0})
+        f["isk"] += e["isk"]
+        f["hours"] += e["hours"]
+        f["systems"] += 1
+    for f in out.values():
+        f["isk_h"] = f["isk"] / f["hours"] if f["hours"] else None
+    return out
+
+
+def ess_total(rows):
+    return sum(r["amount"] for r in rows if r.get("ref") == "ess_escrow_transfer")

@@ -36,6 +36,7 @@
     <button class="tab" data-tab="ind">Industry</button>
     <button class="tab" data-tab="exp">Exploration</button>
     <button class="tab" data-tab="mine">Mining</button>
+    <button class="tab" data-tab="combat">Combat</button>
     <button class="tab" data-tab="aby">Abyss</button>
     <button class="tab hidden" id="char-tab-btn" data-tab="char">Overview<span id="char-tab-badge" class="tab-badge hidden" title="New order sales / expiries"></span></button>
   </nav>
@@ -466,6 +467,10 @@
   <div id="mine-tablewrap" class="tablewrap hidden">
     <div id="mine-body" class="stats-body mine-body"></div>
   </div>
+  <!-- Combat tab (combat.js) -->
+  <div id="combat-tablewrap" class="tablewrap hidden">
+    <div id="combat-body" class="stats-body mine-body"></div>
+  </div>
   <!-- Abyss tab -->
   <div id="aby-tablewrap" class="tablewrap hidden">
     <div class="aby-selectors">
@@ -664,6 +669,7 @@
 <script src="/static/js/exploration.js?v=__VERSION__"></script>
 <script src="/static/js/mining.js?v=__VERSION__"></script>
 <script src="/static/js/mining_sites.js?v=__VERSION__"></script>
+<script src="/static/js/combat.js?v=__VERSION__"></script>
 <script src="/static/js/abyss.js?v=__VERSION__"></script>
 <script src="/static/js/boot.js?v=__VERSION__"></script>
 </body>

@@ -55,6 +55,7 @@ import arb_core
 import ind_core
 import ind_track
 import ind_research
+import combat
 import mining
 import mining_sites
 import sso_core
@@ -4170,21 +4171,22 @@ def _mining_traded_prices(type_ids):
     return out
 
 
-def _mining_ship_names(entry, cid, token, item_ids):
+def _mining_ship_names(entry, cid, token, item_ids, key="ship"):
     """{item_id: custom name} for your ships, kept on the assets cache entry so
-    ESI is only asked again when the set of ships changes."""
+    ESI is only asked again when the set of ships changes. `key` keeps each
+    caller's set apart (Mining and Combat ask about different ships)."""
     want = frozenset(item_ids)
     if not want or not token:
-        return entry.get("ship_names") or {}
-    if entry.get("ship_name_ids") == want:
-        return entry.get("ship_names") or {}
+        return entry.get(f"{key}_names") or {}
+    if entry.get(f"{key}_name_ids") == want:
+        return entry.get(f"{key}_names") or {}
     try:
         names = sso_core.fetch_asset_names(token, cid, want, SESSION)
     except requests.RequestException as e:
         print(f"[mining-sites] ship names for {cid} failed: {type(e).__name__}: {e}",
               file=sys.stderr)
-        return entry.get("ship_names") or {}
-    entry["ship_names"], entry["ship_name_ids"] = names, want
+        return entry.get(f"{key}_names") or {}
+    entry[f"{key}_names"], entry[f"{key}_name_ids"] = names, want
     return names
 
 
@@ -4501,6 +4503,280 @@ def do_mining_sites(q):
         "levels": [{"key": k, "label": lbl, "max": b} for b, k, lbl in mining_sites.DANGER_LEVELS],
     }
 
+
+
+# ── Combat (ratting) finder ──────────────────────────────────────────────────
+# Which pirates are where near Jita, which of your fitted ships suits each and
+# what to load, and what ratting has paid you (your wallet's bounty ticks).
+COMBAT_DOGMA_PATH = CACHE_DIR / "combat_dogma.json"
+COMBAT_BOUNTIES_PATH = CACHE_DIR / "combat_bounties.json"
+_WALLET_SCOPE = "esi-wallet.read_character_wallet.v1"
+COMBAT_BOUNTY_SYNC = 3600          # ESI caches the journal ~1h
+_COMBAT_LOCKS: dict = {}
+_COMBAT_LOCKS_GUARD = threading.Lock()
+_FIT_SLOTS = ("HiSlot", "MedSlot", "LoSlot", "RigSlot", "DroneBay")
+
+
+def _combat_lock(acct):
+    key = getattr(acct, "account_id", None)
+    with _COMBAT_LOCKS_GUARD:
+        return _COMBAT_LOCKS.setdefault(key, threading.Lock())
+
+
+def _combat_dogma(type_ids):
+    """{type_id: {attr name: value}} for the tank and drone-damage attributes
+    (combat.DOGMA_ATTRS), cached on disk: they only change with game patches."""
+    cache = {int(k): v for k, v in load_json(COMBAT_DOGMA_PATH, {}).items()}
+    changed = False
+    for tid in sorted(t for t in set(type_ids) if t and t not in cache):
+        try:
+            r = SESSION.get(f"{ESI}/universe/types/{tid}/", headers=HEADERS, timeout=30)
+            if r.status_code != 200:
+                continue
+            cache[tid] = {combat.DOGMA_ATTRS[a["attribute_id"]]: a["value"]
+                          for a in r.json().get("dogma_attributes") or []
+                          if a.get("attribute_id") in combat.DOGMA_ATTRS}
+            changed = True
+        except (requests.RequestException, ValueError) as e:
+            print(f"[combat] dogma {tid} failed: {type(e).__name__}: {e}", file=sys.stderr)
+    if changed:
+        save_json(COMBAT_DOGMA_PATH, {str(k): v for k, v in cache.items()})
+    return cache
+
+
+def _fits_in_assets(assets, active=None):
+    """{ship item_id: {"type_id", "loc", "slots": {flag prefix: {type_id: n}}}}
+    for every item with something fitted or in its drone bay; the ship you're
+    flying in space (not an asset itself) is added from `active`."""
+    by_id = {a.get("item_id"): a for a in assets or [] if a.get("item_id") is not None}
+    fits = {}
+    for a in assets or []:
+        flag = str(a.get("location_flag") or "")
+        slot = next((p for p in _FIT_SLOTS if flag.startswith(p)), None)
+        if not slot:
+            continue
+        sid = a.get("location_id")
+        ship = by_id.get(sid)
+        if ship is None and not (active and active.get("item_id") == sid):
+            continue
+        f = fits.setdefault(sid, {"slots": {}})
+        bucket = f["slots"].setdefault(slot, {})
+        bucket[a["type_id"]] = bucket.get(a["type_id"], 0) + (a.get("quantity") or 1)
+    for sid, f in fits.items():
+        ship = by_id.get(sid)
+        if ship is None:
+            f.update(type_id=active["type_id"], loc_id=active.get("loc_id"),
+                     loc_kind=active.get("loc_kind") or "other", active=True)
+            continue
+        loc, hops = ship, 0
+        while loc.get("location_type") == "item" and loc.get("location_id") in by_id and hops < 12:
+            loc, hops = by_id[loc["location_id"]], hops + 1
+        lt = loc.get("location_type")
+        f.update(type_id=ship["type_id"], loc_id=loc.get("location_id"),
+                 loc_kind={"station": "station", "solar_system": "space"}.get(
+                     lt, "structure" if lt == "item" else "other"))
+    return fits
+
+
+def _combat_fleet(acct, world):
+    """(ships, assets_ok): your fitted combat ships across characters, each
+    with its weapons, combat drones, tank profile and where it is."""
+    with acct.lock:
+        chars = [dict(c) for c in acct.characters.values()]
+    raw, ok, tokens = [], False, {}
+    for c in chars:
+        cid = c["character_id"]
+        entry = _mining_assets(acct, cid)
+        if not entry or entry.get("assets") is None:
+            continue
+        ok = True
+        try:
+            tokens[cid] = _access_token(acct, cid)
+        except (LPError, requests.RequestException):
+            pass
+        assets = entry["assets"]
+        ids = {a.get("item_id") for a in assets}
+        orphaned = any(a.get("location_id") not in ids and
+                       str(a.get("location_flag") or "").startswith(_FIT_SLOTS) for a in assets)
+        active = _mining_active_ship(c, tokens.get(cid)) if orphaned else None
+        fits = _fits_in_assets(assets, active)
+        names = _mining_ship_names(entry, cid, tokens.get(cid),
+                                   [i for i, f in fits.items() if not f.get("active")],
+                                   key="combat")
+        for item_id, f in fits.items():
+            nm = active["name"] if f.get("active") else names.get(item_id)
+            raw.append((c, item_id, f, nm, entry))
+    tids = {f["type_id"] for _, _, f, _, _ in raw}
+    for _, _, f, _, _ in raw:
+        for slot in f["slots"].values():
+            tids |= set(slot)
+    info = mining.resolve_type_info(tids, SESSION, CACHE_DIR) if tids else {}
+    dogma = _combat_dogma(tids) if tids else {}
+    name_to_sys = world.get("name_index")
+    if name_to_sys is None:
+        name_to_sys = {v["n"]: k for k, v in world["systems"].items()}
+        world["name_index"] = name_to_sys
+    loc_names = {}
+    for cid in {c["character_id"] for c, *_ in raw}:
+        ids = sorted({f["loc_id"] for c, _, f, _, _ in raw if c["character_id"] == cid and
+                      f["loc_kind"] in ("station", "structure") and f["loc_id"]})
+        if ids:
+            try:
+                loc_names.update(resolve_station_names(ids, SESSION, CACHE_DIR,
+                                                       token=tokens.get(cid)))
+            except requests.RequestException:
+                pass
+    ships = []
+    for c, item_id, f, nm, entry in raw:
+        weapons, drones, tank_mods, groups = [], [], [], []
+        for slot, mods in f["slots"].items():
+            for tid, n in mods.items():
+                ti = info.get(tid) or {}
+                g = ti.get("group_name") or ""
+                if slot == "DroneBay":
+                    t = combat.drone_type(dogma.get(tid))
+                    if g == "Combat Drone" and t:
+                        drones.append({"name": ti.get("name") or str(tid), "type": t, "count": n})
+                elif slot == "HiSlot":
+                    if combat.weapon_types(g):
+                        weapons.append({"name": ti.get("name") or str(tid), "group": g, "count": n})
+                else:
+                    groups.append(g)
+                    tank_mods.append((g, dogma.get(tid), n))
+        ship = {"weapons": weapons, "drones": drones}
+        if not combat.is_combat_ship(ship):
+            continue
+        hull = info.get(f["type_id"]) or {}
+        if f["loc_kind"] == "space":
+            place = (world["systems"].get(f["loc_id"]) or {}).get("n") or str(f["loc_id"])
+            system_id = f["loc_id"]
+        else:
+            place = loc_names.get(f["loc_id"]) or (
+                "a structure" if f["loc_kind"] == "structure" else "unknown")
+            system_id = mining_sites.system_of_place(place, name_to_sys)
+        ship.update({
+            "character_name": c.get("name"), "item_id": item_id, "type_id": f["type_id"],
+            "name": nm, "hull": hull.get("name") or str(f["type_id"]),
+            "hull_group": hull.get("group_name"), "place": place, "system_id": system_id,
+            "undocked": f["loc_kind"] == "space", "flying": bool(f.get("active")),
+            "tank": combat.tank_kind(groups),
+            "profile": combat.tank_profile(dogma.get(f["type_id"]), tank_mods),
+            "as_of": entry.get("last_modified")})
+        ships.append(ship)
+    ships.sort(key=lambda s: (s["hull"], s["character_name"] or "", s["name"] or ""))
+    return ships, ok
+
+
+def _combat_bounties(acct):
+    """The account's stored bounty ticks, topped up from each character's
+    wallet journal at most hourly. Returns the rows list."""
+    with acct.lock:
+        chars = [dict(c) for c in acct.characters.values()]
+    with _combat_lock(acct):
+        store = _acct_kv_load(acct, "combat_bounties", COMBAT_BOUNTIES_PATH, None)
+        store = store if isinstance(store, dict) else {}
+        now = time.time()
+        synced = store.setdefault("synced", {})
+        changed = False
+        for c in chars:
+            cid = c["character_id"]
+            if _WALLET_SCOPE not in (c.get("scopes") or []):
+                continue
+            if now - (synced.get(str(cid)) or 0) < COMBAT_BOUNTY_SYNC:
+                continue
+            try:
+                journal = sso_core.fetch_wallet_journal(
+                    _access_token(acct, cid), cid, SESSION,
+                    known_ids={int(k) for k, v in store.get("rows", {}).items()
+                               if v.get("cid") == cid})
+            except (LPError, requests.RequestException, ValueError) as e:
+                print(f"[combat] journal for {cid} failed: {type(e).__name__}: {e}",
+                      file=sys.stderr)
+                continue
+            combat.merge_bounties(store, journal, cid, _parse_iso_ts, now)
+            synced[str(cid)] = now
+            changed = True
+        if changed:
+            _acct_kv_save(acct, "combat_bounties", COMBAT_BOUNTIES_PATH, store)
+        return list(store.get("rows", {}).values())
+
+
+def do_combat_sites(q):
+    """Where to rat near Jita: pirates by system, your ships scored against
+    each, and your measured bounty income."""
+    acct = require_account()
+    faction = (q.get("faction", [""])[0] or "").strip() or None
+    if faction not in combat.FACTIONS:
+        faction = None
+    try:
+        jumps = max(0, min(mining_sites.MAX_JUMPS, int(q.get("jumps", ["5"])[0])))
+    except ValueError:
+        jumps = 5
+    spaces = {s for s in (q.get("space", ["high,low,null"])[0] or "").split(",")
+              if s in ("high", "low", "null")} or {"high", "low", "null"}
+    world = _sites_world()
+    origin = mining_sites.JITA_SYSTEM_ID
+    dist = mining_sites.bfs(world["adj"], origin, jumps)
+    region_ids = sorted({world["systems"][s]["r"] for s in dist if s in world["systems"]})
+    region_losses, zk_pending = _zkill_losses(region_ids)
+    losses = mining_sites.losses_by_system(region_losses, time.time(), world["adj"])
+    store = _sites_stats_store()
+    with _SITES_LOCK:
+        stats, hours = mining_sites.system_stats(store, time.time())
+    rows = combat.find_rat_systems(world, dist, spaces, losses, stats, hours,
+                                   mining_sites.danger, faction)
+    hs = mining_sites.bfs(world["adj"], origin, jumps,
+                          allow=lambda s: mining_sites.space_of(world["systems"][s]["s"]) == "high")
+    for r in rows:
+        r["hs_jumps"] = hs.get(r["system_id"]) if r["space"] == "high" else None
+    try:
+        fleet, fleet_ok = _combat_fleet(acct, world) if acct else ([], False)
+    except Exception as e:  # noqa: BLE001 — the finder works without it
+        print(f"[combat] fleet failed: {type(e).__name__}: {e}", file=sys.stderr)
+        fleet, fleet_ok = [], False
+    for s in fleet:
+        s["vs"] = {k: combat.score_ship(s, k) for k in combat.FACTIONS}
+        prof = s.pop("profile", None)
+        if prof:
+            s["resists"] = {layer: {t: round(1 - v, 3) for t, v in p["res"].items()}
+                            for layer, p in prof.items()}
+            s["hp"] = {layer: p["hp"] for layer, p in prof.items()}
+    try:
+        bounty_rows = _combat_bounties(acct) if acct else []
+    except Exception as e:  # noqa: BLE001
+        print(f"[combat] bounties failed: {type(e).__name__}: {e}", file=sys.stderr)
+        bounty_rows = []
+    rates = combat.bounty_rates(bounty_rows)
+    names = {sid: (world["systems"].get(sid) or {}).get("n") for sid in rates}
+    try:
+        pilots = _pilots(acct) if acct else []
+    except Exception as e:  # noqa: BLE001
+        print(f"[combat] pilots failed: {type(e).__name__}: {e}", file=sys.stderr)
+        pilots = []
+    return {
+        "origin": {"system_id": origin, "name": world["systems"][origin]["n"]},
+        "jumps": jumps, "spaces": sorted(spaces), "faction": faction,
+        "rows": rows,
+        "factions": {k: {**v, "regions": sorted(r for r, f in combat.RATS_BY_REGION.items()
+                                                if f == k)}
+                     for k, v in combat.FACTIONS.items()},
+        "tiers": combat.SITE_TIERS, "damage_names": combat.DAMAGE_NAME,
+        "fleet": fleet, "fleet_known": fleet_ok,
+        "bounties": {
+            "systems": {str(sid): {**e, "name": names.get(sid),
+                                   "faction": combat.RATS_BY_REGION.get(
+                                       world["regions"].get(
+                                           (world["systems"].get(sid) or {}).get("r"), ""))}
+                        for sid, e in rates.items()},
+            "factions": combat.rates_by_faction(rates, world),
+            "ess": combat.ess_total(bounty_rows),
+            "ticks": len(bounty_rows),
+        },
+        "pilots": pilots,
+        "zkill": {"regions": len(region_ids), "pending": len(zk_pending)},
+        "stats_hours": hours,
+        "levels": [{"key": k, "label": lbl, "max": b} for b, k, lbl in mining_sites.DANGER_LEVELS],
+    }
 
 
 # ── In-game autopilot ────────────────────────────────────────────────────────
@@ -6157,7 +6433,7 @@ def do_notes_delete(q):
 # or bookmark on any module reloads straight back into it.
 TAB_ROUTES = {"/lp", "/arbitrage", "/arb", "/industry", "/ind",
               "/character", "/char", "/notes", "/exploration", "/exp",
-              "/abyss", "/aby", "/mining", "/mine"}
+              "/abyss", "/aby", "/mining", "/mine", "/combat"}
 
 _GET_ROUTES = {
     "/api/corps": lambda q: get_npc_corps(),
@@ -6183,6 +6459,7 @@ _GET_ROUTES = {
     "/api/mining/summary": do_mining_summary,
     "/api/mining/market": do_mining_market,
     "/api/mining/sites": do_mining_sites,
+    "/api/combat/sites": do_combat_sites,
     "/api/ui/pilots": do_ui_pilots,
     "/api/settings": do_settings,
     # Auth login/status/logout are handled explicitly in do_GET so they can

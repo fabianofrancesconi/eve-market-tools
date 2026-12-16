@@ -4508,7 +4508,8 @@ def do_mining_sites(q):
 # ── Combat (ratting) finder ──────────────────────────────────────────────────
 # Which pirates are where near Jita, which of your fitted ships suits each and
 # what to load, and what ratting has paid you (your wallet's bounty ticks).
-COMBAT_DOGMA_PATH = CACHE_DIR / "combat_dogma.json"
+COMBAT_DOGMA_PATH = CACHE_DIR / "combat_dogma_v2.json"   # v2: + metaGroupID
+COMBAT_NAMES_PATH = CACHE_DIR / "combat_type_ids.json"
 COMBAT_BOUNTIES_PATH = CACHE_DIR / "combat_bounties.json"
 _WALLET_SCOPE = "esi-wallet.read_character_wallet.v1"
 COMBAT_BOUNTY_SYNC = 3600          # ESI caches the journal ~1h
@@ -4542,6 +4543,31 @@ def _combat_dogma(type_ids):
     if changed:
         save_json(COMBAT_DOGMA_PATH, {str(k): v for k, v in cache.items()})
     return cache
+
+
+def _combat_type_ids(names):
+    """{name: type_id} for item names, via ESI /universe/ids, cached on disk
+    (a name ESI doesn't know is remembered as such: refit candidates are
+    guesses, and most don't exist)."""
+    cache = load_json(COMBAT_NAMES_PATH, {})
+    want = sorted({n for n in names if n and n not in cache})
+    changed = False
+    for i in range(0, len(want), 500):
+        chunk = want[i:i + 500]
+        try:
+            r = SESSION.post(f"{ESI}/universe/ids/", json=chunk, headers=HEADERS, timeout=30)
+            if r.status_code != 200:
+                continue
+            found = {t["name"]: t["id"] for t in r.json().get("inventory_types") or []}
+        except (requests.RequestException, ValueError) as e:
+            print(f"[combat] ids failed: {type(e).__name__}: {e}", file=sys.stderr)
+            continue
+        for n in chunk:
+            cache[n] = found.get(n)
+        changed = True
+    if changed:
+        save_json(COMBAT_NAMES_PATH, cache)
+    return {n: cache[n] for n in names if cache.get(n)}
 
 
 def _fits_in_assets(assets, active=None):
@@ -4628,11 +4654,15 @@ def _combat_fleet(acct, world):
                 pass
     ships = []
     for c, item_id, f, nm, entry in raw:
-        weapons, drones, tank_mods, groups = [], [], [], []
+        weapons, drones, tank_mods, groups, units, fit = [], [], [], [], [], {}
         for slot, mods in f["slots"].items():
             for tid, n in mods.items():
                 ti = info.get(tid) or {}
                 g = ti.get("group_name") or ""
+                fit.setdefault(slot, []).append((ti.get("name") or str(tid), g, n))
+                if slot in ("MedSlot", "LoSlot", "RigSlot") and not combat.is_charge(g):
+                    units += [{"name": ti.get("name") or str(tid), "group": g,
+                               "attrs": dogma.get(tid) or {}}] * n
                 if slot == "DroneBay":
                     t = combat.drone_type(dogma.get(tid))
                     if g == "Combat Drone" and t:
@@ -4659,12 +4689,43 @@ def _combat_fleet(acct, world):
             "name": nm, "hull": hull.get("name") or str(f["type_id"]),
             "hull_group": hull.get("group_name"), "place": place, "system_id": system_id,
             "undocked": f["loc_kind"] == "space", "flying": bool(f.get("active")),
+            "meta_group": (dogma.get(f["type_id"]) or {}).get("metaGroupID"),
             "tank": combat.tank_kind(groups),
             "profile": combat.tank_profile(dogma.get(f["type_id"]), tank_mods),
+            "_hull": dogma.get(f["type_id"]) or {}, "_units": units, "_fit": fit,
             "as_of": entry.get("last_modified")})
         ships.append(ship)
     ships.sort(key=lambda s: (s["hull"], s["character_name"] or "", s["name"] or ""))
     return ships, ok
+
+
+def _combat_refits(fleet):
+    """Per ship and faction: resist modules and drones to swap in, the EHP and
+    resist it gains, and the refitted ship as an EFT fit to import."""
+    cands = {}
+    for s in fleet:
+        for u in s["_units"]:
+            if combat.single_resist(u["group"], u["attrs"]):
+                cands[u["name"]] = combat.resist_variants(u["name"])
+        for d in s.get("drones") or []:
+            cands[d["name"]] = combat.drone_variants(d["name"])
+    ids = _combat_type_ids({n for v in cands.values() for n in v.values()})
+    dg = _combat_dogma(set(ids.values())) if ids else {}
+    by_name = {n: dg.get(tid) or {} for n, tid in ids.items() if tid in dg}
+    variants = {n: {t: x for t, x in v.items() if x in by_name} for n, v in cands.items()}
+    for s in fleet:
+        for k, f in combat.FACTIONS.items():
+            v = s["vs"][k]
+            layer = s.get("tank")
+            r = combat.refit(s["_hull"], s["_units"], layer, f["deals"], variants, by_name) \
+                if layer else None
+            swaps = r["swaps"] if r else []
+            dsw = combat.drone_swaps(s.get("drones") or [], f["weak"], ids)
+            v["refit"] = {"swaps": swaps, "drones": dsw,
+                          "resist_before": r and r["resist_before"],
+                          "resist_after": r and r["resist_after"],
+                          "ehp_before": r and r["ehp_before"], "ehp_after": r and r["ehp_after"],
+                          "eft": combat.eft(s["hull"], s.get("name"), s["_fit"], swaps, dsw)}
 
 
 def _combat_bounties(acct):
@@ -4701,6 +4762,10 @@ def _combat_bounties(acct):
         return list(store.get("rows", {}).values())
 
 
+# Mining's "AFK-safe" means nothing when you're shooting rats.
+_COMBAT_LEVEL_LABEL = {"afk": "Quiet"}
+
+
 def do_combat_sites(q):
     """Where to rat near Jita: pirates by system, your ships scored against
     each, and your measured bounty income."""
@@ -4729,6 +4794,9 @@ def do_combat_sites(q):
                           allow=lambda s: mining_sites.space_of(world["systems"][s]["s"]) == "high")
     for r in rows:
         r["hs_jumps"] = hs.get(r["system_id"]) if r["space"] == "high" else None
+        d = r.get("danger")
+        if d and d.get("level") in _COMBAT_LEVEL_LABEL:
+            d["label"] = _COMBAT_LEVEL_LABEL[d["level"]]
     try:
         fleet, fleet_ok = _combat_fleet(acct, world) if acct else ([], False)
     except Exception as e:  # noqa: BLE001 — the finder works without it
@@ -4736,6 +4804,13 @@ def do_combat_sites(q):
         fleet, fleet_ok = [], False
     for s in fleet:
         s["vs"] = {k: combat.score_ship(s, k) for k in combat.FACTIONS}
+    try:
+        _combat_refits(fleet)
+    except Exception as e:  # noqa: BLE001 — the advice works without it
+        print(f"[combat] refit failed: {type(e).__name__}: {e}", file=sys.stderr)
+    for s in fleet:
+        for k in ("_hull", "_units", "_fit"):
+            s.pop(k, None)
         prof = s.pop("profile", None)
         if prof:
             s["resists"] = {layer: {t: round(1 - v, 3) for t, v in p["res"].items()}
@@ -4761,6 +4836,7 @@ def do_combat_sites(q):
                                                 if f == k)}
                      for k, v in combat.FACTIONS.items()},
         "tiers": combat.SITE_TIERS, "damage_names": combat.DAMAGE_NAME,
+        "classes": combat.CLASS_NAME,
         "fleet": fleet, "fleet_known": fleet_ok,
         "bounties": {
             "systems": {str(sid): {**e, "name": names.get(sid),
@@ -4775,7 +4851,8 @@ def do_combat_sites(q):
         "pilots": pilots,
         "zkill": {"regions": len(region_ids), "pending": len(zk_pending)},
         "stats_hours": hours,
-        "levels": [{"key": k, "label": lbl, "max": b} for b, k, lbl in mining_sites.DANGER_LEVELS],
+        "levels": [{"key": k, "label": _COMBAT_LEVEL_LABEL.get(k, lbl), "max": b}
+                   for b, k, lbl in mining_sites.DANGER_LEVELS],
     }
 
 

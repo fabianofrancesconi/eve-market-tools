@@ -10,10 +10,15 @@ Sources (read Dec 2026):
   tier in high-sec, middle in low-sec, highest in null). Which named sites a
   given system spawns isn't published, so the names are examples of the tier.
 - Hull and module resistances, drone damage: the game's own dogma via ESI.
-No public source gives bounty totals per site, so ISK/hour comes only from
-your own wallet's bounty payouts.
+- Bounty per anomaly: each site's EVE University page (read Dec 2026); where
+  the Guristas page gives none, the median of the factions' pages that do.
+  Sites have the same layout across factions, so one figure stands for all.
+The minutes a site takes (warp-in to last wave, plus the warp to the next)
+and the hull class it needs are our estimates; your wallet's measured ISK/hour
+replaces the estimate wherever you've ratted.
 """
 import math
+import re
 
 from mining_sites import display_sec, space_of
 
@@ -78,13 +83,79 @@ DRONE_SITE = {"Hideaway": "Drone Cluster", "Hidden Hideaway": "Drone Cluster",
               "Sanctum": "Drone Horde"}
 
 
-def site_names(faction, space):
+# bounty: ISK for the full site (EVE Uni); mins: our clear-time estimate;
+# needs: the lightest hull class that runs it (see SHIP_CLASS).
+SITES = {
+    "Hideaway": {"bounty": 35_000, "mins": 5, "needs": 1},
+    "Burrow": {"bounty": 70_000, "mins": 6, "needs": 1},
+    "Refuge": {"bounty": 150_000, "mins": 8, "needs": 2},
+    "Hidden Hideaway": {"bounty": 500_000, "mins": 10, "needs": 3},
+    "Forsaken Hideaway": {"bounty": 400_000, "mins": 10, "needs": 3},
+    "Den": {"bounty": 400_000, "mins": 12, "needs": 3},
+    "Yard": {"bounty": 1_500_000, "mins": 15, "needs": 4},
+    "Rally Point": {"bounty": 3_000_000, "mins": 18, "needs": 4},
+    "Port": {"bounty": 6_000_000, "mins": 15, "needs": 4},
+    "Hub": {"bounty": 13_000_000, "mins": 20, "needs": 5},
+    "Haven": {"bounty": 30_000_000, "mins": 22, "needs": 5},
+    "Sanctum": {"bounty": 35_000_000, "mins": 30, "needs": 5},
+}
+CLASS_NAME = {1: "a frigate", 2: "a destroyer", 3: "a cruiser", 4: "a battlecruiser",
+              5: "a T2, T3 or faction cruiser, or a battleship"}
+SHIP_CLASS = {
+    1: {"Frigate", "Assault Frigate", "Interceptor", "Covert Ops", "Stealth Bomber",
+        "Electronic Attack Ship", "Logistics Frigate", "Expedition Frigate", "Corvette"},
+    2: {"Destroyer", "Tactical Destroyer", "Command Destroyer", "Interdictor"},
+    3: {"Cruiser", "Combat Recon Ship", "Force Recon Ship", "Logistics"},
+    4: {"Combat Battlecruiser", "Attack Battlecruiser"},
+    5: {"Heavy Assault Cruiser", "Strategic Cruiser", "Heavy Interdiction Cruiser",
+        "Flag Cruiser", "Command Ship", "Battleship", "Marauder", "Black Ops"},
+}
+FACTION_META = 4      # dogma metaGroupID of navy and pirate hulls (Tech II is 2)
+
+
+def ship_class(hull_group, meta_group=None):
+    """1..5: frigate, destroyer, cruiser, battlecruiser, and the class that runs
+    top-tier sites (T2/T3/faction cruisers and battleships). Faction cruisers
+    and battlecruisers (a Vexor Navy Issue, a Gila) count as the top class."""
+    for rank, groups in SHIP_CLASS.items():
+        if hull_group in groups:
+            if rank in (3, 4) and meta_group is not None and int(meta_group) == FACTION_META:
+                return 5
+            return rank
+    return 3
+
+
+def site_list(faction, space):
+    """The anomalies a faction has in a security band, with bounty, minutes,
+    class needed and ISK/hour, best paying first."""
+    t = SITE_TIERS.get(space)
+    if not t:
+        return []
+    out = []
+    for base, name in zip(t["examples"], site_names(faction, space, unique=False)):
+        s = SITES[base]
+        out.append({"name": name, "base": base, "bounty": s["bounty"], "mins": s["mins"],
+                    "needs": s["needs"], "isk_h": s["bounty"] * 60 / s["mins"]})
+    out.sort(key=lambda x: -x["isk_h"])
+    return out
+
+
+def best_site(sites, cls):
+    """The best-paying site a ship of class `cls` can run, or None."""
+    return next((s for s in sites if s["needs"] <= cls), None)
+
+
+DAMAGE_FACTOR = {"good": 1.0, "ok": 0.85, "weak": 0.7}
+
+
+def site_names(faction, space, unique=True):
     """Example anomaly names for a faction in a security band."""
     t = SITE_TIERS.get(space)
     if not t:
         return []
     if faction == "drones":
-        return list(dict.fromkeys(DRONE_SITE[e] for e in t["examples"]))
+        names = [DRONE_SITE[e] for e in t["examples"]]
+        return list(dict.fromkeys(names)) if unique else names
     prefix = {"angel": "Angel", "blood": "Blood", "guristas": "Guristas",
               "sansha": "Sansha", "serpentis": "Serpentis"}.get(faction, "")
     return [f"{prefix} {e}" for e in t["examples"]]
@@ -153,6 +224,7 @@ DOGMA_ATTRS = {
     984: "emDamageResistanceBonus", 987: "thermalDamageResistanceBonus",
     986: "kineticDamageResistanceBonus", 985: "explosiveDamageResistanceBonus",
     114: "emDamage", 118: "thermalDamage", 117: "kineticDamage", 116: "explosiveDamage",
+    1692: "metaGroupID",
 }
 HULL_RES = {
     "shield": {"em": "shieldEmDamageResonance", "therm": "shieldThermalDamageResonance",
@@ -297,7 +369,11 @@ def score_ship(ship, faction):
         t_score = 2 if resist >= 0.6 else 1 if resist >= 0.4 else 0
     else:
         resist, ehp, t_score = None, None, 0
-    return {"damage": {"grade": grade(d_score), "type": d_type, "note": d_note,
+    cls = ship_class(ship.get("hull_group"), ship.get("meta_group"))
+    if t_score == 0 and cls > 1:
+        cls -= 1          # a weak tank steps down a site class
+    return {"class": cls, "factor": DAMAGE_FACTOR[grade(d_score)],
+            "damage": {"grade": grade(d_score), "type": d_type, "note": d_note,
                        "advice": advice},
             "tank": {"grade": grade(t_score), "layer": layer, "resist": resist,
                      "ehp": ehp, "fitted": bool(ship.get("tank"))},
@@ -338,11 +414,153 @@ def find_rat_systems(world, dist, spaces, losses=None, stats=None, hours_sampled
                       hours_sampled) if danger_fn else None
         rows.append({"system_id": sid, "name": sys["n"], "region": region, "faction": fac,
                      "sec": ds, "true_sec": sys["s"], "space": space, "jumps": jumps,
-                     "tier": SITE_TIERS[space]["tier"], "sites": site_names(fac, space),
+                     "tier": SITE_TIERS[space]["tier"], "sites": site_list(fac, space),
                      "npc_24h": st.get("npc_24h"), "npc_7d": st.get("npc_7d"),
                      "kills_24h": st.get("kills_24h"), "jumps_per_hour": st.get("jumps_per_hour"),
                      "danger": d})
     return rows
+
+
+# ── refit ────────────────────────────────────────────────────────────────────
+# Swap single-damage resist modules and combat drones for the ones that suit a
+# faction. Candidates are made from the fitted item's own name (the damage
+# word swapped), so they follow whatever EVE calls the module today; the
+# server keeps only the names ESI resolves.
+_DMG_WORD = {"em": "EM", "therm": "Thermal", "kin": "Kinetic", "exp": "Explosive"}
+_WORD_RE = re.compile(r"\b(EM|Thermal|Kinetic|Explosive)\b")
+
+
+def single_resist(group, attrs):
+    """The one damage type a resist module boosts, or None (multispectrum,
+    reactive, damage controls, non-resist modules)."""
+    if group not in SHIELD_RES_GROUPS and group not in ARMOR_RES_GROUPS:
+        return None
+    attrs = attrs or {}
+    on = [t for t in DAMAGE_TYPES if (attrs.get(BONUS[t]) or 0) < 0]
+    return on[0] if len(on) == 1 else None
+
+
+def resist_variants(name):
+    """{damage type: name} made by swapping the damage word in a module name."""
+    m = list(_WORD_RE.finditer(name or ""))
+    if len(m) != 1:
+        return {}
+    a, b = m[0].span()
+    return {t: name[:a] + w + name[b:] for t, w in _DMG_WORD.items()}
+
+
+DRONE_NAMES = {
+    "light": {"em": "Acolyte", "therm": "Hobgoblin", "kin": "Hornet", "exp": "Warrior"},
+    "medium": {"em": "Infiltrator", "therm": "Hammerhead", "kin": "Vespa", "exp": "Valkyrie"},
+    "heavy": {"em": "Praetor", "therm": "Ogre", "kin": "Wasp", "exp": "Berserker"},
+    "sentry": {"em": "Curator", "therm": "Garde", "kin": "Warden", "exp": "Bouncer"},
+}
+
+
+def drone_variants(name):
+    """{damage type: name} for the same size and tech of combat drone."""
+    for names in DRONE_NAMES.values():
+        for base in names.values():
+            m = re.search(rf"\b{base}\b", name or "")
+            if m:
+                a, b = m.span()
+                return {t: name[:a] + x + name[b:] for t, x in names.items()}
+    return {}
+
+
+def refit(hull, units, layer, deals, variants, dogma):
+    """Best resist modules for a damage mix. units: [{name, group, attrs}],
+    one per fitted mid, low and rig module. variants: {name: {type: name}};
+    dogma: {name: attrs} for the variants ESI resolved. Greedy: each
+    single-damage module on the tank layer moves to whichever variant adds most
+    EHP, repeated until nothing improves. Returns {units, swaps [{from, to,
+    count}], ehp_before, ehp_after, resist_before, resist_after}."""
+    groups = SHIELD_RES_GROUPS if layer == "shield" else ARMOR_RES_GROUPS
+
+    def prof(us):
+        return tank_profile(hull, [(u["group"], u["attrs"], 1) for u in us])
+    cur = [dict(u) for u in units]
+    p0 = prof(cur)
+    before, r_before = ehp_vs(p0, deals), resist_vs(p0, layer, deals)
+    best = before
+    for _ in range(3):
+        improved = False
+        for i in range(len(cur)):
+            u = cur[i]
+            if u["group"] not in groups or not single_resist(u["group"], u["attrs"]):
+                continue
+            for nm in (variants.get(units[i]["name"]) or {}).values():
+                if nm == cur[i]["name"] or nm not in dogma:
+                    continue
+                trial = cur[:i] + [{**cur[i], "name": nm, "attrs": dogma[nm]}] + cur[i + 1:]
+                e = ehp_vs(prof(trial), deals)
+                if e > best * 1.001:
+                    best, cur, improved = e, trial, True
+        if not improved:
+            break
+    swaps = {}
+    for old, new in zip(units, cur):
+        if old["name"] != new["name"]:
+            k = (old["name"], new["name"])
+            swaps[k] = swaps.get(k, 0) + 1
+    p1 = prof(cur)
+    return {"units": cur,
+            "swaps": [{"from": a, "to": b, "count": n} for (a, b), n in swaps.items()],
+            "ehp_before": before, "ehp_after": ehp_vs(p1, deals),
+            "resist_before": r_before, "resist_after": resist_vs(p1, layer, deals)}
+
+
+def drone_swaps(drones, weak, known):
+    """Swap combat drones for ones that hit the faction's main weakness (or
+    its second, failing that), same size and tech, when `known` (names ESI
+    resolves) has them. None if a flight already hits the main weakness."""
+    if any(d.get("type") == weak[0] for d in drones):
+        return []
+    out = []
+    for d in drones:
+        v = drone_variants(d["name"])
+        # a flight on their second weakness only moves to the first
+        for t in weak[:1] if d.get("type") in weak else weak:
+            if v.get(t) in known:
+                out.append({"from": d["name"], "to": v[t], "count": d["count"]})
+                break
+    return out
+
+
+_CHARGE_WORDS = ("Missile", "Rocket", "Torpedo", "Charge", "Ammo", "Crystal", "Script", "Bomb")
+
+
+def is_charge(group):
+    """Loaded charges sit in the module's slot in the assets; EFT leaves them out."""
+    g = group or ""
+    return any(w in g for w in _CHARGE_WORDS) and "Launcher" not in g
+
+
+def eft(hull, name, slots, swaps=(), drone_swap=()):
+    """An EFT-format fit, which EVE's Fitting window imports from the
+    clipboard. slots: {"LoSlot"|"MedSlot"|"HiSlot"|"RigSlot"|"DroneBay":
+    [(name, group, n)]}; swaps and drone_swap ([{from, to, count}]) applied."""
+    todo = {}
+    for s in list(swaps):
+        todo.setdefault(s["from"], []).append([s["to"], s["count"]])
+
+    def renamed(nm):
+        for entry in todo.get(nm, []):
+            if entry[1] > 0:
+                entry[1] -= 1
+                return entry[0]
+        return nm
+    lines = [f"[{hull}, {name or hull}]"]
+    for slot in ("LoSlot", "MedSlot", "HiSlot", "RigSlot"):
+        for nm, group, n in slots.get(slot, []):
+            if not is_charge(group):
+                lines += [renamed(nm) for _ in range(n)]
+        lines.append("")
+    lines.append("")
+    dswap = {s["from"]: s["to"] for s in drone_swap}
+    for nm, _group, n in slots.get("DroneBay", []):
+        lines.append(f"{dswap.get(nm, nm)} x{n}")
+    return "\n".join(lines).rstrip() + "\n"
 
 
 # ── what it paid ─────────────────────────────────────────────────────────────

@@ -1,19 +1,22 @@
-// Combat tab: where to rat near Jita, against which pirates, with which of
-// your fitted ships and what to load, and what ratting has actually paid you.
+// Combat tab: the most lucrative place near Jita to kill pirates, the site to
+// run there, which of your ships to bring and how to refit it.
 //
-// The server maps each region to its pirate faction (Dotlan's region list),
-// rates danger like Mining → Locations, counts NPC kills per system (ESI,
-// hourly: where people rat), scores your fitted ships against each faction's
-// damage and weaknesses (hull + module resists from the game's dogma, no
-// skills), and works out ISK/hour from your wallet's bounty ticks. Nothing
-// public gives bounty totals per site, so there's no guessed ISK/hour.
+// The server maps each region to its pirate faction (Dotlan), lists each
+// security band's combat anomalies with their bounty (EVE University, one page
+// per site), rates danger like Mining → Locations and counts NPC kills per
+// system (ESI, hourly). Your fitted ships are scored against each faction
+// (hull + module resists from the game's dogma, no skills) and classed by hull
+// (frigate … battleship), which caps the sites they can run. A place's ISK/hour
+// is the best site your best ship can run there, or what your wallet's bounty
+// ticks measured, once you've ratted it for an hour.
 
 let CMB = { data:null, loading:false, seq:0, err:null, updated:null, faction:"", jumps:5,
-            spaces:["high","low"], danger:[], sort:"safe", timer:null };
+            spaces:["high","low","null"], danger:[], sort:"pay", timer:null, efts:[] };
 const _CMB_SAVED=["faction","jumps","spaces","danger","sort"];
 const _CMB_LEVELS=["afk","low","alert","danger","extreme"];
 const _CMB_GRADE={good:"Good", ok:"OK", weak:"Weak"};
-const _CMB_DMG_SHORT={em:"EM", therm:"Therm", kin:"Kin", exp:"Exp"};
+const _CMB_SORTS=["pay","near","busy","safe"];
+const _CMB_TOP=20;
 
 function cmbApplyStored(v){
   if(!v || typeof v!=="object") return;
@@ -21,7 +24,7 @@ function cmbApplyStored(v){
   if(Number.isInteger(v.jumps) && v.jumps>=1 && v.jumps<=15) CMB.jumps=v.jumps;
   if(Array.isArray(v.spaces) && v.spaces.length) CMB.spaces=v.spaces.filter(s=>["high","low","null"].includes(s));
   if(Array.isArray(v.danger)) CMB.danger=v.danger.filter(k=>_CMB_LEVELS.includes(k));
-  if(["safe","near","busy"].includes(v.sort)) CMB.sort=v.sort;
+  if(_CMB_SORTS.includes(v.sort)) CMB.sort=v.sort;
 }
 function _cmbSave(){
   if(typeof setPref!=="function") return;
@@ -73,19 +76,51 @@ function _cmbHours(h){ return h<1?`${Math.round(h*60)} min`:`${h.toFixed(1)} h`;
 function _cmbSec(v){ return typeof _msiteSec==="function"?_msiteSec(v):String(v); }
 function _cmbDanger(d){ return d&&typeof _msiteDanger==="function"?_msiteDanger(d):"—"; }
 function _cmbDest(r, big){ return typeof _msiteDestBtn==="function"?_msiteDestBtn(r, big):""; }
-function _cmbTier(r){
-  const t=((CMB.data||{}).tiers||{})[r.space]||{};
-  return `<span data-tip="${authEsc(`${t.label||""}, e.g. ${(r.sites||[]).join(", ")}. Which ones a system has isn't published: open the Probe Scanner's anomalies in game.`)}">${authEsc(t.label||"")}</span>`;
+function _cmbIsk(v){ return v==null?"—":fmtISK(v); }
+function _cmbSite(site){
+  if(!site) return "—";
+  return `<span data-tip="${authEsc(`About ${fmtISK(site.bounty)} in bounties per site (EVE University), ~${site.mins} min each with the warp to the next (our estimate). Which anomalies a system has right now isn't published: open the Probe Scanner in game.`)}">${authEsc(site.name)}</span>`;
 }
 function _cmbNpc(r){
   if(r.npc_24h==null) return `<span class="lg-dimval" data-tip="No NPC kills recorded here yet (counted hourly from ESI)">—</span>`;
   return `<span data-tip="NPCs killed here in the last 24h (ESI): people rat here, so sites keep spawning and paying">${fmtNum(r.npc_24h)}</span>`;
 }
 
-// Ships ranked against one faction, best first.
-function _cmbShipsVs(k){
-  return ((CMB.data||{}).fleet||[]).filter(s=>s.vs&&s.vs[k]).slice()
-    .sort((a,b)=>b.vs[k].score-a.vs[k].score || (a.name||a.hull).localeCompare(b.name||b.hull));
+
+// ── the plan for a place ─────────────────────────────────────────────────────
+// The best-paying site a ship of class `cls` can run in this system.
+function _cmbSiteFor(r, cls){ return (r.sites||[]).filter(x=>x.needs<=cls).sort((a,b)=>b.isk_h-a.isk_h)[0]||null; }
+function _cmbHasFleet(){ const d=CMB.data||{}; return !!(d.fleet_known && (d.fleet||[]).length); }
+// What a place pays you: the best site your best ship for these pirates can
+// run there (scaled down if it can't hit their weakness), or what you measured.
+function _cmbPlan(r){
+  const d=CMB.data||{};
+  let best=null;
+  (d.fleet||[]).forEach(s=>{
+    const v=s.vs&&s.vs[r.faction]; if(!v) return;
+    const site=_cmbSiteFor(r, v.class||3); if(!site) return;
+    const isk=site.isk_h*(v.factor||1);
+    if(!best || isk>best.isk || (isk===best.isk && v.score>best.ship.vs[r.faction].score)) best={ship:s, site, isk};
+  });
+  const top=_cmbSiteFor(r, 5);
+  const paid=((d.bounties||{}).systems||{})[String(r.system_id)];
+  const measured=paid&&paid.hours>=1?paid.isk_h:null;
+  const est=best?best.isk:(_cmbHasFleet()?null:(top?top.isk_h:null));
+  return {r, k:r.faction, f:_cmbFaction(r.faction), ship:best?best.ship:null, site:best?best.site:top, top,
+          est, measured, paid, value:measured!=null?measured:(est||0)};
+}
+function _cmbCmp(a,b){ for(let i=0;i<a.length;i++){ if(a[i]!==b[i]) return a[i]<b[i]?-1:1; } return 0; }
+function _cmbKey(p){
+  const r=p.r;
+  return {pay:[-p.value, -(r.npc_24h||0), _cmbLvl(r), r.jumps],
+          near:[r.jumps, -p.value, _cmbLvl(r)],
+          busy:[-(r.npc_24h||0), -p.value, r.jumps],
+          safe:[_cmbLvl(r), -p.value, r.jumps]}[CMB.sort] || [-p.value, -(r.npc_24h||0), _cmbLvl(r), r.jumps];
+}
+function _cmbPlans(rows, sort){
+  const keep=CMB.sort; if(sort) CMB.sort=sort;
+  const out=rows.map(_cmbPlan).sort((a,b)=>_cmbCmp(_cmbKey(a), _cmbKey(b)) || a.r.name.localeCompare(b.r.name));
+  CMB.sort=keep; return out;
 }
 // The systems shown (danger filter applied).
 function _cmbShown(){
@@ -93,30 +128,15 @@ function _cmbShown(){
   const sel=CMB.danger.filter(k=>(d.levels||[]).some(l=>l.key===k));
   return sel.length?all.filter(r=>sel.includes((r.danger||{}).level)):all;
 }
-// Where to go for a faction: the safest band, then where most is being
-// ratted (sites are up and worth it), then the nearest.
-function _cmbPlaceKey(r){ return [_cmbLvl(r), -(r.npc_24h||0), r.jumps]; }
-function _cmbCmp(a,b){ for(let i=0;i<a.length;i++){ if(a[i]!==b[i]) return a[i]<b[i]?-1:1; } return 0; }
-function _cmbSortRows(rows){
-  const key={safe:_cmbPlaceKey, near:r=>[r.jumps, _cmbLvl(r)], busy:r=>[-(r.npc_24h||0), _cmbLvl(r), r.jumps]}[CMB.sort]||_cmbPlaceKey;
-  return rows.slice().sort((a,b)=>_cmbCmp(key(a), key(b)) || a.name.localeCompare(b.name));
+// Ships ranked against one faction, best first.
+function _cmbShipsVs(k){
+  return ((CMB.data||{}).fleet||[]).filter(s=>s.vs&&s.vs[k]).slice()
+    .sort((a,b)=>(b.vs[k].class||0)-(a.vs[k].class||0) || b.vs[k].score-a.vs[k].score || (a.name||a.hull).localeCompare(b.name||b.hull));
 }
-
-// One option per faction in range: its best place, your best ship for it and
-// what it has paid you. Ranked by measured ISK/hour, then how well your best
-// ship suits it, then the place's danger.
-function _cmbOptions(rows){
-  const d=CMB.data||{}, by={};
-  rows.forEach(r=>{ (by[r.faction]=by[r.faction]||[]).push(r); });
-  const paid=((d.bounties||{}).factions)||{};
-  return Object.entries(by).map(([k, rs])=>{
-    const best=rs.slice().sort((a,b)=>_cmbCmp(_cmbPlaceKey(a), _cmbPlaceKey(b)))[0];
-    const ships=_cmbShipsVs(k);
-    return {k, f:_cmbFaction(k), rows:rs, best, ship:ships[0]||null, paid:paid[k]||null,
-            npc:rs.reduce((a,r)=>a+(r.npc_24h||0),0)};
-  }).sort((a,b)=>((b.paid&&b.paid.isk_h)||-1)-((a.paid&&a.paid.isk_h)||-1) ||
-    ((b.ship?b.ship.vs[b.k].score:-1)-(a.ship?a.ship.vs[a.k].score:-1)) ||
-    _cmbLvl(a.best)-_cmbLvl(b.best) || b.npc-a.npc);
+function _cmbEarn(p){
+  if(p.measured!=null) return `<b>${fmtISK(p.measured)}</b><div class="lg-dimval mine-sub" data-tip="Measured from your wallet's bounty payouts here">yours, ${_cmbHours(p.paid.hours)}</div>`;
+  if(p.est==null) return `<span class="lg-dimval">—</span>`;
+  return `<b data-tip="Estimate: the site's bounty over its clear time${p.ship&&p.ship.vs[p.k].factor<1?", less because your ship can't hit their main weakness":""}. Loot and salvage on top.">~${fmtISK(p.est)}</b>`;
 }
 
 // ── render ───────────────────────────────────────────────────────────────────
@@ -126,9 +146,9 @@ function _cmbControls(d){
   const jumps=Array.from({length:15},(_,i)=>i+1).map(n=>`<option value="${n}" ${n===CMB.jumps?"selected":""}>${n}</option>`).join("");
   const sp=[["high","High-sec"],["low","Low-sec"],["null","Null-sec"]].map(([k,l])=>
     `<button class="stats-seg-btn cmb-space ${CMB.spaces.includes(k)?"active":""}" data-s="${k}">${l}</button>`).join("");
-  const back=CMB.faction?`<button class="secondary" id="cmb-back" data-tip="Back to every pirate in range">← All pirates</button>`:"";
+  const back=CMB.faction?`<button class="secondary" id="cmb-back" data-tip="Back to every place in range">← All places</button>`:"";
   return `<div class="msite-ctrls">${back}
-      <label>Pirates <select id="cmb-faction"><option value="">Anyone: rank my options</option>${opts}</select></label>
+      <label>Pirates <select id="cmb-faction"><option value="">Any: the best-paying place</option>${opts}</select></label>
       <label>Within <select id="cmb-jumps">${jumps}</select> jumps of Jita</label>
       <div class="stats-seg msite-spaces">${sp}</div>
     </div>`;
@@ -137,8 +157,8 @@ function _cmbControls(d){
 function _cmbStatus(d){
   const bits=[];
   const b=d.bounties||{};
-  bits.push(b.ticks?`${fmtNum(b.ticks)} bounty payout${b.ticks===1?"":"s"} in your wallet over the last 90 days`
-    :"No bounty payouts in your wallets yet: ISK/hour appears once you've ratted (EVE keeps 30 days of wallet history)");
+  bits.push(b.ticks?`${fmtNum(b.ticks)} bounty payout${b.ticks===1?"":"s"} in your wallets over the last 90 days`
+    :"No bounty payouts in your wallets yet: estimates until you've ratted (EVE keeps 30 days of wallet history)");
   if(!d.fleet_known) bits.push(`<span class="msite-warn">Your ships can't be read: log in again with the assets permission</span>`);
   const z=d.zkill||{};
   if(z.pending) bits.push(`<span class="msite-loading" role="status">Loading kills: ${z.regions-z.pending} of ${z.regions} regions ready; danger may change.</span>`);
@@ -163,7 +183,7 @@ function _cmbLegend(d){
       ${sel.length?`<button class="secondary cmb-dg-all">Show all</button>`:""}</div>`;
 }
 
-// A ship's fit against one faction, as two graded chips with the why.
+// A ship's grades against one faction, as two chips with the why.
 function _cmbFitCells(s, k){
   const v=s.vs[k], dm=v.damage, tk=v.tank;
   const dmg=`${_cmbGrade(dm.grade, dm.note)} <span class="lg-dimval">${dm.type?_cmbDmg(dm.type):"—"}</span>`;
@@ -173,89 +193,106 @@ function _cmbFitCells(s, k){
   return {dmg, tank, advice:dm.advice||[], ehp:tk.ehp};
 }
 
-function _cmbOptionsHtml(opts){
-  const d=CMB.data;
-  const body=opts.map((o,i)=>{
-    const r=o.best, s=o.ship;
-    const fit=s?_cmbFitCells(s, o.k):null;
-    return `<tr class="cmb-pick" data-f="${o.k}" data-tip="Your ships against ${authEsc(o.f.name)} and every system with them">
-      <td class="num">${i+1}</td>
-      <td class="lg-item"><b>${authEsc(o.f.name)}</b><div class="lg-dimval mine-sub">shoot ${_cmbWeak(o.f)} · they deal ${_cmbDeals(o.f)}</div></td>
-      <td class="lg-item"><b>${authEsc(r.name)}</b> ${_cmbSec(r.sec)} ${_cmbDest(r)}<div class="lg-dimval mine-sub">${authEsc(r.region)} · ${r.jumps===0?"in Jita":`${r.jumps} jump${r.jumps===1?"":"s"}`} · ${_cmbTier(r)}${o.rows.length>1?` · +${o.rows.length-1} more`:""}</div></td>
-      <td class="num">${_cmbNpc(r)}</td>
-      <td class="lg-item">${s?`${authEsc(_cmbShipLabel(s))}<div class="mine-sub">${fit.dmg} ${fit.tank}</div>`:`<span class="msite-warn">${d.fleet_known?"No combat ship fitted":"—"}</span>`}</td>
-      <td class="num">${o.paid?`<b>${_cmbIskH(o.paid)}</b><div class="lg-dimval mine-sub">${_cmbHours(o.paid.hours)} ratted</div>`:"—"}</td>
-      <td>${_cmbDanger(r.danger)}</td>
-    </tr>`;}).join("");
-  return `<section class="stats-card"><div class="stats-card-head"><span class="stats-card-title">Pirates in range</span>
-      <span class="stats-card-note">one row per pirate faction, at its safest busy system within ${d.jumps} jump${d.jumps===1?"":"s"} of ${authEsc(d.origin.name)}. Click one for your ships against it and every system.</span></div>
-    <div class="stats-table-wrap"><table class="ledger-table mine-table cmb-otable">
-      <thead><tr><th class="num">#</th><th class="lg-item">Pirates</th><th class="lg-item">Best place</th>
-        <th class="num" data-tip="NPCs killed there in the last 24h (ESI)">NPC kills</th>
-        <th class="lg-item" data-tip="Your fitted ship that suits them best: damage you can deal to their weakness, and your tank against what they deal">Your best ship</th>
-        <th class="num" data-tip="What ratting their systems has paid you per hour: your wallet's bounty payouts">Your ISK/h</th><th>Danger</th></tr></thead>
-      <tbody>${body}</tbody></table></div></section>`;
+// How to fit a ship for these pirates: resist and drone swaps, what to load,
+// and the refitted ship to import.
+function _cmbRefitHtml(s, k, compact){
+  const v=s.vs[k], rf=v.refit||{}, f=_cmbFaction(k);
+  const items=[];
+  (rf.swaps||[]).forEach(x=>items.push(`swap ${x.count}× ${authEsc(x.from)} → <b>${authEsc(x.to)}</b>`));
+  if((rf.swaps||[]).length && rf.resist_after!=null)
+    items.push(`<span class="lg-dimval">tank vs ${authEsc(f.short||f.name)}: ${_cmbPct(rf.resist_before)} → <b>${_cmbPct(rf.resist_after)}</b>, ${fmtNum(Math.round(rf.ehp_before||0))} → ${fmtNum(Math.round(rf.ehp_after||0))} EHP</span>`);
+  (rf.drones||[]).forEach(x=>items.push(`swap ${x.count}× ${authEsc(x.from)} → <b>${authEsc(x.to)}</b> drones`));
+  (v.damage.advice||[]).forEach(a=>items.push(`load ${authEsc(a)}`));
+  if(!v.tank.fitted) items.push(`<span class="msite-warn">fit a ${v.tank.layer==="armor"?"armor":"shield"} tank: resist modules for ${Object.keys(f.deals||{}).sort((a,b)=>f.deals[b]-f.deals[a]).slice(0,2).map(t=>((CMB.data||{}).damage_names||{})[t]).join(" and ")}</span>`);
+  if(v.damage.grade==="weak" && !(rf.drones||[]).length) items.push(`<span class="msite-warn">${authEsc(v.damage.note)}</span>`);
+  if(!items.length) items.push(`<span class="lg-dimval">already fitted right for them</span>`);
+  let copy="";
+  if(rf.eft){ const i=CMB.efts.push(rf.eft)-1;
+    copy=`<button class="secondary cmb-copy" data-i="${i}" data-tip="Copy this ship${(rf.swaps||[]).length||(rf.drones||[]).length?", refitted,":""} as an EFT fit: in game, Fitting window → Import from clipboard">Copy fit</button>`; }
+  return compact?`<div class="mine-sub">${items.join("<br>")}</div>${copy}`
+    :`<ul class="cmb-refit">${items.map(x=>`<li>${x}</li>`).join("")}</ul>${copy}`;
 }
 
-function _cmbHeroHtml(o, detail){
-  const d=CMB.data, r=o.best, s=o.ship, f=o.f;
+function _cmbUpgrade(p){
+  const d=CMB.data||{};
+  if(!p.top || (p.ship && p.top.needs<=p.ship.vs[p.k].class)) return "";
+  if(!p.ship && !_cmbHasFleet()) return "";
+  const cls=(d.classes||{})[p.top.needs]||"a bigger ship";
+  return `<div class="msite-hero-sub cmb-upgrade">With ${authEsc(cls)} you could run <b>${authEsc(p.top.name)}</b> here: ~<b>${fmtISK(p.top.isk_h)}</b>/h.</div>`;
+}
+
+function _cmbHeroHtml(p, detail){
+  const d=CMB.data, r=p.r, s=p.ship, f=p.f;
   const fact=(label, value, sub, tip)=>`<div class="msite-fact"${tip?` data-tip="${authEsc(tip)}"`:""}>
       <div class="msite-fact-l">${label}</div><div class="msite-fact-v">${value}</div>${sub?`<div class="msite-fact-s">${sub}</div>`:""}</div>`;
-  const fit=s?_cmbFitCells(s, o.k):null;
-  const here=((d.bounties||{}).systems||{})[String(r.system_id)];
+  const fit=s?_cmbFitCells(s, p.k):null;
+  const earn=p.measured!=null?fmtISK(p.measured):p.est!=null?`~${fmtISK(p.est)}`:"—";
   return `<section class="stats-card msite-hero">
-    <div class="msite-hero-kicker">${detail?"Best place for them":"Top pick"}</div>
-    <div class="msite-hero-title">Rat <b>${authEsc(f.name)}</b> in <b>${authEsc(r.name)}</b>${s?` with <b>${authEsc(_cmbShipLabel(s))}</b>`:""}</div>
-    <div class="msite-hero-sub">${_cmbSec(r.sec)} ${authEsc(r.region)} · ${r.jumps===0?"in Jita":`${r.jumps} jump${r.jumps===1?"":"s"} from Jita`} · ${_cmbTier(r)}${s?` · your ship is in ${authEsc(s.place)}`:""}</div>
-    ${!s&&d.fleet_known?`<div class="msite-warn msite-hero-note">None of your ships has weapons or combat drones fitted.</div>`:""}
-    ${fit&&fit.advice.length?`<div class="msite-hero-sub">Load: ${fit.advice.map(authEsc).join("; ")}</div>`:""}
+    <div class="msite-hero-kicker">${detail?`Best place for ${authEsc(f.short||f.name)}`:"Most lucrative"}</div>
+    <div class="msite-hero-title">Run <b>${authEsc(p.site?p.site.name:"combat anomalies")}</b> in <b>${authEsc(r.name)}</b>${s?` with <b>${authEsc(_cmbShipLabel(s))}</b>`:""}</div>
+    <div class="msite-hero-sub">${_cmbSec(r.sec)} ${authEsc(r.region)} · ${r.jumps===0?"in Jita":`${r.jumps} jump${r.jumps===1?"":"s"} from Jita`} · ${authEsc(f.name)}${s?` · your ship is in ${authEsc(s.place)}`:""}</div>
+    ${!s&&_cmbHasFleet()?`<div class="msite-warn msite-hero-note">None of your ships can run sites here.</div>`:""}
+    ${_cmbUpgrade(p)}
     <div class="msite-facts">
-      ${fact("Shoot them with", _cmbWeak(f), "their weakness, best first", "From EVE University's NPC damage table")}
-      ${fact("They deal", _cmbDeals(f), `tank ${Object.keys(f.deals||{}).sort((a,b)=>f.deals[b]-f.deals[a]).slice(0,2).map(t=>(d.damage_names||{})[t]).join(" and ")}`, f.ewar?`Their electronic warfare: ${f.ewar}`:"")}
-      ${fact("Your ship", s?`${fit.dmg} ${fit.tank}`:"—", s&&fit.ehp?`${fmtNum(Math.round(fit.ehp))} EHP vs them, before skills`:"no combat ship", "Damage: can it deal their weakness. Tank: average resistance of its tank layer against their damage (Good from 60%, OK from 40%)")}
-      ${fact("Your ISK / hour", here?_cmbIskH(here):o.paid?_cmbIskH(o.paid):"—", here?`here, over ${_cmbHours(here.hours)}`:o.paid?`against them, over ${_cmbHours(o.paid.hours)}`:"no bounties against them yet", "From your wallet's bounty payouts (paid every 20 minutes). ESS payouts aren't counted")}
-      ${fact("NPC kills", r.npc_24h!=null?fmtNum(r.npc_24h):"—", "here in the last 24h", "Where people rat, sites keep respawning")}
+      ${fact("ISK / hour", earn, p.measured!=null?`yours here, over ${_cmbHours(p.paid.hours)}`:"estimate, bounties only", "Bounty per site (EVE University) over our clear-time estimate; your wallet's measured rate replaces it once you've ratted here an hour. Loot, salvage and ESS payouts are on top")}
+      ${fact("Per site", p.site?fmtISK(p.site.bounty):"—", p.site?`~${p.site.mins} min with the warp`:"", "Bounties for the full site, EVE University")}
+      ${fact("Shoot them with", _cmbWeak(f), "their weakness, best first", "EVE University's NPC damage table")}
+      ${fact("They deal", _cmbDeals(f), f.ewar?`e-war: ${authEsc(f.ewar)}`:"", "Fit resists for these")}
+      ${fact("Your ship", s?`${fit.dmg} ${fit.tank}`:"—", s&&fit.ehp?`${fmtNum(Math.round(fit.ehp))} EHP vs them, before skills`:"", "Damage: can it deal their weakness. Tank: its tank layer's average resistance against their damage (Good from 60%, OK from 40%)")}
+      ${fact("NPC kills", r.npc_24h!=null?fmtNum(r.npc_24h):"—", "here in the last 24h", "Where people rat, sites are being run; in high-sec that also means competition")}
       ${fact("Danger", _cmbDanger(r.danger), authEsc(((r.danger||{}).reasons||[]).slice(0,1).join("")), ((r.danger||{}).reasons||[]).join("; "))}
     </div>
-    <div class="msite-acts">${_cmbDest(r, true)}${detail?"":`<button class="msite-act cmb-pick" data-f="${o.k}">All ${o.rows.length} system${o.rows.length===1?"":"s"} and your ships →</button>`}</div>
+    ${s?`<div class="cmb-fitbox"><div class="msite-fact-l">Best fit for ${authEsc(f.short||f.name)}</div>${_cmbRefitHtml(s, p.k, false)}</div>`:""}
+    <div class="msite-acts">${_cmbDest(r, true)}${detail?"":`<button class="msite-act cmb-pick" data-f="${p.k}">${authEsc(f.name)}: your ships and every system →</button>`}</div>
   </section>`;
+}
+
+function _cmbPlacesHtml(plans){
+  const d=CMB.data;
+  const seg=[["pay","Best paying"],["near","Closest"],["busy","Most ratted"],["safe","Safest"]].map(([k,l])=>
+    `<button class="stats-seg-btn cmb-sort ${CMB.sort===k?"active":""}" data-sort="${k}">${l}</button>`).join("");
+  const shown=plans.slice(0, _CMB_TOP);
+  const body=shown.map((p,i)=>{
+    const r=p.r, s=p.ship;
+    return `<tr class="cmb-pick" data-f="${p.k}" data-tip="Your ships against ${authEsc(p.f.name)}, how to fit them, and every system with them">
+      <td class="num">${i+1}</td>
+      <td class="lg-item"><b>${authEsc(r.name)}</b> ${_cmbSec(r.sec)} ${_cmbDest(r)}<div class="lg-dimval mine-sub">${authEsc(r.region)} · ${r.jumps===0?"in Jita":`${r.jumps} jump${r.jumps===1?"":"s"}`}</div></td>
+      <td class="lg-item">${authEsc(p.f.short||p.f.name)}<div class="lg-dimval mine-sub">shoot ${_cmbWeak(p.f)}</div></td>
+      <td class="lg-item">${_cmbSite(p.site)}<div class="lg-dimval mine-sub">${p.site?`${fmtISK(p.site.bounty)} a site`:""}</div></td>
+      <td class="lg-item">${s?`${authEsc(_cmbShipLabel(s))}<div class="mine-sub">${_cmbFitCells(s, p.k).dmg} ${_cmbFitCells(s, p.k).tank}</div>`:`<span class="msite-warn">${_cmbHasFleet()?"none of yours fits":"—"}</span>`}</td>
+      <td class="num">${_cmbEarn(p)}</td>
+      <td class="num">${_cmbNpc(r)}</td>
+      <td>${_cmbDanger(r.danger)}</td>
+    </tr>`;}).join("");
+  return `<section class="stats-card"><div class="stats-card-head"><span class="stats-card-title">Where to rat</span>
+      <span class="stats-card-note">${plans.length>shown.length?`top ${shown.length} of ${plans.length}`:`${plans.length}`} system${plans.length===1?"":"s"} within ${d.jumps} jump${d.jumps===1?"":"s"} of ${authEsc(d.origin.name)}, by what your best ship would earn there. Click one for the fit.</span>
+      <div class="stats-seg">${seg}</div></div>
+    <div class="stats-table-wrap"><table class="ledger-table mine-table cmb-otable">
+      <thead><tr><th class="num">#</th><th class="lg-item">System</th><th class="lg-item">Pirates</th>
+        <th class="lg-item" data-tip="The best-paying combat anomaly there that your ship can run">Run</th>
+        <th class="lg-item" data-tip="Your fitted ship that earns most there: the sites its class can run, its damage against their weakness, its tank against their damage">Your ship</th>
+        <th class="num" data-tip="Estimated bounties per hour, or what your wallet measured there">ISK/h</th>
+        <th class="num" data-tip="NPCs killed there in the last 24h (ESI)">NPC kills</th><th>Danger</th></tr></thead>
+      <tbody>${body}</tbody></table></div></section>`;
 }
 
 function _cmbShipsHtml(k){
   const d=CMB.data, f=_cmbFaction(k), ships=_cmbShipsVs(k);
   if(!ships.length) return `<section class="stats-card"><div class="sum-empty-note">${d.fleet_known?"None of your ships has weapons or combat drones fitted.":"Your ships can't be read yet."}</div></section>`;
   const body=ships.map((s,i)=>{
-    const fit=_cmbFitCells(s, k);
+    const fit=_cmbFitCells(s, k), v=s.vs[k];
     return `<tr>
       <td class="num">${i+1}</td>
       <td class="lg-item"><b>${authEsc(_cmbShipLabel(s))}</b><div class="lg-dimval mine-sub">${authEsc(s.character_name||"")} · ${s.flying?"flying it in ":""}${authEsc(s.place)}</div></td>
-      <td class="lg-item">${fit.dmg}<div class="lg-dimval mine-sub">${authEsc(s.vs[k].damage.note)}</div>${fit.advice.length?`<div class="mine-sub">${fit.advice.map(authEsc).join("<br>")}</div>`:""}</td>
+      <td class="lg-item" data-tip="Its hull class (a weak tank steps it down one) caps the sites it can run">${authEsc(((d.classes||{})[v.class]||"").replace(/^an? /,""))}</td>
+      <td class="lg-item">${fit.dmg}<div class="lg-dimval mine-sub">${authEsc(v.damage.note)}</div></td>
       <td class="lg-item">${fit.tank}<div class="lg-dimval mine-sub">${fit.ehp?`${fmtNum(Math.round(fit.ehp))} EHP vs them`:""}</div></td>
-      <td class="lg-item lg-dimval">${(s.weapons||[]).map(w=>`${w.count}× ${authEsc(w.name)}`).concat((s.drones||[]).map(x=>`${x.count}× ${authEsc(x.name)}`)).join("<br>")}</td>
+      <td class="lg-item">${_cmbRefitHtml(s, k, true)}</td>
     </tr>`;}).join("");
   return `<section class="stats-card"><div class="stats-card-head"><span class="stats-card-title">Your ships against ${authEsc(f.name)}</span>
-      <span class="stats-card-note">best first. Damage: can it deal ${_cmbWeak(f)}. Tank: its fitted layer's resists against their ${_cmbDeals(f)}, before skills, hardeners on.</span></div>
+      <span class="stats-card-note">biggest class first. Damage: can it deal ${_cmbWeak(f)}. Tank: its fitted layer's resists against their ${_cmbDeals(f)}, before skills, hardeners on. Refits swap like for like (same size, same tech), so you can fit them.</span></div>
     <div class="stats-table-wrap"><table class="ledger-table mine-table cmb-ships">
-      <thead><tr><th class="num">#</th><th class="lg-item">Ship</th><th class="lg-item">Damage · what to load</th><th class="lg-item">Tank</th><th class="lg-item">Weapons</th></tr></thead>
-      <tbody>${body}</tbody></table></div></section>`;
-}
-
-function _cmbSystemsHtml(rows){
-  const d=CMB.data, paid=((d.bounties||{}).systems)||{};
-  const seg=[["safe","Safest"],["near","Closest"],["busy","Most ratted"]].map(([k,l])=>
-    `<button class="stats-seg-btn cmb-sort ${CMB.sort===k?"active":""}" data-sort="${k}">${l}</button>`).join("");
-  const body=_cmbSortRows(rows).map(r=>{
-    const e=paid[String(r.system_id)];
-    return `<tr><td class="lg-item"><b>${authEsc(r.name)}</b> ${_cmbDest(r)}<div class="lg-dimval mine-sub">${authEsc(r.region)}</div></td>
-      <td class="num">${_cmbSec(r.sec)}</td><td class="num">${r.jumps}</td>
-      <td class="lg-item">${_cmbTier(r)}</td><td class="num">${_cmbNpc(r)}</td>
-      <td class="num">${e?`${_cmbIskH(e)}<div class="lg-dimval mine-sub">${_cmbHours(e.hours)}</div>`:"—"}</td>
-      <td>${_cmbDanger(r.danger)}</td></tr>`;}).join("");
-  return `<section class="stats-card"><div class="stats-card-head"><span class="stats-card-title">${rows.length} system${rows.length===1?"":"s"} within ${d.jumps} jump${d.jumps===1?"":"s"}</span>
-      <div class="stats-seg">${seg}</div></div>
-    <div class="stats-table-wrap"><table class="ledger-table mine-table cmb-systems">
-      <thead><tr><th class="lg-item">System</th><th class="num">Sec</th><th class="num">Jumps</th><th class="lg-item">Sites</th>
-        <th class="num" data-tip="NPCs killed in the last 24h (ESI)">NPC kills</th><th class="num" data-tip="Your bounty income here">Your ISK/h</th><th>Danger</th></tr></thead>
+      <thead><tr><th class="num">#</th><th class="lg-item">Ship</th><th class="lg-item">Class</th><th class="lg-item">Damage</th><th class="lg-item">Tank</th><th class="lg-item">Best fit for them</th></tr></thead>
       <tbody>${body}</tbody></table></div></section>`;
 }
 
@@ -275,33 +312,43 @@ function _cmbPaidHtml(){
 
 function renderCombat(){
   const body=$("#combat-body"); if(!body) return;
+  CMB.efts=[];
   const head=`<div class="stats-head">
       <div class="stats-head-title">Where to rat
-        <span class="stats-head-sub">which pirates near Jita, where, with which of your ships and what to load</span></div>
+        <span class="stats-head-sub">the best-paying pirates near Jita, the site to run, and the ship and fit to bring</span></div>
       <button id="cmb-refresh" class="secondary mine-refresh" ${CMB.loading?"disabled":""}
         data-tip="Check systems, ships, wallets and danger again. EVE's cache times still apply."><span class="mine-refresh-icon" aria-hidden="true">&#8635;</span> ${CMB.loading?"Refreshing…":"Refresh"}</button>
     </div>`;
   if(!AUTH.loggedIn){
-    body.innerHTML=head+`<div class="sum-empty-note">Log in with EVE to see which of your ships suits which pirates, and what ratting pays you.</div>`;
+    body.innerHTML=head+`<div class="sum-empty-note">Log in with EVE to see where your ships earn most ratting, and how to fit them.</div>`;
     return;
   }
   const d=CMB.data;
   if(!d){ body.innerHTML=head+_cmbControls(null)+_cmbLoadNote(); return; }
   const top=head+_cmbControls(d)+_cmbLoadNote()+_cmbStatus(d)+_cmbLegend(d);
-  const note=`<div class="lg-dimval msite-note">Pirates per region from Dotlan's region list; damage and weaknesses from EVE University's NPC damage table.
-      Combat anomalies get tougher (and pay more) from high-sec to low-sec to null; which ones a system has right now isn't published, so check the Probe Scanner in game.
-      Ship scores use the hull and modules as fitted (EVE's own numbers), hardeners on, no skills.</div>`;
+  const note=`<div class="lg-dimval msite-note">Bounties per site from each anomaly's EVE University page; clear times and the hull class a site needs are our estimates, so treat ISK/hour as a ranking, and your wallet's measured rate as the truth.
+      Higher tiers spawn in lower security: the lowest in high-sec, the middle in low-sec, the top (Havens, Sanctums) in null. Which anomalies a system has right now isn't published: check the Probe Scanner in game.
+      Pirates per region from Dotlan; damage and weaknesses from EVE University. Ship scores use the hull and modules as fitted (EVE's own numbers), hardeners on, no skills.</div>`;
   const shown=_cmbShown();
-  const opts=_cmbOptions(shown);
   if(!CMB.faction){
-    body.innerHTML=top+(opts.length?_cmbHeroHtml(opts[0], false)+_cmbOptionsHtml(opts)
+    const plans=_cmbPlans(shown), best=_cmbPlans(shown, "pay")[0];
+    body.innerHTML=top+(plans.length?_cmbHeroHtml(best, false)+_cmbPlacesHtml(plans)
       :`<div class="sum-empty-note">No pirate systems within ${d.jumps} jumps match. Try more jumps, another security band or more danger levels.</div>`)+_cmbPaidHtml()+note;
     return;
   }
-  const o=opts.find(x=>x.k===CMB.faction);
   const f=_cmbFaction(CMB.faction);
-  body.innerHTML=top+(o?_cmbHeroHtml(o, true):`<div class="sum-empty-note">No ${authEsc(f.name)} systems within ${d.jumps} jumps match. They're in ${(f.regions||[]).map(authEsc).join(", ")}.</div>`)
-    +_cmbShipsHtml(CMB.faction)+(o?_cmbSystemsHtml(o.rows):"")+note;
+  const mine=shown.filter(r=>r.faction===CMB.faction);
+  const best=_cmbPlans(mine, "pay")[0];
+  body.innerHTML=top+(best?_cmbHeroHtml(best, true):`<div class="sum-empty-note">No ${authEsc(f.name)} systems within ${d.jumps} jumps match. They're in ${(f.regions||[]).map(authEsc).join(", ")}.</div>`)
+    +_cmbShipsHtml(CMB.faction)+(mine.length?_cmbPlacesHtml(_cmbPlans(mine)):"")+note;
+}
+
+function _cmbCopy(text, btn){
+  const done=()=>{ if(btn){ btn.textContent="Copied"; setTimeout(()=>{ btn.textContent="Copy fit"; }, 1500); } };
+  const fallback=()=>{ const t=document.createElement("textarea"); t.value=text; document.body.appendChild(t); t.select();
+    try{ document.execCommand("copy"); done(); }catch(e){} t.remove(); };
+  if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done).catch(fallback);
+  else fallback();
 }
 
 (function wireCombat(){
@@ -316,6 +363,8 @@ function renderCombat(){
     if(at("#cmb-refresh")){ cmbLoad(); return; }
     const dest=at(".msite-dest");
     if(dest){ e.preventDefault(); e.stopPropagation(); if(typeof msiteSetDest==="function") msiteSetDest(dest, e.shiftKey); return; }
+    const cp=at(".cmb-copy");
+    if(cp){ e.stopPropagation(); const t=CMB.efts[parseInt(cp.dataset.i,10)]; if(t) _cmbCopy(t, cp); return; }
     const lv=at(".cmb-dgf");
     if(lv){ const k=lv.dataset.lv; CMB.danger=CMB.danger.includes(k)?CMB.danger.filter(x=>x!==k):CMB.danger.concat([k]); _cmbSave(); renderCombat(); return; }
     if(at(".cmb-dg-all")){ CMB.danger=[]; _cmbSave(); renderCombat(); return; }

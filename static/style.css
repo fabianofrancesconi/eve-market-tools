@@ -3494,6 +3494,10 @@
   .cmb-dmg-kin { color:#c8c8c8; }
   .cmb-dmg-exp { color:#e0b43c; }
   .cmb-otable tr.cmb-pick { cursor:pointer; }
+  .cmb-fitbox { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:7px 10px; margin:6px 0 4px; }
+  .cmb-refit { margin:4px 0 6px 18px; padding:0; font-size:12px; line-height:1.6; }
+  .cmb-upgrade { margin-top:4px; color:var(--fg); }
+  .cmb-copy { font-size:11px; padding:2px 8px; margin-top:3px; }
   .msite-plan tr.msite-plan-checked td { opacity:.55; }
   .msite-log { display:flex; flex-wrap:wrap; gap:8px; align-items:flex-start; margin:8px 0 10px; }
   .msite-log textarea { flex:1 1 320px; min-height:54px; font:12px monospace; background:var(--bg); color:var(--fg); border:1px solid var(--line2); border-radius:4px; padding:4px 6px; }

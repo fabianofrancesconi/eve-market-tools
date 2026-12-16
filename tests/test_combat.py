@@ -74,6 +74,106 @@ class TestReference:
         assert combat.site_names("angel", "wormhole") == []
 
 
+class TestSites:
+    def test_site_list_best_paying_first(self):
+        null = combat.site_list("guristas", "null")
+        assert [x["name"] for x in null] == ["Guristas Haven", "Guristas Sanctum",
+                                            "Guristas Hub", "Guristas Port"]
+        assert null[0]["isk_h"] == pytest.approx(30e6 * 60 / 22)
+        high = combat.site_list("guristas", "high")
+        assert high[0]["base"] == "Hidden Hideaway" and high[-1]["base"] == "Hideaway"
+        assert {x["name"] for x in combat.site_list("drones", "null")} >= {"Drone Horde"}
+        # every band pays more than the one above it
+        best = [combat.site_list("angel", sp)[0]["isk_h"] for sp in ("high", "low", "null")]
+        assert best == sorted(best)
+
+    def test_ship_class_caps_sites(self):
+        assert combat.ship_class("Frigate") == 1
+        assert combat.ship_class("Cruiser") == 3
+        assert combat.ship_class("Cruiser", 4) == 5          # Vexor Navy Issue, Gila
+        assert combat.ship_class("Combat Battlecruiser", 4) == 5
+        assert combat.ship_class("Heavy Assault Cruiser", 2) == 5
+        assert combat.ship_class("Battleship") == 5
+        assert combat.ship_class("Mystery") == 3
+        null = combat.site_list("guristas", "null")
+        assert combat.best_site(null, 3) is None             # a T1 cruiser can't run null sites
+        assert combat.best_site(null, 4)["base"] == "Port"
+        assert combat.best_site(null, 5)["base"] == "Haven"
+
+    def test_weak_tank_steps_class_down(self):
+        bare = {"weapons": [TestScore.LML], "drones": [], "tank": None,
+                "profile": combat.tank_profile(CARACAL, []), "hull_group": "Battleship"}
+        v = combat.score_ship(bare, "guristas")
+        assert v["tank"]["grade"] == "weak" and v["class"] == 4 and v["factor"] == 1.0
+
+
+EXP_RIG = {"explosiveDamageResistanceBonus": -30.0}
+THERM_RIG = {"thermalDamageResistanceBonus": -30.0}
+
+
+class TestRefit:
+    def test_single_resist(self):
+        assert combat.single_resist("Rig Shield", KIN_RIG) == "kin"
+        assert combat.single_resist("Shield Hardener", MSH) is None
+        assert combat.single_resist("Damage Control", DCU) is None
+
+    def test_variants_from_the_name(self):
+        v = combat.resist_variants("Medium Kinetic Shield Reinforcer I")
+        assert v["exp"] == "Medium Explosive Shield Reinforcer I"
+        assert combat.resist_variants("Medium Anti-Kinetic Pump I")["em"] == "Medium Anti-EM Pump I"
+        assert combat.resist_variants("Multispectrum Shield Hardener II") == {}
+        d = combat.drone_variants("Hammerhead II")
+        assert d == {"em": "Infiltrator II", "therm": "Hammerhead II", "kin": "Vespa II",
+                     "exp": "Valkyrie II"}
+        assert combat.drone_variants("Federation Navy Hobgoblin")["kin"] == "Federation Navy Hornet"
+        assert combat.drone_variants("Mining Drone I") == {}
+
+    def test_refit_swaps_to_their_damage(self):
+        units = [{"name": "Multispectrum Shield Hardener II", "group": "Shield Hardener", "attrs": MSH},
+                 {"name": "Medium Kinetic Shield Reinforcer I", "group": "Rig Shield", "attrs": KIN_RIG},
+                 {"name": "Medium Kinetic Shield Reinforcer I", "group": "Rig Shield", "attrs": KIN_RIG}]
+        variants = {"Medium Kinetic Shield Reinforcer I": combat.resist_variants(
+            "Medium Kinetic Shield Reinforcer I")}
+        dogma = {"Medium Explosive Shield Reinforcer I": EXP_RIG,
+                 "Medium Thermal Shield Reinforcer I": THERM_RIG}
+        angels = combat.FACTIONS["angel"]["deals"]
+        r = combat.refit(CARACAL, units, "shield", angels, variants, dogma)
+        # Angels deal mostly explosive: one rig moves to explosive; the Caracal's
+        # base 50% explosive and stacking make the second kinetic rig worth keeping
+        assert {"from": "Medium Kinetic Shield Reinforcer I",
+                "to": "Medium Explosive Shield Reinforcer I"} in \
+            [{k: x[k] for k in ("from", "to")} for x in r["swaps"]]
+        assert r["ehp_after"] > r["ehp_before"] and r["resist_after"] > r["resist_before"]
+        assert r["units"][0]["name"] == "Multispectrum Shield Hardener II"
+        # Guristas deal kinetic: nothing to change
+        g = combat.refit(CARACAL, units, "shield", combat.FACTIONS["guristas"]["deals"],
+                         variants, dogma)
+        assert g["swaps"] == [] and g["ehp_after"] == pytest.approx(g["ehp_before"])
+
+    def test_drone_swaps(self):
+        hob = [{"name": "Hobgoblin II", "type": "therm", "count": 5}]
+        assert combat.drone_swaps(hob, ["kin", "therm"], {"Hornet II"}) == \
+            [{"from": "Hobgoblin II", "to": "Hornet II", "count": 5}]
+        assert combat.drone_swaps(hob, ["kin", "therm"], set()) == []       # unknown name
+        assert combat.drone_swaps(hob, ["therm", "em"], {"Acolyte II"}) == []  # already right
+
+    def test_eft(self):
+        slots = {"HiSlot": [("Light Missile Launcher II", "Missile Launcher Light", 2),
+                            ("Scourge Light Missile", "Light Missile", 40)],
+                 "MedSlot": [("Multispectrum Shield Hardener II", "Shield Hardener", 1)],
+                 "LoSlot": [("Damage Control II", "Damage Control", 1)],
+                 "RigSlot": [("Medium Kinetic Shield Reinforcer I", "Rig Shield", 2)],
+                 "DroneBay": [("Hobgoblin I", "Combat Drone", 5)]}
+        out = combat.eft("Caracal", "Kate", slots,
+                         [{"from": "Medium Kinetic Shield Reinforcer I",
+                           "to": "Medium Explosive Shield Reinforcer I", "count": 1}],
+                         [{"from": "Hobgoblin I", "to": "Warrior I", "count": 5}])
+        assert out == ("[Caracal, Kate]\nDamage Control II\n\nMultispectrum Shield Hardener II\n\n"
+                       "Light Missile Launcher II\nLight Missile Launcher II\n\n"
+                       "Medium Explosive Shield Reinforcer I\nMedium Kinetic Shield Reinforcer I\n\n\n"
+                       "Warrior I x5\n")
+
+
 class TestWeapons:
     def test_weapon_types(self):
         assert combat.weapon_types("Missile Launcher Heavy") == {"em", "therm", "kin", "exp"}
@@ -164,7 +264,7 @@ class TestWhere:
         assert set(by) == {"Jita", "Alpha", "Lowly", "Nully"}     # no rats in "Genesis-not"
         assert by["Alpha"]["faction"] == "guristas" and by["Alpha"]["npc_24h"] == 120
         assert by["Lowly"]["faction"] == "serpentis" and by["Lowly"]["tier"] == 2
-        assert by["Nully"]["sites"][0] == "Blood Port" and by["Nully"]["danger"]["level"]
+        assert by["Nully"]["sites"][0]["name"] == "Blood Haven" and by["Nully"]["danger"]["level"]
         only = combat.find_rat_systems(WORLD, dist, {"high"}, faction="guristas")
         assert {r["name"] for r in only} == {"Jita", "Alpha"}
 
@@ -237,7 +337,8 @@ TYPES = {
     32880: {"name": "Venture", "group_name": "Frigate"},
     483: {"name": "Miner I", "group_name": "Mining Laser"},
 }
-DOGMA = {621: CARACAL, 2281: MSH, 31742: KIN_RIG, 2454: HOBGOBLIN, 626: {}}
+DOGMA = {621: CARACAL, 2281: MSH, 31742: KIN_RIG, 2454: HOBGOBLIN, 626: {"metaGroupID": 1},
+         31750: EXP_RIG, 2464: {"kineticDamage": 10.0}}
 
 
 def test_fits_in_assets():
@@ -278,6 +379,9 @@ def glue(monkeypatch, tmp_path):
     monkeypatch.setattr(lp_web.sso_core, "fetch_asset_names", names)
     monkeypatch.setattr(lp_web.mining, "resolve_type_info", lambda ids, *a: TYPES)
     monkeypatch.setattr(lp_web, "_combat_dogma", lambda ids: DOGMA)
+    monkeypatch.setattr(lp_web, "_combat_type_ids", lambda names: {
+        n: i for n, i in {"Medium Explosive Shield Reinforcer I": 31750,
+                          "Hornet I": 2464}.items() if n in names})
     monkeypatch.setattr(lp_web, "resolve_station_names", lambda ids, *a, **k: {STATION: "Jita IV - Moon 4"})
     t0 = time.time() - 3600
     iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))  # noqa: E731
@@ -317,6 +421,23 @@ def test_combat_endpoint(glue):
     assert kate["vs"]["guristas"]["damage"]["type"] == "kin"
     assert kate["vs"]["guristas"]["tank"]["grade"] == "good"
     assert kate["resists"]["shield"]["kin"] > 0.7 and "profile" not in kate
+    assert "_units" not in kate and "_fit" not in kate and kate["vs"]["guristas"]["class"] == 3
+    # the best fit against Angels: the kinetic rig becomes explosive
+    rf = kate["vs"]["angel"]["refit"]
+    assert rf["swaps"] == [{"from": "Medium Kinetic Shield Reinforcer I",
+                            "to": "Medium Explosive Shield Reinforcer I", "count": 1}]
+    assert rf["resist_after"] > rf["resist_before"]
+    assert rf["eft"].startswith("[Caracal, Kinetic Kate]\n") and "Explosive Shield Reinforcer" in rf["eft"]
+    assert "Scourge" not in rf["eft"]                                # loaded charges left out
+    assert kate["vs"]["guristas"]["refit"]["swaps"] == []
+    vex = next(s for s in out["fleet"] if s["hull"] == "Vexor")
+    assert vex["vs"]["guristas"]["refit"]["drones"] == [
+        {"from": "Hobgoblin I", "to": "Hornet I", "count": 5}]
+    assert "Hornet I x5" in vex["vs"]["guristas"]["refit"]["eft"]
+    # combat has no "AFK-safe"
+    assert {l["key"]: l["label"] for l in out["levels"]}["afk"] == "Quiet"
+    assert all(r["danger"]["label"] != "AFK-safe" for r in out["rows"])
+    assert out["classes"][5].startswith("a T2")
     b = out["bounties"]
     assert b["systems"][str(A)]["isk"] == 8e6 and b["systems"][str(A)]["faction"] == "guristas"
     assert b["factions"]["guristas"]["isk_h"] == pytest.approx(8e6 / (40 / 60))
@@ -361,67 +482,109 @@ const setTimeout = () => 0, clearTimeout = () => {};
 
 CHECKS = """
 const lvl = (level, score) => ({level, score, label:level, reasons:["r"]});
-const F = {guristas:{name:"Guristas Pirates", deals:{kin:79, therm:18}, weak:["kin","therm"], ewar:"ECM", regions:["The Forge"]},
-           serpentis:{name:"Serpentis", deals:{therm:55, kin:45}, weak:["kin","therm"], ewar:"damps", regions:["Placid"]},
-           angel:{name:"Angel Cartel", deals:{exp:62, kin:22}, weak:["exp","kin"], regions:["Heimatar"]}};
-const row = (system_id, name, faction, space, jumps, danger, npc) => ({system_id, name, region:"R", faction, sec:space==="high"?0.7:0.3,
-  space, jumps, tier:space==="high"?1:2, sites:[`${faction} Hideaway`], npc_24h:npc, danger});
-const vs = (dg, dt, tg, score) => ({damage:{grade:dg, type:dt, note:"n", advice:dt?["Launcher: Scourge missiles"]:[]},
-  tank:{grade:tg, layer:"shield", resist:0.7, ehp:12000, fitted:true}, score});
+const F = {guristas:{name:"Guristas Pirates", short:"Guristas", deals:{kin:79, therm:18}, weak:["kin","therm"], ewar:"ECM", regions:["The Forge"]},
+           serpentis:{name:"Serpentis", short:"Serpentis", deals:{therm:55, kin:45}, weak:["kin","therm"], ewar:"damps", regions:["Placid"]},
+           blood:{name:"Blood Raiders", short:"Blood Raiders", deals:{em:50, therm:48}, weak:["em","therm"], regions:["Delve"]}};
+const site = (name, bounty, mins, needs) => ({name, bounty, mins, needs, isk_h:bounty*60/mins});
+const SITES = {high:[site("X Hidden Hideaway",5e5,10,3), site("X Refuge",15e4,8,2), site("X Hideaway",35e3,5,1)],
+               low:[site("X Rally Point",3e6,18,4), site("X Den",4e5,12,3)],
+               null:[site("X Haven",30e6,22,5), site("X Port",6e6,15,4)]};
+const row = (system_id, name, faction, space, jumps, danger, npc) => ({system_id, name, region:"R", faction,
+  sec:space==="high"?0.7:space==="low"?0.3:-0.2, space, jumps, sites:SITES[space], npc_24h:npc, danger});
+const vs = (cls, dg, dt, tg, score, refit) => ({class:cls, factor:{good:1, ok:0.85, weak:0.7}[dg],
+  damage:{grade:dg, type:dt, note:"n", advice:dt?["Launcher: Scourge missiles"]:[]},
+  tank:{grade:tg, layer:"shield", resist:0.7, ehp:12000, fitted:true}, score,
+  refit:refit||{swaps:[], drones:[], eft:"[Caracal, Kate]\\n"}});
 const kate = {name:"Kinetic Kate", hull:"Caracal", character_name:"fr4nz", place:"Jita IV", weapons:[{name:"Launcher", count:5}], drones:[],
-  resists:{shield:{em:.5, therm:.6, kin:.8, exp:.8}}, vs:{guristas:vs("good","kin","good",6.2), serpentis:vs("good","kin","good",6.1), angel:vs("ok","kin","ok",3)}};
-const lasers = {name:null, hull:"Punisher", character_name:"fr4nz", place:"Jita IV", weapons:[{name:"Laser", count:3}], drones:[],
-  vs:{guristas:vs("weak",null,"weak",0.1), serpentis:vs("weak",null,"weak",0.1), angel:vs("weak",null,"weak",0.1)}};
-CMB.data = {origin:{name:"Jita"}, jumps:5, factions:F, damage_names:{em:"EM", therm:"Thermal", kin:"Kinetic", exp:"Explosive"},
-  tiers:{high:{label:"Lowest-tier anomalies"}, low:{label:"Mid-tier anomalies"}},
-  levels:[{key:"low",label:"Low risk"},{key:"danger",label:"Dangerous"}],
-  rows:[row(1,"Alpha","guristas","high",1,lvl("low",20),300), row(2,"Busy","guristas","high",3,lvl("low",22),900),
-        row(3,"Lowly","serpentis","low",4,lvl("danger",60),50), row(4,"Hot","angel","low",8,lvl("danger",62),0)],
-  fleet:[lasers, kate], fleet_known:true,
-  bounties:{systems:{"3":{isk:9e6, hours:1, isk_h:9e6, last:1797000000, name:"Lowly", faction:"serpentis"}},
-            factions:{serpentis:{isk:9e6, hours:1, isk_h:9e6, systems:1}}, ess:0, ticks:3},
+  resists:{shield:{em:.5, therm:.6, kin:.8, exp:.8}},
+  vs:{guristas:vs(3,"good","kin","good",6.2), serpentis:vs(3,"good","kin","good",6.1),
+      blood:vs(3,"ok","therm","ok",3,{swaps:[{from:"Kin Rig", to:"EM Rig", count:1}], drones:[], resist_before:.3, resist_after:.45,
+        ehp_before:9000, ehp_after:11000, eft:"[Caracal, Kate]\\nEM Rig\\n"})}};
+const bs = {name:null, hull:"Raven", character_name:"fr4nz", place:"Jita IV", weapons:[{name:"Torps", count:6}], drones:[],
+  vs:{guristas:vs(5,"good","kin","good",7), serpentis:vs(5,"good","kin","good",7), blood:vs(5,"ok","therm","ok",4)}};
+CMB.data = {origin:{name:"Jita"}, jumps:9, factions:F, damage_names:{em:"EM", therm:"Thermal", kin:"Kinetic", exp:"Explosive"},
+  classes:{1:"a frigate",2:"a destroyer",3:"a cruiser",4:"a battlecruiser",5:"a T2, T3 or faction cruiser, or a battleship"},
+  levels:[{key:"afk",label:"Quiet"},{key:"low",label:"Low risk"},{key:"danger",label:"Dangerous"}],
+  rows:[row(1,"Alpha","guristas","high",1,lvl("afk",5),300), row(2,"Busy","guristas","high",3,lvl("low",22),900),
+        row(3,"Lowly","serpentis","low",4,lvl("danger",60),50), row(4,"Nully","blood","null",8,lvl("danger",62),400)],
+  fleet:[kate], fleet_known:true,
+  bounties:{systems:{"1":{isk:9e6, hours:1.5, isk_h:6e6, last:1797000000, name:"Alpha", faction:"guristas"}},
+            factions:{}, ess:0, ticks:3},
   zkill:{pending:0}, stats_hours:24};
 
-// Options: measured ISK/h first (Serpentis), then by best ship and safety.
-const opts = _cmbOptions(_cmbShown());
-assert.deepEqual(opts.map(o=>o.k), ["serpentis", "guristas", "angel"]);
-// Guristas' place: same danger band, the busier system wins.
-assert.equal(opts.find(o=>o.k==="guristas").best.name, "Busy");
-assert.equal(opts[0].ship.hull, "Caracal");
+// With only a cruiser: null's Haven is out of reach (Port needs a battlecruiser),
+// high-sec's Hidden Hideaway (3M/h) beats low-sec's Den (2M/h), and Alpha's
+// measured 6M/h beats both.
+let plans = _cmbPlans(_cmbShown());
+assert.deepEqual(plans.map(p=>p.r.name), ["Alpha", "Busy", "Lowly", "Nully"]);
+assert.equal(plans[0].measured, 6e6);
+assert.equal(plans[1].site.name, "X Hidden Hideaway");
+assert.equal(plans[2].site.name, "X Den");
+assert.equal(plans[2].est, 4e5*60/12);
+assert.equal(plans[3].ship, null);                       // nothing of yours runs null sites
+assert.equal(plans[3].top.name, "X Haven");
 
 renderCombat();
 let h = body.innerHTML;
-assert.match(h, /Rat <b>Serpentis<\\/b> in <b>Lowly<\\/b> with <b>Kinetic Kate \\(Caracal\\)<\\/b>/);
-assert.match(h, /Pirates in range/);
+assert.match(h, /Run <b>X Hidden Hideaway<\\/b> in <b>Alpha<\\/b> with <b>Kinetic Kate \\(Caracal\\)<\\/b>/);
+assert.match(h, /Where to rat/);
 assert.match(h, /What ratting paid you/);
-assert.match(h, /Load: Launcher: Scourge missiles/);
+assert.match(h, /load Launcher: Scourge missiles/);
+assert.match(h, /Copy fit/);
+assert.ok(!/AFK/.test(h));
+assert.match(h, /Quiet/);
 
-// The danger filter: only Low risk systems, so Serpentis and Angels drop out.
-CMB.danger = ["low"];
-assert.deepEqual(_cmbOptions(_cmbShown()).map(o=>o.k), ["guristas"]);
-CMB.danger = [];
+// With a battleship, null-sec Havens are the most lucrative.
+CMB.data.fleet = [kate, bs];
+plans = _cmbPlans(_cmbShown());
+assert.equal(plans[0].r.name, "Nully");
+assert.equal(plans[0].ship.hull, "Raven");
+assert.equal(plans[0].site.name, "X Haven");
+assert.equal(plans[0].est, 30e6*60/22*0.85);             // OK damage: can't hit EM
+renderCombat();
+assert.match(body.innerHTML, /Run <b>X Haven<\\/b> in <b>Nully<\\/b> with <b>Raven<\\/b>/);
 
-// A faction's page: ships best first, then its systems.
-CMB.faction = "guristas";
+// The cruiser alone in null: the hero offers the upgrade.
+CMB.data.fleet = [kate];
+CMB.faction = "blood";
 renderCombat();
 h = body.innerHTML;
-assert.match(h, /Your ships against Guristas Pirates/);
-assert.ok(h.indexOf("Kinetic Kate") < h.indexOf("Punisher"));
-assert.match(h, /2 systems within 5 jumps/);
+assert.match(h, /None of your ships can run sites here/);
+assert.match(h, /With a T2, T3 or faction cruiser, or a battleship you could run <b>X Haven<\\/b>/);
+assert.match(h, /Your ships against Blood Raiders/);
+assert.match(h, /swap 1× Kin Rig → <b>EM Rig<\\/b>/);
+assert.match(h, /30% → <b>45%<\\/b>/);
+assert.ok(CMB.efts.includes("[Caracal, Kate]\\nEM Rig\\n"));
+
+// Sorting the places.
+CMB.faction = "";
 CMB.sort = "near";
-assert.deepEqual(_cmbSortRows(opts.find(o=>o.k==="guristas").rows).map(r=>r.name), ["Alpha", "Busy"]);
+assert.deepEqual(_cmbPlans(_cmbShown()).map(p=>p.r.name), ["Alpha", "Busy", "Lowly", "Nully"]);
+CMB.sort = "busy";
+assert.equal(_cmbPlans(_cmbShown())[0].r.name, "Busy");
+CMB.sort = "pay";
+
+// The danger filter: only Quiet systems.
+CMB.danger = ["afk"];
+assert.deepEqual(_cmbShown().map(r=>r.name), ["Alpha"]);
+CMB.danger = [];
+
+// No ships known: rank by what the place could pay.
+CMB.data.fleet_known = false; CMB.data.fleet = []; CMB.data.bounties.systems = {};
+assert.equal(_cmbPlans(_cmbShown())[0].r.name, "Nully");
+CMB.data.fleet_known = true;
 
 // A faction with no systems in range still says where they are.
-CMB.faction = "blood";
-CMB.data.factions.blood = {name:"Blood Raiders", deals:{em:50, therm:48}, weak:["em","therm"], regions:["Delve"]};
-kate.vs.blood = vs("ok","therm","ok",3);
+CMB.faction = "angel";
+CMB.data.factions.angel = {name:"Angel Cartel", deals:{exp:62, kin:22}, weak:["exp","kin"], regions:["Heimatar"]};
 renderCombat();
-assert.match(body.innerHTML, /No Blood Raiders systems within 5 jumps match. They're in Delve/);
+assert.match(body.innerHTML, /No Angel Cartel systems within 9 jumps match. They're in Heimatar/);
 
 // Stored settings.
 cmbApplyStored({faction:"angel", jumps:7, spaces:["low"], danger:["low","bogus"], sort:"busy"});
 assert.equal(CMB.faction, "angel"); assert.equal(CMB.jumps, 7);
 assert.deepEqual(CMB.spaces, ["low"]); assert.deepEqual(CMB.danger, ["low"]); assert.equal(CMB.sort, "busy");
+cmbApplyStored({sort:"bogus"}); assert.equal(CMB.sort, "busy");
 
 // Logged out: a note, no data needed.
 AUTH.loggedIn = false; renderCombat();

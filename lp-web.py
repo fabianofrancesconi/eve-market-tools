@@ -12,7 +12,7 @@ Three apps in one local server:
     python lp-web.py            # opens http://localhost:8765
     python lp-web.py --port 9000 --no-browser
 """
-__version__ = "1.169.4"
+__version__ = "1.169.5"
 
 import argparse
 import base64
@@ -6325,6 +6325,14 @@ def do_ind_scan(q, emit=None):
         product_ids = {r["product_id"] for r in scored}
         daily = fetch_history_volumes(product_ids, region_id, SESSION, CACHE_DIR,
                                       workers=IND_FILL_WORKERS)
+        # Same history cache (no extra ESI calls): value a troll-priced ask at
+        # what the market actually pays — these outliers are exactly what tops
+        # the ISK/hr ranking, so the head is where it matters most.
+        highs = fetch_history_highs(product_ids, region_id, SESSION, CACHE_DIR,
+                                    workers=IND_FILL_WORKERS)
+        for r in scored:
+            ind_core.apply_ask_cap(r, ind_core.list_price_cap(
+                r.get("ask"), highs.get(r["product_id"])))
         for r in scored:
             dv = daily.get(r["product_id"])
             r["daily_vol"] = dv
@@ -6387,7 +6395,11 @@ def do_ind_liquidity(q):
     live = fetch_prices_esi(set(type_ids), SESSION, station_id=station_id,
                             region_id=region_id, cache_dir=CACHE_DIR,
                             refresh=refresh, workers=IND_FILL_WORKERS)
-    return {"liquidity": {str(tid): ind_core.liquidity_entry(daily.get(tid), live.get(tid))
+    # Same history cache as the volumes above — no extra ESI calls.
+    highs = fetch_history_highs(set(type_ids), region_id, SESSION, CACHE_DIR,
+                                workers=IND_FILL_WORKERS)
+    return {"liquidity": {str(tid): ind_core.liquidity_entry(daily.get(tid), live.get(tid),
+                                                             highs.get(tid))
                           for tid in type_ids}}
 
 
@@ -6465,7 +6477,10 @@ class _IndFillJob:
                 live = fetch_prices_esi(chunk, SESSION, station_id=self.station_id,
                                         region_id=region_id, cache_dir=CACHE_DIR,
                                         workers=IND_FILL_WORKERS)
-                return {pid: ind_core.liquidity_entry(daily.get(pid), live.get(pid))
+                highs = fetch_history_highs(chunk, region_id, SESSION, CACHE_DIR,
+                                            workers=IND_FILL_WORKERS)
+                return {pid: ind_core.liquidity_entry(daily.get(pid), live.get(pid),
+                                                      highs.get(pid))
                         for pid in chunk}
             except Exception as e:  # noqa: BLE001
                 print(f"[ind-fill] round failed (attempt {attempt + 1}): "
@@ -6648,7 +6663,26 @@ def do_ind_detail(q):
                          "region": REGION_NAMES.get(region_id, f"region {region_id}")}
     volumes = resolve_volumes(type_ids, SESSION, CACHE_DIR)
     names = resolve_names(type_ids, SESSION, CACHE_DIR)
+    # Realistic price ceiling: the 30-day median of the daily HIGH — the most the
+    # market actually paid on a typical day (shares the history cache, no extra
+    # ESI call). A lowest ask far above it is a lone aspirational listing, not a
+    # price you'll get: value "List & wait" at the ceiling instead (the live ask
+    # is kept as ask_live for display). Optional: an ESI hiccup leaves no ceiling.
+    pid = bp["product_id"]
+    try:
+        hist_high = fetch_history_highs([pid], region_id, SESSION, CACHE_DIR).get(pid)
+    except requests.RequestException as e:
+        print(f"[ind] history highs for {pid} failed: {type(e).__name__}: {e}",
+              file=sys.stderr)
+        hist_high = None
+    live_ask = (prices.get(pid) or {}).get("sell_min")
+    ask_cap = ind_core.list_price_cap(live_ask, hist_high)
+    if ask_cap is not None:
+        prices = {**prices, pid: {**prices[pid], "sell_min": ask_cap}}
     detail = ind_core.build_industry_detail(bp, prices, names, volumes, params)
+    detail["hist_high"] = hist_high
+    detail["ask_live"] = live_ask if ask_cap is not None else None
+    detail["ask_capped"] = ask_cap is not None
     detail["product"]["tech_level"] = bp.get("tech_level")
     detail["station_id"] = station_id
     detail["station_name"] = TRADE_HUBS[station_id]["name"]
@@ -6682,21 +6716,6 @@ def do_ind_detail(q):
                                SESSION, CACHE_DIR).get(bp["product_id"])
     detail["daily_units"] = dv
     detail["tradeability"] = ind_core.tradeability(dv)
-    # Realistic price ceiling: the 30-day median of the daily HIGH — the most the
-    # market actually paid on a typical day. Shares the history cache above (no
-    # extra ESI call). The client compares the optimistic list price (lowest ask,
-    # which may be an aspirational relist) against this and flags a list price the
-    # market has essentially never paid.
-    # Both enrichments below are optional: if ESI hiccups, the detail still
-    # loads (no ceiling flag, no instant-sell gate) rather than failing whole.
-    try:
-        detail["hist_high"] = fetch_history_highs(
-            [bp["product_id"]], TRADE_HUBS[station_id]["region_id"],
-            SESSION, CACHE_DIR).get(bp["product_id"])
-    except requests.RequestException as e:
-        print(f"[ind] history highs for {bp['product_id']} failed: {type(e).__name__}: {e}",
-              file=sys.stderr)
-        detail["hist_high"] = None
     detail["esi_prices"] = refresh_prices
     # Live buy-order book for the product so the client can value an instant
     # ("dump now") sale HONESTLY for the current batch size: each buy order carries

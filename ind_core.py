@@ -717,11 +717,66 @@ def apply_live_depth(r, e):
         r["isk_per_hour_best"] = r.get("isk_per_hour_patient")
 
 
+# A live ask this far above the 30-day median daily HIGH isn't a price the market
+# pays — it's a lone aspirational/troll listing (e.g. 7 Burst Jammers at 25M over
+# a ~50K market). Listing "at the ask" there is fiction, so the patient sell is
+# valued at the median high instead: the most the market genuinely pays on a
+# typical day. Between 1.05x and this factor the ask stands (the detail panel
+# still warns) — a market drifting up shouldn't be clipped.
+ASK_OUTLIER_FACTOR = 1.5
+
+
+def list_price_cap(ask, hist_high, factor=ASK_OUTLIER_FACTOR):
+    """The price to value a patient (list) sale at instead of ``ask`` when the ask
+    is an outlier above the 30-day median daily high — else None (ask stands)."""
+    if ask and hist_high and hist_high > 0 and ask > hist_high * factor:
+        return hist_high
+    return None
+
+
+def apply_ask_cap(r, cap):
+    """Re-value a scan row's patient (list) figures at ``cap`` instead of its
+    outlier ask (see list_price_cap). Revenue is linear in the ask, so the patient
+    profit moves by out_qty × (cap − ask) × the row's own fee factor; margin,
+    ISK/hr, batch profit, payback and the *_best figures follow. The live ask is
+    kept as ``ask_live``. Idempotent: a row already at/below ``cap`` is untouched."""
+    ask = r.get("ask")
+    if cap is None or not ask or cap >= ask:
+        return
+    out_qty = r.get("out_qty") or 1
+    runs = r.get("runs") or 1
+    cost = r.get("total_cost") or 0.0
+    prof = r.get("profit_patient")
+    if prof is not None:
+        fee_factor = (prof + cost) / (out_qty * ask)      # 1 − tax − broker (+relists)
+        delta = out_qty * (cap - ask) * fee_factor
+        prof = prof + delta
+        r["profit_patient"] = prof
+        if r.get("total_profit_patient") is not None:
+            r["total_profit_patient"] = r["total_profit_patient"] + delta * runs
+        r["margin_patient"] = (prof / cost) if cost > 0 else None
+        bt = r.get("build_time")
+        r["isk_per_hour_patient"] = (prof / (bt / 3600.0)) if bt else None
+        bp = r.get("bp_price")
+        r["payback_runs_patient"] = (math.ceil(bp / prof) if (bp and prof > 0) else None)
+    best = _best(r.get("profit_patient"), r.get("profit_instant"))
+    r["profit_best"] = best
+    r["margin_best"] = (best / cost) if (best is not None and cost > 0) else None
+    bt = r.get("build_time")
+    r["isk_per_hour_best"] = (best / (bt / 3600.0)) if (best is not None and bt) else None
+    bp = r.get("bp_price")
+    r["payback_runs"] = (math.ceil(bp / best) if (bp and best and best > 0) else None)
+    r["ask_live"] = ask
+    r["ask"] = cap
+    r["ask_capped"] = True
+
+
 def apply_liquidity(r, e):
     """Patch one scan row with a tradeability-fill entry `e` (see
     liquidity_entry) — or mark it done with no data when `e` is None — so the
     saved scan carries the result and a reload shows it."""
     if e is not None:
+        apply_ask_cap(r, list_price_cap(r.get("ask"), e.get("hist_high")))
         dv = e.get("daily_vol")
         r["daily_vol"] = dv
         r["days_to_sell"] = ((r.get("out_qty") or 1) * (r.get("runs") or 1) / dv) if dv else None
@@ -734,12 +789,14 @@ def apply_liquidity(r, e):
     r["liq_loaded"] = True
 
 
-def liquidity_entry(daily_vol, live):
-    """The per-product payload a tradeability fill produces from its two market
-    reads: ~30d median daily volume and the live book summary."""
+def liquidity_entry(daily_vol, live, hist_high=None):
+    """The per-product payload a tradeability fill produces from its market
+    reads: ~30d median daily volume, the live book summary, and the 30-day median
+    daily high (the realistic list-price ceiling; see list_price_cap)."""
     live = live or {}
     return {
         "daily_vol": daily_vol,
+        "hist_high": hist_high,
         "tradeability": tradeability(daily_vol),
         "buy_volume": live.get("buy_volume"),
         "sell_volume": live.get("sell_volume"),

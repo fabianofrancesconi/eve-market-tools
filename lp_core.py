@@ -687,14 +687,15 @@ def fetch_history_prices(type_ids, region_id, session, cache_dir, refresh=False)
                                   _median_daily_avg_price, refresh)
 
 
-def fetch_history_highs(type_ids, region_id, session, cache_dir, refresh=False):
+def fetch_history_highs(type_ids, region_id, session, cache_dir, refresh=False,
+                        workers=1):
     """type_id -> median daily HIGH traded price (last HISTORY_DAYS) in
     `region_id` — a realistic price ceiling (the most the market actually pays),
     for sanity-checking an optimistic list price. None for a type with no recorded
     history or on fetch failure. Reuses the same cache files as the other history
     fetches, so it costs no extra ESI calls."""
     return _fetch_history_summary(type_ids, region_id, session, cache_dir,
-                                  _median_daily_high_price, refresh)
+                                  _median_daily_high_price, refresh, workers)
 
 
 def fetch_history_series(type_ids, region_id, session, cache_dir, refresh=False):

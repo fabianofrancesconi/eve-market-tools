@@ -134,7 +134,7 @@ function _cmbShipsVs(k){
     .sort((a,b)=>(b.vs[k].class||0)-(a.vs[k].class||0) || b.vs[k].score-a.vs[k].score || (a.name||a.hull).localeCompare(b.name||b.hull));
 }
 function _cmbEarn(p){
-  if(p.measured!=null) return `<b>${fmtISK(p.measured)}</b><div class="lg-dimval mine-sub" data-tip="Measured from your wallet's bounty payouts here">yours, ${_cmbHours(p.paid.hours)}</div>`;
+  if(p.measured!=null) return `<b>${fmtISK(p.measured)}</b><div class="lg-dimval mine-sub" data-tip="Measured: your wallet's bounty payouts here${p.paid.loot?`, plus ${fmtISK(p.paid.loot)} of loot`:""}">yours, ${_cmbHours(p.paid.hours)}</div>`;
   if(p.est==null) return `<span class="lg-dimval">—</span>`;
   return `<b data-tip="Estimate: the site's bounty over its clear time${p.ship&&p.ship.vs[p.k].factor<1?", less because your ship can't hit their main weakness":""}. Loot and salvage on top.">~${fmtISK(p.est)}</b>`;
 }
@@ -157,7 +157,7 @@ function _cmbControls(d){
 function _cmbStatus(d){
   const bits=[];
   const b=d.bounties||{};
-  bits.push(b.ticks?`${fmtNum(b.ticks)} bounty payout${b.ticks===1?"":"s"} in your wallets over the last 90 days`
+  bits.push(b.ticks?`${fmtNum(b.ticks)} bounty payout${b.ticks===1?"":"s"} in your wallets over the last 90 days${b.loot?`, ${fmtISK(b.loot)} of loot`:""}`
     :"No bounty payouts in your wallets yet: estimates until you've ratted (EVE keeps 30 days of wallet history)");
   if(!d.fleet_known) bits.push(`<span class="msite-warn">Your ships can't be read: log in again with the assets permission</span>`);
   const z=d.zkill||{};
@@ -234,7 +234,7 @@ function _cmbHeroHtml(p, detail){
     ${!s&&_cmbHasFleet()?`<div class="msite-warn msite-hero-note">None of your ships can run sites here.</div>`:""}
     ${_cmbUpgrade(p)}
     <div class="msite-facts">
-      ${fact("ISK / hour", earn, p.measured!=null?`yours here, over ${_cmbHours(p.paid.hours)}`:"estimate, bounties only", "Bounty per site (EVE University) over our clear-time estimate; your wallet's measured rate replaces it once you've ratted here an hour. Loot, salvage and ESS payouts are on top")}
+      ${fact("ISK / hour", earn, p.measured!=null?`yours here, bounties${p.paid.loot?" + loot":""}, over ${_cmbHours(p.paid.hours)}`:"estimate, bounties only", "Bounty per site (EVE University) over our clear-time estimate; what you measured (wallet bounties plus loot from your cargo holds) replaces it once you've ratted here an hour. ESS payouts are on top")}
       ${fact("Per site", p.site?fmtISK(p.site.bounty):"—", p.site?`~${p.site.mins} min with the warp`:"", "Bounties for the full site, EVE University")}
       ${fact("Shoot them with", _cmbWeak(f), "their weakness, best first", "EVE University's NPC damage table")}
       ${fact("They deal", _cmbDeals(f), f.ewar?`e-war: ${authEsc(f.ewar)}`:"", "Fit resists for these")}
@@ -301,13 +301,18 @@ function _cmbPaidHtml(){
   const rows=Object.entries(b.systems||{}).map(([sid,e])=>({sid, ...e})).sort((a,b)=>b.isk-a.isk);
   if(!rows.length) return "";
   const body=rows.map(e=>`<tr><td class="lg-item"><b>${authEsc(e.name||e.sid)}</b><div class="lg-dimval mine-sub">${authEsc(_cmbFaction(e.faction).name||"")}</div></td>
-      <td class="num">${fmtISK(e.isk)}</td><td class="num">${_cmbHours(e.hours)}</td><td class="num"><b>${_cmbIskH(e)}</b></td>
-      <td class="num lg-dimval">${new Date(e.last*1000).toLocaleDateString()}</td></tr>`).join("");
+      <td class="num">${fmtISK(e.bounty!=null?e.bounty:e.isk)}</td><td class="num">${e.loot?fmtISK(e.loot):"—"}</td>
+      <td class="num">${e.hours?_cmbHours(e.hours):"—"}</td><td class="num"><b>${_cmbIskH(e)}</b></td>
+      <td class="num lg-dimval">${e.last?new Date(e.last*1000).toLocaleDateString():"—"}</td></tr>`).join("");
+  const items=(b.loot_items||[]).slice(0, 12);
+  const lootNote=items.length?`<div class="lg-dimval msite-note cmb-loot">Loot found: ${items.map(x=>`${fmtNum(x.qty)}× ${authEsc(x.name)}${x.isk?` (${fmtISK(x.isk)})`:""}`).join(", ")}${(b.loot_items||[]).length>items.length?", …":""}</div>`:"";
   return `<section class="stats-card"><div class="stats-card-head"><span class="stats-card-title">What ratting paid you</span>
-      <span class="stats-card-note">bounty payouts per system from your wallets (last 90 days). Time counts from 20 minutes before a session's first payout to its last.${b.ess?` ESS payouts on top: ${fmtISK(b.ess)}.`:""}</span></div>
+      <span class="stats-card-note">bounty payouts per system from your wallets, plus loot: what turned up in your combat ships' cargo holds while you were ratting, at Jita sell prices (last 90 days). Time counts from 20 minutes before a session's first payout to its last.${b.ess?` ESS payouts on top: ${fmtISK(b.ess)}.`:""}</span></div>
     <div class="stats-table-wrap"><table class="ledger-table mine-table cmb-paid">
-      <thead><tr><th class="lg-item">System</th><th class="num">Bounties</th><th class="num">Time</th><th class="num">ISK/h</th><th class="num">Last</th></tr></thead>
-      <tbody>${body}</tbody></table></div></section>`;
+      <thead><tr><th class="lg-item">System</th><th class="num">Bounties</th>
+        <th class="num" data-tip="New items in your ships' holds (not your own ammo) since the last look, valued at Jita's lowest sell. EVE refreshes assets about hourly: loot you unload before the next refresh isn't seen.">Loot</th>
+        <th class="num">Time</th><th class="num" data-tip="Bounties plus loot, per hour">ISK/h</th><th class="num">Last</th></tr></thead>
+      <tbody>${body}</tbody></table></div>${lootNote}</section>`;
 }
 
 function renderCombat(){

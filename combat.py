@@ -648,3 +648,98 @@ def rates_by_faction(rates, world):
 
 def ess_total(rows):
     return sum(r["amount"] for r in rows if r.get("ref") == "ess_escrow_transfer")
+
+
+# ── loot ─────────────────────────────────────────────────────────────────────
+# Nothing in ESI logs loot, but a ratting ship's cargo hold holds nothing but
+# your ammo until you start looting. So each time ESI serves new assets, every
+# combat ship's cargo is compared with the last look: what grew is loot.
+# Charges are your ammo unless they're pirate-faction (those drop from rats).
+# Growth is only counted when the ship was in space, or its pilot was
+# collecting bounties around then (so a refit loaded in a station isn't loot).
+PIRATE_PREFIXES = ("Dread Guristas ", "Guristas ", "Domination ", "Angel ", "Dark Blood ",
+                   "Blood ", "True Sansha ", "Sansha ", "Shadow Serpentis ", "Serpentis ")
+LOOT_SLACK = 3600       # ticks within an hour either side of a look tie it to ratting
+
+
+def cargo_loot(cargo, info):
+    """{type_id: qty} of a hold without your own ammo. info: {type_id:
+    {name, group_name}}."""
+    out = {}
+    for tid, n in (cargo or {}).items():
+        ti = info.get(tid) or {}
+        if is_charge(ti.get("group_name")) and not (ti.get("name") or "").startswith(PIRATE_PREFIXES):
+            continue
+        out[tid] = out.get(tid, 0) + n
+    return out
+
+
+def record_cargo(store, cid, ship_id, cargo, ts, in_space, system_id, now):
+    """Fold one look at a ship's (ammo-free) cargo into store {"ships":
+    {ship_id: {cargo, ts}}, "rows": [{ts, prev_ts, cid, in_space, system_id,
+    items}]} in place. The first look only sets the baseline; a look no newer
+    than the last is ignored. Returns True if the store changed."""
+    if ts is None:
+        return False
+    ships = store.setdefault("ships", {})
+    rows = store.setdefault("rows", [])
+    key = str(ship_id)
+    prev = ships.get(key)
+    if prev and ts <= prev["ts"]:
+        return False
+    cur = {str(t): n for t, n in cargo.items()}
+    ships[key] = {"cargo": cur, "ts": ts}
+    if prev:
+        gained = {t: n - prev["cargo"].get(t, 0) for t, n in cur.items()
+                  if n > prev["cargo"].get(t, 0)}
+        if gained:
+            rows.append({"ts": ts, "prev_ts": prev["ts"], "cid": cid, "ship": key,
+                         "in_space": bool(in_space), "system_id": system_id, "items": gained})
+    store["rows"] = [r for r in rows if now - r["ts"] <= BOUNTY_KEEP]
+    return True
+
+
+def loot_by_system(loot_rows, bounty_rows, prices):
+    """{system_id: {"isk", "items" {type_id: qty}}} for the cargo gains that
+    are ratting loot, valued at `prices` ({type_id: ISK}). A gain belongs to
+    the system of its pilot's last bounty tick in the window it was found in
+    (or the ship's system, when it was seen in space)."""
+    ticks = {}
+    for r in bounty_rows:
+        if r.get("ref") == "bounty_prizes" and r.get("system_id"):
+            ticks.setdefault(r["cid"], []).append((r["ts"], r["system_id"]))
+    for v in ticks.values():
+        v.sort()
+    out = {}
+    for row in loot_rows:
+        lo, hi = row["prev_ts"] - LOOT_SLACK, row["ts"] + LOOT_SLACK
+        near = [s for t, s in ticks.get(row["cid"], []) if lo <= t <= hi]
+        if near:
+            sid = near[-1]
+        elif row.get("in_space") and row.get("system_id"):
+            sid = row["system_id"]
+        else:
+            continue
+        e = out.setdefault(sid, {"isk": 0.0, "items": {}, "last": 0})
+        e["last"] = max(e["last"], row["ts"])
+        for t, n in row["items"].items():
+            tid = int(t)
+            e["items"][tid] = e["items"].get(tid, 0) + n
+            e["isk"] += n * (prices.get(tid) or 0)
+    return out
+
+
+def add_loot(rates, loot):
+    """Fold loot_by_system() into bounty_rates() in place: each system gets
+    bounty, loot and isk = both, with ISK/hour over the bounty sessions' time."""
+    for e in rates.values():
+        e["bounty"], e["loot"] = e["isk"], 0.0
+    for sid, l in loot.items():
+        e = rates.setdefault(sid, {"isk": 0.0, "bounty": 0.0, "loot": 0.0, "hours": 0.0,
+                                   "ticks": 0, "last": 0})
+        e["loot"] += l["isk"]
+        e["isk"] += l["isk"]
+        e["last"] = max(e.get("last") or 0, l.get("last") or 0)
+    for e in rates.values():
+        e["isk_h"] = e["isk"] / e["hours"] if e["hours"] else None
+    return rates

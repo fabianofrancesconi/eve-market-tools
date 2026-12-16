@@ -4585,9 +4585,13 @@ def _fits_in_assets(assets, active=None):
         ship = by_id.get(sid)
         if ship is None and not (active and active.get("item_id") == sid):
             continue
-        f = fits.setdefault(sid, {"slots": {}})
+        f = fits.setdefault(sid, {"slots": {}, "cargo": {}})
         bucket = f["slots"].setdefault(slot, {})
         bucket[a["type_id"]] = bucket.get(a["type_id"], 0) + (a.get("quantity") or 1)
+    for a in assets or []:        # what's in each fitted ship's hold (loot, ammo)
+        if a.get("location_flag") == "Cargo" and a.get("location_id") in fits:
+            c = fits[a["location_id"]]["cargo"]
+            c[a["type_id"]] = c.get(a["type_id"], 0) + (a.get("quantity") or 1)
     for sid, f in fits.items():
         ship = by_id.get(sid)
         if ship is None:
@@ -4636,6 +4640,7 @@ def _combat_fleet(acct, world):
     for _, _, f, _, _ in raw:
         for slot in f["slots"].values():
             tids |= set(slot)
+        tids |= set(f.get("cargo") or {})
     info = mining.resolve_type_info(tids, SESSION, CACHE_DIR) if tids else {}
     dogma = _combat_dogma(tids) if tids else {}
     name_to_sys = world.get("name_index")
@@ -4693,6 +4698,8 @@ def _combat_fleet(acct, world):
             "tank": combat.tank_kind(groups),
             "profile": combat.tank_profile(dogma.get(f["type_id"]), tank_mods),
             "_hull": dogma.get(f["type_id"]) or {}, "_units": units, "_fit": fit,
+            "_cid": c["character_id"],
+            "_loot": combat.cargo_loot(f.get("cargo") or {}, info),
             "as_of": entry.get("last_modified")})
         ships.append(ship)
     ships.sort(key=lambda s: (s["hull"], s["character_name"] or "", s["name"] or ""))
@@ -4728,6 +4735,58 @@ def _combat_refits(fleet):
                           "eft": combat.eft(s["hull"], s.get("name"), s["_fit"], swaps, dsw)}
 
 
+COMBAT_LOOT_PATH = CACHE_DIR / "combat_loot.json"
+COMBAT_POLL_INTERVAL = 300       # loop tick; ESI's asset cache gates real fetches
+
+
+def _combat_record_loot(acct, fleet):
+    """Fold the combat ships' cargo holds into combat_loot:<aid> (see
+    combat.record_cargo). Returns the stored loot rows."""
+    with _combat_lock(acct):
+        store = _acct_kv_load(acct, "combat_loot", COMBAT_LOOT_PATH, None)
+        store = store if isinstance(store, dict) else {}
+        changed = False
+        now = time.time()
+        for s in fleet:
+            if "_loot" not in s:
+                continue
+            changed |= combat.record_cargo(store, s["_cid"], s["item_id"], s["_loot"],
+                                           s.get("as_of"), s.get("undocked"),
+                                           s.get("system_id"), now)
+        if changed:
+            _acct_kv_save(acct, "combat_loot", COMBAT_LOOT_PATH, store)
+        return list(store.get("rows") or [])
+
+
+def _combat_loot_rows(acct):
+    with _combat_lock(acct):
+        store = _acct_kv_load(acct, "combat_loot", COMBAT_LOOT_PATH, None)
+    return list((store or {}).get("rows") or []) if isinstance(store, dict) else []
+
+
+def _combat_poll_account(acct):
+    """Keep bounties and cargo looks coming while no one has the tab open:
+    loot is only seen if the hold is looked at before you unload it."""
+    with acct.lock:
+        chars = [dict(c) for c in acct.characters.values()]
+    if not any(_ASSETS_SCOPE in (c.get("scopes") or []) for c in chars):
+        return
+    fleet, _ok = _combat_fleet(acct, _sites_world())
+    _combat_record_loot(acct, fleet)
+    _combat_bounties(acct)
+
+
+def _bg_combat_poll_loop():
+    time.sleep(45)
+    while True:
+        for acct in _snapshot_accounts():
+            try:
+                _combat_poll_account(acct)
+            except Exception as e:  # noqa: BLE001
+                print(f"[combat] poll failed: {type(e).__name__}: {e}", file=sys.stderr)
+        time.sleep(COMBAT_POLL_INTERVAL)
+
+
 def _combat_bounties(acct):
     """The account's stored bounty ticks, topped up from each character's
     wallet journal at most hourly. Returns the rows list."""
@@ -4760,6 +4819,14 @@ def _combat_bounties(acct):
         if changed:
             _acct_kv_save(acct, "combat_bounties", COMBAT_BOUNTIES_PATH, store)
         return list(store.get("rows", {}).values())
+
+
+def _sum_items(loot):
+    out = {}
+    for e in loot.values():
+        for t, n in e["items"].items():
+            out[t] = out.get(t, 0) + n
+    return out
 
 
 # Mining's "AFK-safe" means nothing when you're shooting rats.
@@ -4808,8 +4875,12 @@ def do_combat_sites(q):
         _combat_refits(fleet)
     except Exception as e:  # noqa: BLE001 — the advice works without it
         print(f"[combat] refit failed: {type(e).__name__}: {e}", file=sys.stderr)
+    try:
+        _combat_record_loot(acct, fleet)
+    except Exception as e:  # noqa: BLE001
+        print(f"[combat] loot failed: {type(e).__name__}: {e}", file=sys.stderr)
     for s in fleet:
-        for k in ("_hull", "_units", "_fit"):
+        for k in [k for k in s if k.startswith("_")]:
             s.pop(k, None)
         prof = s.pop("profile", None)
         if prof:
@@ -4822,6 +4893,18 @@ def do_combat_sites(q):
         print(f"[combat] bounties failed: {type(e).__name__}: {e}", file=sys.stderr)
         bounty_rows = []
     rates = combat.bounty_rates(bounty_rows)
+    prices = {}
+    try:
+        loot_rows = _combat_loot_rows(acct) if acct else []
+        loot_tids = sorted({int(t) for r in loot_rows for t in r["items"]})
+        prices = _mining_prices(loot_tids) if loot_tids else {}
+        loot = combat.loot_by_system(loot_rows, bounty_rows, prices)
+    except Exception as e:  # noqa: BLE001
+        print(f"[combat] loot value failed: {type(e).__name__}: {e}", file=sys.stderr)
+        loot = {}
+    combat.add_loot(rates, loot)
+    loot_names = mining.resolve_type_info(
+        {t for e in loot.values() for t in e["items"]}, SESSION, CACHE_DIR) if loot else {}
     names = {sid: (world["systems"].get(sid) or {}).get("n") for sid in rates}
     try:
         pilots = _pilots(acct) if acct else []
@@ -4839,6 +4922,11 @@ def do_combat_sites(q):
         "classes": combat.CLASS_NAME,
         "fleet": fleet, "fleet_known": fleet_ok,
         "bounties": {
+            "loot": sum(e["isk"] for e in loot.values()),
+            "loot_items": sorted(
+                ({"type_id": t, "name": (loot_names.get(t) or {}).get("name") or str(t), "qty": n,
+                  "isk": n * (prices.get(t) or 0)}
+                 for t, n in _sum_items(loot).items()), key=lambda x: (-x["isk"], -x["qty"]))[:50],
             "systems": {str(sid): {**e, "name": names.get(sid),
                                    "faction": combat.RATS_BY_REGION.get(
                                        world["regions"].get(
@@ -7051,6 +7139,7 @@ def main():
     threading.Thread(target=_bg_location_poll_loop, daemon=True).start()
     threading.Thread(target=_bg_mining_poll_loop, daemon=True, name="mining-poll").start()
     threading.Thread(target=_bg_mining_sites_loop, daemon=True, name="mining-sites").start()
+    threading.Thread(target=_bg_combat_poll_loop, daemon=True, name="combat-poll").start()
     print(f"EVE Market Tools running at {url}", file=sys.stderr)
     print("Press Ctrl+C to stop.", file=sys.stderr)
     if not args.no_browser:

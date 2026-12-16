@@ -303,6 +303,52 @@ class TestBounties:
         assert store["rows"] == {}
 
 
+class TestLoot:
+    INFO = {27361: {"name": "Caldari Navy Scourge Light Missile", "group_name": "Light Missile"},
+            9001: {"name": "Guristas Scourge Light Missile", "group_name": "Light Missile"},
+            25600: {"name": "Burned Logic Circuit", "group_name": "Salvaged Materials"},
+            17208: {"name": "Dread Guristas Ballistic Control System", "group_name": "Ballistic Control system"}}
+
+    def test_cargo_loot_drops_your_ammo(self):
+        cargo = {27361: 500, 9001: 40, 25600: 3, 17208: 1}
+        assert combat.cargo_loot(cargo, self.INFO) == {9001: 40, 25600: 3, 17208: 1}
+
+    def test_record_cargo_counts_growth(self):
+        st = {}
+        assert combat.record_cargo(st, 7, 100, {25600: 3}, 1000, True, A, 1000)
+        assert st["rows"] == []                                   # first look: baseline
+        assert not combat.record_cargo(st, 7, 100, {25600: 9}, 1000, True, A, 1000)  # not newer
+        combat.record_cargo(st, 7, 100, {25600: 5, 17208: 1}, 4600, True, A, 4600)
+        assert st["rows"][-1]["items"] == {"25600": 2, "17208": 1}
+        assert st["rows"][-1]["prev_ts"] == 1000 and st["rows"][-1]["in_space"]
+        combat.record_cargo(st, 7, 100, {}, 8200, False, None, 8200)         # unloaded
+        assert len(st["rows"]) == 1
+        combat.record_cargo(st, 7, 100, {}, 8200 + 100 * 86400, False, None, 8200 + 100 * 86400)
+        assert st["rows"] == []                                   # aged out
+
+    def test_loot_belongs_to_ratting(self):
+        ticks = [{"ts": 4000, "cid": 7, "system_id": A, "ref": "bounty_prizes", "amount": 1e6}]
+        rows = [
+            # docked, ticks in the window: Alpha's loot
+            {"ts": 4600, "prev_ts": 1000, "cid": 7, "in_space": False, "system_id": None,
+             "items": {"25600": 2}},
+            # docked, no ratting anywhere near: a refit loaded in a station
+            {"ts": 90000, "prev_ts": 86400, "cid": 7, "in_space": False, "system_id": None,
+             "items": {"17208": 1}},
+            # seen in space with no ticks yet: where the ship is
+            {"ts": 99000, "prev_ts": 95400, "cid": 7, "in_space": True, "system_id": L,
+             "items": {"9001": 40}},
+        ]
+        out = combat.loot_by_system(rows, ticks, {25600: 1e6, 17208: 50e6, 9001: 1000})
+        assert set(out) == {A, L}
+        assert out[A]["isk"] == 2e6 and out[A]["items"] == {25600: 2}
+        assert out[L]["isk"] == 40000 and out[L]["last"] == 99000
+        rates = combat.add_loot({A: {"isk": 8e6, "hours": 2.0, "ticks": 4, "last": 4000,
+                                     "isk_h": 4e6}}, out)
+        assert rates[A]["bounty"] == 8e6 and rates[A]["loot"] == 2e6 and rates[A]["isk_h"] == 5e6
+        assert rates[L]["hours"] == 0 and rates[L]["isk_h"] is None and rates[L]["loot"] == 40000
+
+
 # ── server glue ─────────────────────────────────────────────────────────────
 STATION = 60003760
 ASSETS = [
@@ -330,6 +376,7 @@ TYPES = {
     621: {"name": "Caracal", "group_name": "Cruiser"},
     2404: {"name": "Light Missile Launcher II", "group_name": "Missile Launcher Light"},
     27361: {"name": "Caldari Navy Scourge Light Missile", "group_name": "Light Missile"},
+    25600: {"name": "Burned Logic Circuit", "group_name": "Salvaged Materials"},
     2281: {"name": "Multispectrum Shield Hardener II", "group_name": "Shield Hardener"},
     31742: {"name": "Medium Kinetic Shield Reinforcer I", "group_name": "Rig Shield"},
     2454: {"name": "Hobgoblin I", "group_name": "Combat Drone"},
@@ -354,7 +401,8 @@ def test_fits_in_assets():
 def glue(monkeypatch, tmp_path):
     acct = type("A", (), {"lock": threading.Lock(), "account_id": None, "characters": {
         7: {"character_id": 7, "name": "fr4nz",
-            "scopes": [lp_web._SHIP_SCOPE, lp_web._LOCATION_SCOPE, lp_web._WALLET_SCOPE]}}})()
+            "scopes": [lp_web._SHIP_SCOPE, lp_web._LOCATION_SCOPE, lp_web._WALLET_SCOPE,
+                       lp_web._ASSETS_SCOPE]}}})()
     monkeypatch.setattr(lp_web.pg_store, "enabled", lambda: False)
     monkeypatch.setattr(lp_web, "COMBAT_BOUNTIES_PATH", tmp_path / "b.json")
     monkeypatch.setattr(lp_web, "MINING_SYSSTATS_PATH", tmp_path / "s.json")
@@ -365,8 +413,11 @@ def glue(monkeypatch, tmp_path):
     monkeypatch.setattr(lp_web, "require_account", lambda: acct)
     monkeypatch.setattr(lp_web, "_zkill_losses", lambda rids: ({}, []))
     monkeypatch.setattr(lp_web, "_pilots", lambda a: [])
+    look = {"assets": ASSETS, "last_modified": 1.0}
+    monkeypatch.setattr(lp_web, "COMBAT_LOOT_PATH", tmp_path / "loot.json")
+    monkeypatch.setattr(lp_web, "_mining_prices", lambda tids, *a: {25600: 1e6})
     monkeypatch.setattr(lp_web, "_mining_assets", lambda a, cid: {
-        "assets": ASSETS, "last_modified": 1.0, "expires": 2.0, "err": None})
+        "assets": look["assets"], "last_modified": look["last_modified"], "expires": 2.0, "err": None})
     monkeypatch.setattr(lp_web, "_access_token", lambda a, cid: "tok")
     monkeypatch.setattr(lp_web.sso_core, "fetch_ship", lambda t, cid, s: {
         "ship_item_id": 200, "ship_type_id": 626, "ship_name": "Ratty"})
@@ -395,7 +446,7 @@ def glue(monkeypatch, tmp_path):
         fetched.append(cid)
         return journal
     monkeypatch.setattr(lp_web.sso_core, "fetch_wallet_journal", jr)
-    return {"acct": acct, "asked": asked, "fetched": fetched, "tmp": tmp_path}
+    return {"acct": acct, "asked": asked, "fetched": fetched, "tmp": tmp_path, "look": look}
 
 
 def test_combat_fleet(glue):
@@ -447,6 +498,33 @@ def test_combat_endpoint(glue):
     assert glue["fetched"] == [7]
     saved = json.loads((glue["tmp"] / "b.json").read_text())
     assert set(saved["rows"]) == {"1", "2"} and "7" in saved["synced"]
+
+
+def test_combat_loot_tracked(glue):
+    cargo = lambda n: [  # noqa: E731 — the Caracal's hold: its own ammo, then salvage
+        {"item_id": 110, "type_id": 27361, "location_id": 100, "location_type": "item",
+         "location_flag": "Cargo", "quantity": 1000}] + ([
+        {"item_id": 111, "type_id": 25600, "location_id": 100, "location_type": "item",
+         "location_flag": "Cargo", "quantity": n}] if n else [])
+    t1 = time.time() - 3600 + 600              # around the journal's ratting at Alpha
+    glue["look"].update(assets=ASSETS + cargo(0), last_modified=t1)
+    lp_web.do_combat_sites({"jumps": ["5"]})
+    glue["look"].update(assets=ASSETS + cargo(4), last_modified=t1 + 1800)
+    out = lp_web.do_combat_sites({"jumps": ["5"]})
+    b = out["bounties"]
+    assert b["loot"] == 4e6
+    a = b["systems"][str(A)]
+    assert a["bounty"] == 8e6 and a["loot"] == 4e6 and a["isk"] == 12e6
+    assert a["isk_h"] == pytest.approx(12e6 / (40 / 60))
+    assert b["loot_items"] == [{"type_id": 25600, "name": "Burned Logic Circuit", "qty": 4,
+                                "isk": 4e6}]
+    saved = json.loads((glue["tmp"] / "loot.json").read_text())
+    assert saved["ships"]["100"]["cargo"] == {"25600": 4}      # ammo never stored
+    # the background poll looks too, without the tab open
+    glue["look"].update(assets=ASSETS + cargo(6), last_modified=t1 + 2400)
+    lp_web._combat_poll_account(glue["acct"])
+    saved = json.loads((glue["tmp"] / "loot.json").read_text())
+    assert saved["rows"][-1]["items"] == {"25600": 2}
 
 
 def test_combat_endpoint_filters(glue):
@@ -508,8 +586,8 @@ CMB.data = {origin:{name:"Jita"}, jumps:9, factions:F, damage_names:{em:"EM", th
   rows:[row(1,"Alpha","guristas","high",1,lvl("afk",5),300), row(2,"Busy","guristas","high",3,lvl("low",22),900),
         row(3,"Lowly","serpentis","low",4,lvl("danger",60),50), row(4,"Nully","blood","null",8,lvl("danger",62),400)],
   fleet:[kate], fleet_known:true,
-  bounties:{systems:{"1":{isk:9e6, hours:1.5, isk_h:6e6, last:1797000000, name:"Alpha", faction:"guristas"}},
-            factions:{}, ess:0, ticks:3},
+  bounties:{systems:{"1":{isk:9e6, bounty:7e6, loot:2e6, hours:1.5, isk_h:6e6, last:1797000000, name:"Alpha", faction:"guristas"}},
+            factions:{}, ess:0, ticks:3, loot:2e6, loot_items:[{type_id:25600, name:"Burned Logic Circuit", qty:2, isk:2e6}]},
   zkill:{pending:0}, stats_hours:24};
 
 // With only a cruiser: null's Haven is out of reach (Port needs a battlecruiser),
@@ -529,6 +607,9 @@ let h = body.innerHTML;
 assert.match(h, /Run <b>X Hidden Hideaway<\\/b> in <b>Alpha<\\/b> with <b>Kinetic Kate \\(Caracal\\)<\\/b>/);
 assert.match(h, /Where to rat/);
 assert.match(h, /What ratting paid you/);
+assert.match(h, /Loot found: 2× Burned Logic Circuit \\(2.0M\\)/);
+assert.match(h, /<td class="num">7.0M<\\/td><td class="num">2.0M<\\/td>/);
+assert.match(h, /2.0M of loot/);
 assert.match(h, /load Launcher: Scourge missiles/);
 assert.match(h, /Copy fit/);
 assert.ok(!/AFK/.test(h));

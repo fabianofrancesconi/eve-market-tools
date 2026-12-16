@@ -685,13 +685,32 @@ def fitted_items(assets):
     return out
 
 
-def fleet_from_assets(assets, cid, mining_modules=()):
+def orphan_fits(assets):
+    """{ship item_id: {type_id: count}} for high-slot modules whose ship isn't in
+    the asset list. That's the ship the pilot is flying in space: ESI lists
+    what's fitted to it (located at the hull's item id) but not the hull."""
+    ids = {a.get("item_id") for a in assets or []}
+    out = {}
+    for a in assets or []:
+        loc = a.get("location_id")
+        if str(a.get("location_flag") or "").startswith("HiSlot") and loc not in ids:
+            fit = out.setdefault(loc, {})
+            fit[a["type_id"]] = fit.get(a["type_id"], 0) + (a.get("quantity") or 1)
+    return out
+
+
+def fleet_from_assets(assets, cid, mining_modules=(), active=None):
     """Your mining ships in one character's assets: [{cid, item_id, type_id,
     loc_id, loc_kind, modules {type_id: count}}]. A ship counts if its hull is a
     known mining hull, or if it has a mining module (type ids in
     `mining_modules`) in a high slot, so a hull we don't list is still found.
     loc_kind is station, structure, space (being flown / undocked) or other.
-    Modules are what's fitted in high slots."""
+    Modules are what's fitted in high slots.
+
+    active: the ship the character is flying ({item_id, type_id, name, loc_id,
+    loc_kind}, from ESI's ship and location endpoints). In space it isn't in
+    the assets, only its fitted modules are, so it's put back together from
+    those (and gets "name" and "active": True)."""
     by_id = {a.get("item_id"): a for a in assets or [] if a.get("item_id") is not None}
     mining_modules = set(mining_modules or ())
     fitted_mining = {a.get("location_id") for a in assets or []
@@ -715,6 +734,13 @@ def fleet_from_assets(assets, cid, mining_modules=()):
         ships.append({"cid": cid, "item_id": a.get("item_id"), "type_id": a["type_id"],
                       "assembled": bool(a.get("is_singleton")),
                       "loc_id": loc.get("location_id"), "loc_kind": kind, "modules": mods})
+    if active and active.get("item_id") not in by_id and active.get("type_id"):
+        mods = orphan_fits(assets).get(active["item_id"], {})
+        if active["type_id"] in MINING_HULLS or set(mods) & mining_modules:
+            ships.append({"cid": cid, "item_id": active["item_id"], "type_id": active["type_id"],
+                          "assembled": True, "loc_id": active.get("loc_id"),
+                          "loc_kind": active.get("loc_kind") or "other", "modules": mods,
+                          "name": active.get("name"), "active": True})
     return ships
 
 

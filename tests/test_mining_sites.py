@@ -1114,3 +1114,108 @@ def test_danger_legend_clears_card_above():
     css = (_ROOT / "static" / "style.css").read_text()
     rule = next(l for l in css.splitlines() if l.strip().startswith(".msite-legend {"))
     assert "margin:14px 0 0;" in rule
+
+
+# ── the ship you're flying ──────────────────────────────────────────────────
+# In space, ESI's assets list what's fitted to your ship (located at the hull's
+# item id) but not the hull itself, so a gas Venture you're flying looked unfitted.
+BORDAN = 30001371
+FLOWN_ASSETS = [
+    {"item_id": 501, "type_id": 25266, "location_id": 500, "location_type": "item",
+     "location_flag": "HiSlot0", "quantity": 1},
+    {"item_id": 502, "type_id": 25266, "location_id": 500, "location_type": "item",
+     "location_flag": "HiSlot1", "quantity": 1},
+    {"item_id": 503, "type_id": 17938, "location_id": 500, "location_type": "item",
+     "location_flag": "HiSlot2", "quantity": 1},
+    {"item_id": 504, "type_id": 34, "location_id": 500, "location_type": "item",
+     "location_flag": "Cargo", "quantity": 100},
+    # a docked Retriever, listed as usual
+    {"item_id": 1, "type_id": 17478, "location_id": STATION, "location_type": "station",
+     "location_flag": "Hangar", "quantity": 1, "is_singleton": True},
+    {"item_id": 2, "type_id": 17482, "location_id": 1, "location_type": "item",
+     "location_flag": "HiSlot0", "quantity": 1},
+]
+GAZOSA = {"item_id": 500, "type_id": 32880, "name": "Gazosa", "loc_id": BORDAN,
+          "loc_kind": "space"}
+
+
+class TestFlownShip:
+    def test_orphan_fits(self):
+        assert ms.orphan_fits(FLOWN_ASSETS) == {500: {25266: 2, 17938: 1}}
+        assert ms.orphan_fits(FLEET_ASSETS) == {}
+
+    def test_flown_ship_rebuilt_from_its_fit(self):
+        ships = ms.fleet_from_assets(FLOWN_ASSETS, 7, {25266, 17482}, GAZOSA)
+        g = next(s for s in ships if s["item_id"] == 500)
+        assert g["type_id"] == 32880 and g["name"] == "Gazosa" and g["active"]
+        assert g["loc_kind"] == "space" and g["loc_id"] == BORDAN
+        assert g["modules"] == {25266: 2, 17938: 1}               # cargo isn't a fit
+        # without knowing what you fly, it can't be put together
+        assert [s["item_id"] for s in ms.fleet_from_assets(FLOWN_ASSETS, 7, {25266})] == [1]
+
+    def test_flown_ship_in_assets_not_doubled(self):
+        docked = {**GAZOSA, "item_id": 1, "type_id": 17478}
+        ships = ms.fleet_from_assets(FLOWN_ASSETS, 7, {17482}, docked)
+        assert [s["item_id"] for s in ships] == [1]
+
+    def test_flown_non_mining_ship_skipped(self):
+        assets = [{"item_id": 9, "type_id": 10631, "location_id": 8, "location_type": "item",
+                   "location_flag": "HiSlot0", "quantity": 1}]
+        kestrel = {**GAZOSA, "item_id": 8, "type_id": 602}
+        assert ms.fleet_from_assets(assets, 7, set(), kestrel) == []
+
+    def test_fleet_glue_finds_flown_gas_ship(self, monkeypatch):
+        acct = type("A", (), {"lock": __import__("threading").Lock(), "characters": {
+            7: {"character_id": 7, "name": "fr4nz",
+                "scopes": [lp_web._SHIP_SCOPE, lp_web._LOCATION_SCOPE]}}})()
+        monkeypatch.setattr(lp_web, "_MINING_ACTIVE", {})
+        monkeypatch.setattr(lp_web, "_mining_assets", lambda a, cid: {
+            "assets": FLOWN_ASSETS, "last_modified": 1.0, "expires": 2.0, "err": None})
+        monkeypatch.setattr(lp_web, "_access_token", lambda a, cid: "tok")
+        monkeypatch.setattr(lp_web.sso_core, "fetch_ship", lambda t, cid, s: {
+            "ship_item_id": 500, "ship_type_id": 32880, "ship_name": "Gazosa"})
+        monkeypatch.setattr(lp_web.sso_core, "fetch_location", lambda t, cid, s: {
+            "solar_system_id": BORDAN})
+        asked = []
+
+        def names(token, cid, ids, session):
+            asked.append(set(ids))
+            return {1: "Ore et Labore"}
+        monkeypatch.setattr(lp_web.sso_core, "fetch_asset_names", names)
+        monkeypatch.setattr(lp_web.mining, "resolve_type_info", lambda ids, *a: {
+            25266: {"name": "Gas Cloud Scoop I", "group_name": "Gas Cloud Scoops"},
+            17938: {"name": "Core Probe Launcher I", "group_name": "Scan Probe Launcher"},
+            17482: {"name": "Strip Miner I", "group_name": "Strip Miner"},
+            32880: {"name": "Venture"}, 17478: {"name": "Retriever"}})
+        monkeypatch.setattr(lp_web, "_mining_dogma", lambda ids, modules=(): {
+            25266: {"miningAmount": 10.0, "duration": 30000.0},
+            17482: {"miningAmount": 540.0, "duration": 180000.0}})
+        monkeypatch.setattr(lp_web, "resolve_station_names", lambda *a, **k: {})
+        diag = {}
+        fleet, ok = lp_web._mining_fleet(acct, {"systems": {BORDAN: {"n": "Bordan"}},
+                                               "name_index": {}}, diag)
+        g = next(s for s in fleet if s["hull"] == "Venture")
+        assert g["name"] == "Gazosa" and g["can"] == ["gas"] and g["undocked"]
+        assert g["place"] == "Bordan" and g["system_id"] == BORDAN
+        assert g["yield"]["gas"] == pytest.approx(2 * 10 * 3600 / 30)
+        assert asked == [{1}]                       # the flown hull isn't an asset to name
+        flown = next(f for f in diag["fitted"] if f["ship"] == "Venture")
+        assert "flying it" in flown["where"] and flown["hi"][1]["mines"] == ["gas"]
+
+    def test_active_ship_needs_scopes_and_caches(self, monkeypatch):
+        monkeypatch.setattr(lp_web, "_MINING_ACTIVE", {})
+        calls = []
+
+        def ship(t, cid, s):
+            calls.append(cid)
+            return {"ship_item_id": 500, "ship_type_id": 32880, "ship_name": "Gazosa"}
+        monkeypatch.setattr(lp_web.sso_core, "fetch_ship", ship)
+        monkeypatch.setattr(lp_web.sso_core, "fetch_location", lambda t, cid, s: {
+            "solar_system_id": BORDAN, "station_id": STATION})
+        char = {"character_id": 7, "scopes": [lp_web._SHIP_SCOPE, lp_web._LOCATION_SCOPE]}
+        assert lp_web._mining_active_ship({"character_id": 7, "scopes": []}, "tok") is None
+        assert lp_web._mining_active_ship(char, None) is None
+        a = lp_web._mining_active_ship(char, "tok")
+        assert a == {"item_id": 500, "type_id": 32880, "name": "Gazosa",
+                     "loc_id": STATION, "loc_kind": "station"}
+        assert lp_web._mining_active_ship(char, "tok") == a and calls == [7]

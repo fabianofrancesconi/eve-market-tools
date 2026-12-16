@@ -12,7 +12,7 @@ Three apps in one local server:
     python lp-web.py            # opens http://localhost:8765
     python lp-web.py --port 9000 --no-browser
 """
-__version__ = "1.168.2"
+__version__ = "1.168.3"
 
 import argparse
 import base64
@@ -4188,6 +4188,45 @@ def _mining_ship_names(entry, cid, token, item_ids):
     return names
 
 
+_SHIP_SCOPE = "esi-location.read_ship_type.v1"
+_LOCATION_SCOPE = "esi-location.read_location.v1"
+_MINING_ACTIVE: dict = {}        # cid -> (checked_at, active ship or None)
+_MINING_ACTIVE_TTL = 60
+
+
+def _mining_active_ship(char, token):
+    """The ship a character is flying, {item_id, type_id, name, loc_id,
+    loc_kind}, or None when it can't be told (no scope, no token, ESI error).
+    In space it's missing from the assets, so the finder needs it from here."""
+    scopes = char.get("scopes") or []
+    if not token or _SHIP_SCOPE not in scopes or _LOCATION_SCOPE not in scopes:
+        return None
+    cid = char["character_id"]
+    now = time.time()
+    hit = _MINING_ACTIVE.get(cid)
+    if hit and now - hit[0] < _MINING_ACTIVE_TTL:
+        return hit[1]
+    try:
+        ship = sso_core.fetch_ship(token, cid, SESSION)
+        loc = sso_core.fetch_location(token, cid, SESSION)
+    except (LPError, requests.RequestException, ValueError) as e:
+        print(f"[mining-sites] active ship for {cid} failed: {type(e).__name__}: {e}",
+              file=sys.stderr)
+        return None
+    if loc.get("station_id"):
+        where = (loc["station_id"], "station")
+    elif loc.get("structure_id"):
+        where = (loc["structure_id"], "structure")
+    else:
+        where = (loc.get("solar_system_id"), "space")
+    out = {"item_id": ship.get("ship_item_id"), "type_id": ship.get("ship_type_id"),
+           "name": ship.get("ship_name"), "loc_id": where[0], "loc_kind": where[1]}
+    if not out["item_id"] or not out["type_id"]:
+        out = None
+    _MINING_ACTIVE[cid] = (now, out)
+    return out
+
+
 def _mining_fleet(acct, world, diag=None):
     """(ships, assets_ok): your mining hulls across characters, with what each
     can mine as fitted and where it is. assets_ok is False when no character
@@ -4231,16 +4270,33 @@ def _mining_fleet(acct, world, diag=None):
                    for t, n in sorted(f["hi"].items())]} for c, f in fitted]
     for c, entry in entries:
         ok = True
-        mine = mining_sites.fleet_from_assets(entry["assets"], c["character_id"], mining_mods)
+        cid = c["character_id"]
         try:
-            tokens[c["character_id"]] = _access_token(acct, c["character_id"])
+            tokens[cid] = _access_token(acct, cid)
         except (LPError, requests.RequestException):
             pass
-        names = _mining_ship_names(entry, c["character_id"], tokens.get(c["character_id"]),
-                                   [sh["item_id"] for sh in mine if sh["assembled"]])
+        orphans = mining_sites.orphan_fits(entry["assets"])
+        active = _mining_active_ship(c, tokens.get(cid)) if orphans else None
+        if diag is not None and active and active["item_id"] in orphans:
+            tn = mining.resolve_type_info({active["type_id"]}, SESSION, CACHE_DIR)
+            diag.setdefault("fitted", []).append({
+                "pilot": c.get("name"),
+                "ship": (tn.get(active["type_id"]) or {}).get("name") or str(active["type_id"]),
+                "type_id": active["type_id"],
+                "listed": active["type_id"] in mining_sites.MINING_HULLS,
+                "where": f"flying it ({active['loc_kind']} {active['loc_id']}, not in assets)",
+                "hi": [{"name": (hi_info.get(t) or {}).get("name") or str(t), "type_id": t,
+                        "group": (hi_info.get(t) or {}).get("group_name"), "count": n,
+                        "mines": sorted(mining_sites.module_mines(hi_info.get(t)))}
+                       for t, n in sorted(orphans[active["item_id"]].items())]})
+        mine = mining_sites.fleet_from_assets(entry["assets"], cid, mining_mods, active)
+        # The flown ship isn't an asset: asking ESI for its name would fail the batch.
+        names = _mining_ship_names(entry, cid, tokens.get(cid),
+                                   [sh["item_id"] for sh in mine
+                                    if sh["assembled"] and not sh.get("active")])
         for sh in mine:
             sh["character_name"] = c.get("name")
-            sh["name"] = names.get(sh["item_id"])
+            sh["name"] = sh.get("name") or names.get(sh["item_id"])
             sh["as_of"] = entry.get("last_modified")
             sh["next"] = entry.get("expires")
             ships.append(sh)

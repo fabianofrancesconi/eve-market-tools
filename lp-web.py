@@ -12,7 +12,7 @@ Three apps in one local server:
     python lp-web.py            # opens http://localhost:8765
     python lp-web.py --port 9000 --no-browser
 """
-__version__ = "1.169.3"
+__version__ = "1.169.4"
 
 import argparse
 import base64
@@ -703,6 +703,11 @@ def _startup_restore():
         except Exception as e:  # noqa: BLE001
             print(f"[auth] legacy migration skipped: {type(e).__name__}: {e}",
                   file=sys.stderr)
+        try:
+            _heal_split_accounts()
+        except Exception as e:  # noqa: BLE001
+            print(f"[auth] split-account heal failed: {type(e).__name__}: {e}",
+                  file=sys.stderr)
         return
     saved = sso_core.load_tokens(CACHE_DIR)
     acct = _hydrate_account(None, saved)
@@ -732,6 +737,11 @@ def _sweep_expired():
             pg_store.sessions_sweep(_SESSION_TTL)
         except Exception:  # noqa: BLE001
             pass
+        try:
+            _heal_split_accounts()
+        except Exception as e:  # noqa: BLE001
+            print(f"[auth] split-account heal failed: {type(e).__name__}: {e}",
+                  file=sys.stderr)
 
 
 def _sweep_loop(interval=3600):
@@ -1025,10 +1035,153 @@ def _forget_account(acct):
         pg_store.account_delete(acct.account_id)
 
 
+# ── Merging split accounts ────────────────────────────────────────────────────
+# A character belongs to exactly one account. If it ever ends up in two (e.g. a
+# lost cookie → logging in as a character the index no longer knows → a fresh
+# account → linking a character that already has one), every account-scoped
+# module silently shows the *other* account's (empty) data. Linking such a
+# character, and a periodic heal pass, merge the two accounts back into one.
+
+# Per-account blobs that are a snapshot, not a history: never union them — the
+# survivor's copy (if any) is kept as-is.
+_KV_MERGE_KEEP = {"ind_last_scan", "lp_last_scan"}
+# Fields that identify an entry in a list-shaped blob (tracked builds, fills,
+# fees, issues …), tried in order; a list whose entries share none of them is
+# not unioned.
+_MERGE_ID_FIELDS = ("id", "transaction_id", "event_id", "job_id", "key")
+
+
+def _merge_blob(keep, other):
+    """Union two account blobs, ``keep`` winning every conflict. Dicts merge key by
+    key (recursively); lists of identifiable entries are unioned by id; anything
+    else is ``keep`` — unless ``keep`` is an empty list, which takes ``other``."""
+    if isinstance(keep, dict) and isinstance(other, dict):
+        out = dict(keep)
+        for k, v in other.items():
+            out[k] = _merge_blob(out[k], v) if k in out else v
+        return out
+    if isinstance(keep, list) and isinstance(other, list):
+        if not keep:
+            return other
+        both = keep + other
+        idf = next((f for f in _MERGE_ID_FIELDS
+                    if all(isinstance(e, dict) and f in e for e in both)), None)
+        if idf is None:
+            return keep
+        try:
+            seen = {e[idf] for e in keep}
+            return keep + [e for e in other if e[idf] not in seen]
+        except TypeError:   # unhashable ids — don't guess
+            return keep
+    return keep
+
+
+def _account_weight(account_id):
+    """How much history an account holds — (tracked builds, stored blobs) — so a
+    merge keeps the established account's id rather than a day-old stray's."""
+    builds = pg_store.kv_get(f"ind_tracked_builds:{account_id}") or []
+    return (len(builds) if isinstance(builds, list) else 0,
+            len(pg_store.kv_keys_with_suffix(f":{account_id}")))
+
+
+def _pick_survivor(a, b):
+    """The account of the two to keep (ties go to ``a``)."""
+    if not pg_store.enabled():
+        return a, b
+    return (b, a) if _account_weight(b.account_id) > _account_weight(a.account_id) else (a, b)
+
+
+def _merge_accounts(survivor, loser):
+    """Fold ``loser`` into ``survivor``: its characters, every account-scoped blob
+    and row, and its browser sessions (which then resolve to the survivor). The
+    loser's account row goes; its kv blobs are left in place as a backup."""
+    if survivor is loser or survivor.account_id == loser.account_id:
+        return survivor
+    sid_, lid = survivor.account_id, loser.account_id
+    first, second = sorted((survivor, loser), key=lambda a: a.account_id or 0)
+    with first.lock, second.lock:
+        for cid, c in loser.characters.items():
+            survivor.characters.setdefault(cid, c)   # survivor's token wins
+        for cid, p in loser.skill_profiles.items():
+            survivor.skill_profiles.setdefault(cid, p)
+        for cid, p in loser.bp_me_tes.items():
+            survivor.bp_me_tes.setdefault(cid, p)
+        if survivor.active_char_id not in survivor.characters:
+            survivor.active_char_id = next(iter(survivor.characters), None)
+        loser.characters.clear()
+    if pg_store.enabled() and lid is not None:
+        for key in pg_store.kv_keys_with_suffix(f":{lid}"):
+            name = key[: -len(f":{lid}")]
+            theirs = pg_store.kv_get(key)
+            mine = pg_store.kv_get(f"{name}:{sid_}")
+            if mine is None:
+                merged = theirs
+            elif name in _KV_MERGE_KEEP:
+                continue
+            else:
+                merged = _merge_blob(mine, theirs)
+            if merged is not None and merged != mine:
+                pg_store.kv_set(f"{name}:{sid_}", merged)
+        pg_store.account_rows_merge(sid_, lid)
+        pg_store.account_delete(lid)
+    _persist_account(survivor)      # rewrites the char index for every character
+    with _REGISTRY_LOCK:
+        if _ACCOUNTS.get(lid) is loser:
+            _ACCOUNTS.pop(lid, None)
+        _ACCOUNTS[sid_] = survivor
+        for s, a in list(_SESSIONS.items()):
+            if a is loser:
+                _SESSIONS[s] = survivor
+    with _IND_FILL_LOCK:
+        _IND_FILL_JOBS.pop(lid, None)
+    _CHAR_PUBSUB.forget(id(loser))
+    _forget_tracker_digests(loser)
+    _CHAR_PUBSUB.bump(id(survivor))
+    _CHAR_PUBSUB.bump_tracker(id(survivor))
+    print(f"[auth] merged account {lid} into {sid_} "
+          f"({len(survivor.characters)} character(s))", file=sys.stderr)
+    return survivor
+
+
+def _heal_split_accounts():
+    """Merge any accounts that share a character. Idempotent and cheap (one read
+    of the accounts table); run at boot and on the hourly sweep, so a split heals
+    itself — including one an overlapping old deploy re-persists after a merge."""
+    if not pg_store.enabled():
+        return 0
+    owners = {}   # character_id -> [account_id]
+    for aid, data in pg_store.accounts_all():
+        for c in (data or {}).get("characters", []) or []:
+            cid = c.get("character_id")
+            if cid is not None:
+                owners.setdefault(cid, []).append(aid)
+    merged = 0
+    for cid, aids in owners.items():
+        if len(aids) < 2:
+            continue
+        accts = []
+        for aid in aids:
+            a = _get_account_by_id(aid)
+            if a is not None and a.characters and all(a is not x for x in accts):
+                accts.append(a)
+        if len(accts) < 2:
+            continue
+        # The account the index already maps this character to is the default
+        # keeper on a tie.
+        indexed = pg_store.char_account_get(cid)
+        accts.sort(key=lambda a: a.account_id != indexed)
+        survivor = accts[0]
+        for other in accts[1:]:
+            survivor, loser = _pick_survivor(survivor, other)
+            survivor = _merge_accounts(survivor, loser)
+            merged += 1
+    return merged
+
+
 def do_auth_logout(q):
     acct = current_account()
     if acct is None:
-        return {"ok": True}
+        return {"ok": True, "logged_out": True}
     char_id = q.get("char_id", [None])[0]
     with acct.lock:
         if char_id:
@@ -1053,7 +1206,10 @@ def do_auth_logout(q):
         _persist_account(acct)
     else:
         _forget_account(acct)
-    return {"ok": True}
+    # Removing one character keeps the browser logged in as the account's others;
+    # only a full logout ends the session (expiring the cookie on a single-char
+    # removal used to log the browser out, and the next login forked the account).
+    return {"ok": True, "logged_out": not remaining}
 
 
 _JOBS_TRACK_LOCK = threading.Lock()
@@ -6901,6 +7057,15 @@ class Handler(BaseHTTPRequestHandler):
                 acct = _get_account_by_id(account_id) if account_id is not None else None
                 if acct is None:
                     acct = Account(cid)
+            elif pg_store.enabled():
+                # Linking a character that already belongs to another account:
+                # merge the two rather than fork it into this one (which strands
+                # all of the other account's data behind the character).
+                owner_id = pg_store.char_account_get(cid)
+                if owner_id is not None and owner_id != acct.account_id:
+                    owner = _get_account_by_id(owner_id)
+                    if owner is not None and owner is not acct and owner.characters:
+                        acct = _merge_accounts(*_pick_survivor(owner, acct))
             with acct.lock:
                 if acct.account_id is None:
                     acct.account_id = cid
@@ -7092,8 +7257,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(st, set_cookie=cookie)
             elif parsed.path == "/api/auth/logout":
                 result = do_auth_logout(q)
+                expire = pg_store.enabled() and result.get("logged_out", True)
                 self._send_json(result,
-                                set_cookie=_expire_cookie_header() if pg_store.enabled() else None)
+                                set_cookie=_expire_cookie_header() if expire else None)
             elif parsed.path in _GET_ROUTES:
                 self._send_json(_GET_ROUTES[parsed.path](q))
             else:

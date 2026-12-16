@@ -51,6 +51,22 @@ class FakePG:
     def account_get(self, aid):
         return self.accounts.get(aid)
 
+    def accounts_all(self):
+        return list(self.accounts.items())
+
+    def kv_keys_with_suffix(self, suffix):
+        return [k for k in self.kv if k.endswith(suffix)]
+
+    def account_rows_merge(self, survivor, loser):
+        for store in (self.prefs, self.favorites, self.profiles,
+                      self.delivered_jobs, self.order_events):
+            for (a, rest) in list(store):
+                if a == loser and (survivor, rest) not in store:
+                    store[(survivor, rest)] = store.pop((a, rest))
+        for s in self.sessions.values():
+            if s["account_id"] == loser:
+                s["account_id"] = survivor
+
     def account_set(self, aid, data, ts):
         self.accounts[aid] = data
 
@@ -732,3 +748,135 @@ class TestReLogin:
         assert pg.char_account_get(100) == 100
         resolved = lp_web._get_account_by_id(pg.char_account_get(100))
         assert resolved.account_id == a.account_id
+
+
+# ── Split accounts: one character in two accounts must never strand data ───────
+
+def _two_char_acct(fake, aid, cids):
+    a = lp_web.Account(aid)
+    for cid in cids:
+        a.characters[cid] = {"character_id": cid, "name": f"C{cid}", "scopes": [],
+                             "refresh_token": f"rt{aid}", "access_token": None,
+                             "expires_at": 0}
+    a.active_char_id = cids[0]
+    lp_web._persist_account(a)
+    with lp_web._REGISTRY_LOCK:
+        lp_web._ACCOUNTS[aid] = a
+    return a
+
+
+class TestLogoutKeepsSession:
+    def _logout(self, pg, acct, q):
+        h = _FakeHandler(f"emt_sid={lp_web._new_session(acct)}")
+        h.path = "/api/auth/logout" + q
+        h.do_GET()
+        return h
+
+    def test_removing_one_char_keeps_the_cookie(self, pg):
+        a = _two_char_acct(pg, 100, [100, 200])
+        h = self._logout(pg, a, "?char_id=200")
+        assert h.sent[1] == {"ok": True, "logged_out": False}
+        assert h.set_cookie is None            # still logged in as 100
+        assert 200 not in a.characters and pg.account_get(100) is not None
+
+    def test_removing_last_char_or_full_logout_expires_cookie(self, pg):
+        a = _two_char_acct(pg, 100, [100])
+        h = self._logout(pg, a, "?char_id=100")
+        assert h.sent[1]["logged_out"] is True
+        assert "Max-Age=0" in h.set_cookie
+        b = _two_char_acct(pg, 300, [300, 400])
+        h = self._logout(pg, b, "")
+        assert "Max-Age=0" in h.set_cookie
+
+
+class TestMergeBlob:
+    def test_lists_union_by_id_keep_wins(self):
+        keep = [{"id": 1, "v": "k"}]
+        other = [{"id": 1, "v": "o"}, {"id": 2, "v": "o"}]
+        assert lp_web._merge_blob(keep, other) == [{"id": 1, "v": "k"}, {"id": 2, "v": "o"}]
+
+    def test_empty_keep_list_takes_other(self):
+        assert lp_web._merge_blob([], [{"id": 1}]) == [{"id": 1}]
+
+    def test_nested_dicts_and_ledgers(self):
+        keep = {"20": [{"transaction_id": 1, "units": 5}], "v": 1}
+        other = {"20": [{"transaction_id": 2, "units": 3}], "183": [], "v": 9}
+        out = lp_web._merge_blob(keep, other)
+        assert [f["transaction_id"] for f in out["20"]] == [1, 2]
+        assert out["183"] == [] and out["v"] == 1
+
+    def test_unidentifiable_lists_keep_survivor(self):
+        assert lp_web._merge_blob([1, 2], [3]) == [1, 2]
+
+
+class TestSplitAccountHeal:
+    """The Dec-15 incident: char A's account (all history) and a fresh account
+    holding B + A. Every module read the fresh, empty account."""
+
+    def _split(self, pg):
+        old = _two_char_acct(pg, 100, [100])
+        new = _two_char_acct(pg, 200, [200, 100])
+        pg.char_account[100] = 100   # the old account keeps re-claiming the index
+        pg.kv["ind_tracked_builds:100"] = [{"id": "b1"}, {"id": "b2"}]
+        pg.kv["ind_tracked_builds:200"] = []
+        pg.kv["mining_ledger:200"] = {"chars": {"200": {"rows": {"d|s|1": 5}}}}
+        pg.kv["ind_last_scan:100"] = {"scan": "old"}
+        pg.kv["ind_last_scan:200"] = {"scan": "new"}
+        pg.prefs[(100, "tab")] = "industry"
+        pg.prefs[(200, "tab")] = "combat"
+        pg.prefs[(200, "only_new")] = 1
+        sid = lp_web._new_session(new)
+        return old, new, sid
+
+    def test_heal_merges_into_the_account_with_history(self, pg):
+        old, new, sid = self._split(pg)
+        assert lp_web._heal_split_accounts() == 1
+        assert pg.account_get(200) is None
+        assert set(old.characters) == {100, 200}
+        assert pg.char_account_get(200) == 100 and pg.char_account_get(100) == 100
+        # the user's existing cookie now resolves to the merged account
+        assert pg.session_get(sid) == 100
+        assert lp_web._resolve_session(sid) is old
+        assert [b["id"] for b in pg.kv["ind_tracked_builds:100"]] == ["b1", "b2"]
+        assert pg.kv["mining_ledger:100"]["chars"]["200"]["rows"] == {"d|s|1": 5}
+        assert pg.kv["ind_last_scan:100"] == {"scan": "old"}   # snapshot, not unioned
+        assert pg.prefs[(100, "tab")] == "industry" and pg.prefs[(100, "only_new")] == 1
+        assert 200 not in lp_web._ACCOUNTS
+        assert lp_web._heal_split_accounts() == 0             # idempotent
+
+    def test_no_split_no_merge(self, pg):
+        _two_char_acct(pg, 100, [100, 101])
+        _two_char_acct(pg, 300, [300])
+        assert lp_web._heal_split_accounts() == 0
+        assert pg.account_get(300) is not None
+
+
+class TestLinkMerges:
+    exchange = TestOAuthBinding.exchange
+    _begin = TestOAuthBinding._begin
+    _callback = TestOAuthBinding._callback
+
+    def test_linking_another_accounts_character_merges(self, pg, exchange):
+        # 999 (the character the SSO returns) already owns an account with history.
+        owner = _acct(pg, 999)
+        pg.kv["ind_tracked_builds:999"] = [{"id": "x"}]
+        fresh = _acct(pg, 100)
+        cookie = f"emt_sid={lp_web._new_session(fresh)}"
+        state, nonce = self._begin(cookie)
+        h = self._callback(state, f"{cookie}; {nonce}")
+        assert h.redirect[0] == "/"
+        assert pg.account_get(100) is None
+        assert set(owner.characters) == {999, 100}
+        assert pg.char_account_get(100) == 999
+        assert lp_web._resolve_session(cookie.split("=", 1)[1]) is owner
+
+    def test_linking_keeps_the_bigger_account(self, pg, exchange):
+        _acct(pg, 999)                                  # stray, no history
+        main = _acct(pg, 100)
+        pg.kv["ind_tracked_builds:100"] = [{"id": "a"}, {"id": "b"}]
+        cookie = f"emt_sid={lp_web._new_session(main)}"
+        state, nonce = self._begin(cookie)
+        self._callback(state, f"{cookie}; {nonce}")
+        assert pg.account_get(999) is None
+        assert set(main.characters) == {100, 999}
+        assert pg.char_account_get(999) == 100

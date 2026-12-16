@@ -154,6 +154,56 @@ def account_delete(account_id):
         conn.execute("DELETE FROM mono_accounts WHERE account_id = %s", (account_id,))
 
 
+def accounts_all():
+    """Every stored account as ``[(account_id, data)]``."""
+    with _get_pool().connection() as conn:
+        return [(r[0], r[1]) for r in conn.execute(
+            "SELECT account_id, data FROM mono_accounts").fetchall()]
+
+
+def kv_keys_with_suffix(suffix):
+    """Every mono_kv key ending with ``suffix`` (e.g. ":<account_id>")."""
+    with _get_pool().connection() as conn:
+        rows = conn.execute(
+            "SELECT key FROM mono_kv WHERE key LIKE %s",
+            ("%" + suffix.replace("%", r"\%").replace("_", r"\_"),)).fetchall()
+    return [r[0] for r in rows]
+
+
+# Per-account row tables and the rest of each one's primary key. A merge moves a
+# losing account's rows to the survivor unless the survivor already has a row with
+# the same key (the survivor's wins; the loser's stays behind, untouched).
+_ACCOUNT_ROW_TABLES = (
+    ("mono_account_settings", ()),
+    ("mono_delivered_jobs", ("character_id",)),
+    ("mono_order_state", ("character_id",)),
+    ("mono_order_events", ("event_id",)),
+    ("mono_notes", ("id",)),
+    ("mono_wallet_history", ("character_id", "ts")),
+    ("mono_location_trail", ("character_id", "entered_at")),
+    ("mono_exploration_sessions", ("character_id", "run_id")),
+    ("mono_prefs", ("key",)),
+    ("mono_favorites", ("blueprint_id",)),
+    ("mono_profiles", ("profile_id",)),
+)
+
+
+def account_rows_merge(survivor_id, loser_id):
+    """Fold one account's per-account rows into another, in one transaction, and
+    repoint the loser's browser sessions so they keep working (as the survivor)."""
+    with _get_pool().connection() as conn:
+        with conn.transaction():
+            for table, cols in _ACCOUNT_ROW_TABLES:
+                same = "".join(f" AND s.{c} = t.{c}" for c in cols)
+                conn.execute(
+                    f"UPDATE {table} t SET account_id = %s WHERE t.account_id = %s "
+                    f"AND NOT EXISTS (SELECT 1 FROM {table} s "
+                    f"WHERE s.account_id = %s{same})",
+                    (survivor_id, loser_id, survivor_id))
+            conn.execute("UPDATE mono_sessions SET account_id = %s WHERE account_id = %s",
+                         (survivor_id, loser_id))
+
+
 # ── character -> account reverse index ───────────────────────────────────────
 
 def char_account_get(character_id):

@@ -196,9 +196,9 @@ function _cmbLegend(d){
   const count={}; all.forEach(r=>{ const k=(r.danger||{}).level; count[k]=(count[k]||0)+1; });
   return `<div class="msite-legend"><span class="lg-dimval">Danger</span>${(d.levels||[]).map(l=>{
       const on=sel.includes(l.key);
-      return `<button class="msite-dg msite-dg-${l.key} cmb-dgf ${sel.length?(on?"on":"off"):""}" data-lv="${l.key}"
+      return `<button class="msite-dg msite-dg-${l.key} msite-dgf cmb-dgf ${sel.length?(on?"on":"off"):""}" data-lv="${l.key}"
         data-tip="${on?"Hide":"Show only"} ${authEsc(l.label)} systems">${authEsc(l.label)} <b>${count[l.key]||0}</b></button>`;}).join("")}
-      ${sel.length?`<button class="secondary cmb-dg-all">Show all</button>`:""}</div>`;
+      ${sel.length?`<button class="secondary msite-dg-all cmb-dg-all">Show all</button>`:""}</div>`;
 }
 
 // A ship's grades against one faction, as two chips with the why.
@@ -255,7 +255,7 @@ function _cmbHeroHtml(p, detail){
       <div class="msite-fact-l">${label}</div><div class="msite-fact-v">${value}</div>${sub?`<div class="msite-fact-s">${sub}</div>`:""}</div>`;
   const fit=s?_cmbFitCells(s, p.k):null;
   const earn=p.measured!=null?fmtISK(p.measured):p.est!=null?`~${fmtISK(p.est)}`:"—";
-  return `<section class="stats-card msite-hero">
+  return `<section class="stats-card msite-hero cmb-hero">
     <div class="msite-hero-kicker">${detail?`Best place for ${authEsc(f.short||f.name)}`:"Most lucrative"}</div>
     <div class="msite-hero-title">Run <b>${authEsc(p.site?p.site.name:"combat anomalies")}</b> in <b>${authEsc(r.name)}</b>${s?` with <b>${authEsc(_cmbShipLabel(s))}</b>`:""}</div>
     <div class="msite-hero-sub">${_cmbSec(r.sec)} ${authEsc(r.region)} · ${r.jumps===0?"in Jita":`${r.jumps} jump${r.jumps===1?"":"s"} from Jita`} · ${authEsc(f.name)}${s?` · your ship is in ${authEsc(s.place)}`:""}</div>

@@ -24,6 +24,10 @@
        still reads as violet at mid-scale. Apply via the .heat-N text classes. */
     --heat-1:#5fa8ff; --heat-2:#8f8ff0; --heat-3:#b085f5;
     --heat-4:#d873a0; --heat-5:#e86a45;
+    /* Damage types (Combat tab), in EVE's own colours. Shown only as a dot next
+       to the name: coloured TEXT there is kept for good/bad status (danger,
+       grades), so "Thermal" never reads like the "Dangerous" orange. */
+    --dmg-em:#5fa8ff; --dmg-therm:#e5604a; --dmg-kin:#9aa6b2; --dmg-exp:#e8a33c;
   }
   /* Generic heat-scale text colours — not tied to any one table. */
   .heat-1 { color:var(--heat-1); } .heat-2 { color:var(--heat-2); }
@@ -3498,11 +3502,16 @@
   .cmb-grade-good { color:#8fd16a; border-color:#5d8a45; }
   .cmb-grade-ok { color:#e0b43c; border-color:rgba(224,180,60,.5); }
   .cmb-grade-weak { color:#e8794a; border-color:rgba(232,121,74,.55); }
-  .cmb-dmg { font-weight:600; white-space:nowrap; }
-  .cmb-dmg-em { color:#7fb2ff; }
-  .cmb-dmg-therm { color:#f08a5d; }
-  .cmb-dmg-kin { color:#c8c8c8; }
-  .cmb-dmg-exp { color:#e0b43c; }
+  .cmb-dmg { font-weight:600; white-space:nowrap; color:inherit; }
+  .cmb-dmg::before { content:""; display:inline-block; width:.55em; height:.55em; border-radius:50%;
+    margin-right:.3em; vertical-align:.08em; background:var(--cmb-dmg, var(--dim)); }
+  .cmb-dmg-em { --cmb-dmg:var(--dmg-em); }
+  .cmb-dmg-therm { --cmb-dmg:var(--dmg-therm); }
+  .cmb-dmg-kin { --cmb-dmg:var(--dmg-kin); }
+  .cmb-dmg-exp { --cmb-dmg:var(--dmg-exp); }
+  /* The hero's facts hold two damage types or two grade chips: wrap them
+     rather than clip them mid-word. */
+  .cmb-hero .msite-fact-v { white-space:normal; }
   .cmb-otable tr.cmb-pick { cursor:pointer; }
   .cmb-fitbox { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:7px 10px; margin:6px 0 4px; }
   .cmb-refit { margin:4px 0 6px 18px; padding:0; font-size:12px; line-height:1.6; }

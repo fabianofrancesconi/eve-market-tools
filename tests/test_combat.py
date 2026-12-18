@@ -734,6 +734,14 @@ CMB.sort = "pay";
 // The danger filter: only Quiet systems.
 CMB.danger = ["afk"];
 assert.deepEqual(_cmbShown().map(r=>r.name), ["Alpha"]);
+// Its chips share Mining's filter styles (dark chip, on/off states): without
+// msite-dgf they fell back to the browser's light-grey button face.
+renderCombat();
+h = body.innerHTML;
+assert.match(h, /class="msite-dg msite-dg-afk msite-dgf cmb-dgf on"/);
+assert.match(h, /class="msite-dg msite-dg-low msite-dgf cmb-dgf off"/);
+assert.match(h, /class="secondary msite-dg-all cmb-dg-all"/);
+assert.match(h, /class="stats-card msite-hero cmb-hero"/);
 CMB.danger = [];
 
 // No ships known: rank by what the place could pay.
@@ -768,3 +776,22 @@ def test_combat_page():
     script = HARNESS + sources + "\n(()=>{\n" + CHECKS + "\n})();"
     r = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
+
+
+def test_combat_colours():
+    """Damage types wear EVE's colours as a dot, not as text colour: coloured
+    text in the tab means good/bad (danger, grades), and Thermal/Explosive text
+    used to match the Dangerous/Stay-alert oranges."""
+    import re
+    css = (_ROOT / "static" / "style.css").read_text()
+    rules = dict(re.findall(r"\.(cmb-dmg(?:-\w+)?)\s*\{([^}]*)\}", css))
+    assert "color:inherit" in rules["cmb-dmg"].replace(" ", "")
+    for t in ("em", "therm", "kin", "exp"):
+        decl = rules[f"cmb-dmg-{t}"].replace(" ", "")
+        assert decl == f"--cmb-dmg:var(--dmg-{t});", decl
+        assert re.search(rf"--dmg-{t}:#[0-9a-f]{{6}}", css)
+    assert re.search(r"\.cmb-dmg::before\s*\{[^}]*background:var\(--cmb-dmg", css)
+    # The filter chips' look lives on msite-dgf, which combat.js now sets.
+    assert re.search(r"\.msite-dgf\s*\{[^}]*background:none", css)
+    # Two damage types / two grade chips wrap instead of being clipped.
+    assert re.search(r"\.cmb-hero \.msite-fact-v\s*\{\s*white-space:normal", css)

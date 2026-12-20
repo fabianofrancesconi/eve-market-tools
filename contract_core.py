@@ -672,9 +672,11 @@ def buy_bids(store, now=None, limit=5, exclude_issuer=None):
     additionally carries the copy's ``runs``/``me``/``te`` when ESI provided
     them.
 
-    ``exclude_issuer`` skips contracts issued by that character — the viewer
-    is never their own counterparty. Records predating ``issuer_id`` (the
-    field missing) are kept: fail-open, since this is display-only.
+    ``exclude_issuer`` skips contracts issued by any of those characters — a
+    single character id or an iterable of them (an account is a set of linked
+    characters; the viewer is never their own counterparty on any of them).
+    Records predating ``issuer_id`` (the field missing) are kept: fail-open,
+    since this is display-only.
 
     Display-only: a bid is not a sale, so this never feeds ``type_signals``
     or ``reference_prices`` and needs no proven sale to show. Note that BPC
@@ -682,11 +684,16 @@ def buy_bids(store, now=None, limit=5, exclude_issuer=None):
     (e.g. auto-accept) must check compatibility first — a bid entry only
     describes what the issuer asked for."""
     now = _parse_ts(now) or _now()
+    if exclude_issuer is None:
+        excluded = frozenset()
+    elif isinstance(exclude_issuer, (int, str)):
+        excluded = frozenset((exclude_issuer,))
+    else:
+        excluded = frozenset(exclude_issuer)
     acc = {}
     for obs in (store.get("contracts") or {}).values():
         issuer = obs.get("issuer_id")
-        if exclude_issuer is not None and issuer is not None \
-                and issuer == exclude_issuer:
+        if issuer is not None and issuer in excluded:
             continue
         it = buy_item_of(obs)
         up = buy_unit_price(obs)

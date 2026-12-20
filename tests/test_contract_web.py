@@ -427,6 +427,18 @@ class TestBuyContractBids:
         assert [b["contract_id"] for b in got["bids"]] == [2]
         assert got["best_bid"] == 300.0
 
+    def test_own_issuers_as_set_excluded(self, monkeypatch):
+        # The account is a set of linked characters: a bid from ANY of them is
+        # the viewer's own, not outside demand — the active character alone
+        # is not enough. Records without an issuer stay (fail-open).
+        recs = [_buy_rec(1, 500.0, issuer=7),   # linked char A → skipped
+                _buy_rec(2, 400.0, issuer=8),   # linked char B → skipped
+                _buy_rec(3, 300.0, issuer=9),   # a stranger → kept
+                _buy_rec(4, 200.0)]             # no issuer → kept
+        got = self._bids(monkeypatch, recs, exclude_issuer={7, 8})
+        assert [b["contract_id"] for b in got["bids"]] == [3, 4]
+        assert got["n_bids"] == 2 and got["best_bid"] == 300.0
+
     def test_legacy_record_without_issuer_key_is_kept(self, monkeypatch):
         rec = _buy_rec(1, 100.0, issuer=7)
         del rec["issuer_id"]                     # stored before the field existed
@@ -467,8 +479,9 @@ class TestBuyContractBids:
 
     def test_detail_payload_carries_buy_bids(self):
         src = (_ROOT / "lp-web.py").read_text(encoding="utf-8")
-        # The viewer's own contracts are filtered out at display time.
-        assert '_bids = _buy_contract_bids(pid, exclude_issuer=acct.active_char_id)' in src
+        # Every linked character's contracts are filtered out at display time —
+        # the account is a set of characters, none is its own counterparty.
+        assert '_bids = _buy_contract_bids(pid, exclude_issuer=set(acct.characters))' in src
         assert 'detail["buy_bids"] = _bids' in src
 
     def test_tracker_and_detail_render_buy_bids_display_only(self):

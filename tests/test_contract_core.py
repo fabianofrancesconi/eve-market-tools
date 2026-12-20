@@ -230,6 +230,20 @@ class TestBuyBids:
         assert [b["contract_id"] for b in got["bids"]] == [3, 2]
         assert got["n_bids"] == 2 and got["best_bid"] == 300.0
 
+    def test_exclude_issuer_iterable_skips_every_linked_character(self):
+        # An account is a set of linked characters: a bid issued by ANY of
+        # them is the viewer's own, not outside demand. A scalar still works
+        # (see above); an empty iterable excludes nothing.
+        store = _store(_buy_obs(1, 100.0, issuer=7),    # linked char A
+                       _buy_obs(2, 200.0, issuer=8),    # linked char B
+                       _buy_obs(3, 300.0, issuer=9),    # a stranger
+                       _buy_obs(4, 400.0))              # no issuer → kept
+        got = cc.buy_bids(store, now=T1, exclude_issuer={7, 8})["100"]
+        assert [b["contract_id"] for b in got["bids"]] == [4, 3]
+        assert got["n_bids"] == 2 and got["best_bid"] == 400.0
+        assert cc.buy_bids(store, now=T1,
+                           exclude_issuer=set())["100"]["n_bids"] == 4
+
     def test_without_exclude_own_bids_shown(self):
         store = _store(_buy_obs(1, 100.0, issuer=7))
         assert cc.buy_bids(store, now=T1)["100"]["n_bids"] == 1

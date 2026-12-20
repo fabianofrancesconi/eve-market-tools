@@ -6724,9 +6724,10 @@ def do_ind_detail(q):
                                if _sig and _sig.get("n_listed") else [])
     # Buy-side contracts: somebody is *asking* for this product. Display-only
     # (a bid is not a sale); absent when no buy contract is still listed.
-    # The viewer's own contracts are excluded — nobody is their own counterparty.
+    # Every linked character's contracts are excluded — an account is a set of
+    # characters, and nobody is their own counterparty on any of them.
     try:
-        _bids = _buy_contract_bids(pid, exclude_issuer=acct.active_char_id)
+        _bids = _buy_contract_bids(pid, exclude_issuer=set(acct.characters))
     except Exception as e:  # noqa: BLE001
         print(f"[ind] buy contract bids for {pid} failed: {type(e).__name__}: {e}",
               file=sys.stderr)
@@ -6971,9 +6972,10 @@ def _open_contract_asks(type_id, limit=5):
 def _buy_contract_bids(type_id, limit=5, exclude_issuer=None):
     """Still-listed pure buy contracts asking for one type (items, not BPCs),
     highest bid first. Display-only: a bid is not a sale, so this feeds no
-    profit maths and needs no proven sale to show. ``exclude_issuer`` skips
-    the viewer's own contracts. ``None`` when there are no bids, so the
-    caller can omit the field entirely."""
+    profit maths and needs no proven sale to show. ``exclude_issuer`` (a
+    character id or an iterable of them — every linked character of the
+    account) skips the viewer's own contracts. ``None`` when there are no
+    bids, so the caller can omit the field entirely."""
     store = _contract_load(CONTRACT_REGION)
     with _CONTRACT_STORE_LOCK:
         got = contract_core.buy_bids(store, limit=limit,

@@ -342,9 +342,10 @@ function markSettingsApplied(){ _settingsReady=true; }
 // ── Tab switching ─────────────────────────────────────────────────────────
 let ACTIVE_TAB = "lp";
 // Each tab has a clean URL so a refresh/bookmark reopens the same module.
-const TAB_PATH = { lp:"/", arb:"/arbitrage", ind:"/industry", char:"/character", notes:"/notes", exp:"/exploration", mine:"/mining", aby:"/abyss", combat:"/combat" };
+const TAB_PATH = { lp:"/", arb:"/arbitrage", ind:"/industry", contracts:"/contracts", char:"/character", notes:"/notes", exp:"/exploration", mine:"/mining", aby:"/abyss", combat:"/combat" };
 const PATH_TAB = { "/":"lp", "/lp":"lp", "/arbitrage":"arb", "/arb":"arb",
                    "/industry":"ind", "/ind":"ind",
+                   "/contracts":"contracts", "/contract":"contracts",
                    "/character":"char", "/char":"char",
                    "/notes":"notes", "/exploration":"exp", "/exp":"exp",
                    "/mining":"mine", "/mine":"mine",
@@ -359,9 +360,11 @@ function switchTab(tab, opts){
     if(location.pathname !== p) history.pushState({tab}, "", p);
   }
   document.querySelectorAll(".tab").forEach(t=>t.classList.toggle("active", t.dataset.tab===tab));
-  $("#global-costs").classList.toggle("hidden", tab==="notes"||tab==="char"||tab==="exp"||tab==="aby"||tab==="mine"||tab==="combat");
+  $("#global-costs").classList.toggle("hidden", tab==="notes"||tab==="char"||tab==="exp"||tab==="aby"||tab==="mine"||tab==="combat"||tab==="contracts");
   $("#lp-controls").classList.toggle("hidden", tab!=="lp");
   $("#arb-controls").classList.toggle("hidden", tab!=="arb");
+  $("#contract-controls").classList.toggle("hidden", tab!=="contracts");
+  $("#contract-tablewrap").classList.toggle("hidden", tab!=="contracts");
   $("#lp-tablewrap").classList.toggle("hidden", tab!=="lp");
   $("#arb-tablewrap").classList.toggle("hidden", tab!=="arb");
   $("#char-tablewrap").classList.toggle("hidden", tab!=="char");
@@ -375,6 +378,7 @@ function switchTab(tab, opts){
   setStatus("");
   document.title = tab==="lp" ? "EVE LP Store Scanner"
                 : tab==="arb" ? "EVE Arbitrage Scanner"
+                : tab==="contracts" ? "EVE Contract Market"
                 : tab==="char" ? "EVE Character Overview"
                 : tab==="notes" ? "EVE Notes"
                 : tab==="exp" ? "EVE Exploration Guide"
@@ -383,6 +387,7 @@ function switchTab(tab, opts){
                 : tab==="combat" ? "EVE Combat Finder" : "EVE Industry Planner";
   setPref('active_tab', tab);
   if(tab==="aby" && typeof abyInit==="function") abyInit();
+  if(tab==="contracts" && typeof contractsOnEnterTab==="function") contractsOnEnterTab();
   if(tab==="mine" && typeof mineOnEnterTab==="function") mineOnEnterTab();
   if(tab==="combat" && typeof cmbOnEnterTab==="function") cmbOnEnterTab();
   if(tab==="ind" && AUTH.loggedIn){

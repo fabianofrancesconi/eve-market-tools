@@ -194,6 +194,7 @@ async function loadSettings(){
       // just below; don't re-push history for either.
       if(s.active_tab==="arb") switchTab("arb", {url:false});
       else if(s.active_tab==="ind") switchTab("ind", {url:false});
+      else if(s.active_tab==="contracts") switchTab("contracts", {url:false});
       else if(s.active_tab==="notes") switchTab("notes", {url:false});
       else if(s.active_tab==="exp") switchTab("exp", {url:false});
       else if(s.active_tab==="aby") switchTab("aby", {url:false});

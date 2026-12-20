@@ -1185,3 +1185,121 @@ class TestBulkTrainingTime:
             assert result[bp["blueprint_id"]] > direct_only
         finally:
             conn.close()
+
+
+# ---------------------------------------------------------------------------
+# contract channel (third sell path: public-contract reference ask)
+# ---------------------------------------------------------------------------
+
+class TestContractChannel:
+    """evaluate_industry / build_industry_detail with contract_prices.
+
+    Contract sale = gross minus the 1%-capped-at-500k contract fee, NO sales
+    tax / broker fee. It is a reference exit (the ask is a listing, not a fill)
+    — same epistemic status as the instant dump.
+    """
+
+    # Base row (no contract): cost 1048, patient 812, instant 662, build 408s.
+    def _row(self, contract_prices=None, **pkw):
+        params = _params(**pkw)
+        if contract_prices is not None:
+            params["contract_prices"] = contract_prices
+        return ind_core.evaluate_industry([_bp()], _prices(), _ADJUSTED, params)[0]
+
+    def test_contract_fields_present(self):
+        # gross = 1*5000 = 5000 ; fee = min(50, 500000) = 50 ; rev = 4950
+        r = self._row({165: 5000.0})
+        assert r["contract_price"] == 5000.0
+        assert r["profit_contract"] == pytest.approx(4950.0 - 1048.0)
+        assert r["margin_contract"] == pytest.approx((4950.0 - 1048.0) / 1048.0)
+        assert r["isk_per_hour_contract"] == pytest.approx(
+            (4950.0 - 1048.0) / (408.0 / 3600.0))
+        assert r["total_profit_contract"] == pytest.approx(4950.0 - 1048.0)  # runs=1
+
+    def test_contract_can_be_profit_best(self):
+        # 3902 > patient 812 and > instant 662 → contract wins the best figures.
+        r = self._row({165: 5000.0})
+        assert r["profit_best"] == pytest.approx(3902.0)
+        assert r["margin_best"] == pytest.approx(3902.0 / 1048.0)
+        assert r["isk_per_hour_best"] == pytest.approx(3902.0 / (408.0 / 3600.0))
+
+    def test_patient_still_wins_when_contract_is_worse(self):
+        # 1*1000*(1-0.01) - 1048 = -104.8 → contract channel loses to 812.
+        r = self._row({165: 1000.0})
+        assert r["profit_contract"] == pytest.approx(990.0 - 1048.0)
+        assert r["profit_best"] == pytest.approx(812.0)
+
+    def test_batch_fee_applied_per_run(self):
+        # 100 runs: revenue linear (4950*100), fee once per sale (per run),
+        # batch cost 1048*100 = 104800.
+        r = self._row({165: 5000.0}, runs=100)
+        assert r["total_profit_contract"] == pytest.approx(4950.0 * 100 - 104_800.0)
+
+    def test_fee_cap_at_500k(self):
+        # gross 60M → uncapped fee would be 600k; capped at 500k → rev 59.5M.
+        r = self._row({165: 60_000_000.0})
+        assert r["profit_contract"] == pytest.approx(59_500_000.0 - 1048.0)
+
+    def test_backward_compat_without_contract_prices(self):
+        # No contract_prices → every contract field is None and the best
+        # figures are unchanged from the pre-feature behaviour.
+        r = self._row()
+        assert r["contract_price"] is None
+        assert r["profit_contract"] is None
+        assert r["margin_contract"] is None
+        assert r["isk_per_hour_contract"] is None
+        assert r["total_profit_contract"] is None
+        assert r["profit_best"] == pytest.approx(812.0)
+
+    def test_contract_price_for_other_product_ignored(self):
+        # A price signal for a different item must not leak into this row.
+        r = self._row({999: 5000.0})
+        assert r["contract_price"] is None
+        assert r["profit_contract"] is None
+
+    def test_contract_survives_instant_gate(self):
+        # Empty buy book blanks the instant channel; the contract reference
+        # exit is independent of live book depth and must stay.
+        prices = _prices({165: {"sell_min": 2000.0, "buy_max": 1800.0,
+                                "buy_volume": 0.0}})
+        row = ind_core.evaluate_industry(
+            [_bp()], prices, _ADJUSTED,
+            _params(contract_prices={165: 5000.0}))[0]
+        assert row["profit_instant"] is None
+        assert row["profit_contract"] == pytest.approx(3902.0)
+        assert row["profit_best"] == pytest.approx(3902.0)
+
+
+class TestContractChannelDetail:
+    def test_detail_contract_fields(self):
+        # gross 5000, fee 50 → rev 4950 ; profit 3902 ; batch (10 runs) 39020.
+        params = _params(runs=10, adjusted=_ADJUSTED, contract_prices={165: 5000.0})
+        d = ind_core.build_industry_detail(_bp(), _prices(), {}, _VOLUMES, params)
+        assert d["contract_price"] == 5000.0
+        assert d["revenue_contract"] == pytest.approx(4950.0)
+        assert d["profit_contract"] == pytest.approx(3902.0)
+        assert d["profit_contract_batch"] == pytest.approx(4950.0 * 10 - 10_480.0)
+        # detail has no profit_best key (UI derives it client-side); the
+        # contract channel must be the max of the three per-run channels.
+        assert max(d["profit_patient"], d["profit_instant"],
+                   d["profit_contract"]) == pytest.approx(3902.0)
+
+    def test_detail_matches_evaluate(self):
+        # The detail panel and the scan must agree on the contract channel.
+        params = _params(runs=37, adjusted=_ADJUSTED, contract_prices={165: 5000.0})
+        d = ind_core.build_industry_detail(_bp(), _prices(), {}, _VOLUMES, params)
+        row = ind_core.evaluate_industry([_bp()], _prices(), _ADJUSTED, params)[0]
+        assert d["profit_contract"] == pytest.approx(row["profit_contract"])
+        assert d["profit_contract_batch"] == pytest.approx(row["total_profit_contract"])
+        # detail's best (derived client-side as max of the three channels) must
+        # agree with the scan's profit_best.
+        assert max(d["profit_patient"], d["profit_instant"],
+                   d["profit_contract"]) == pytest.approx(row["profit_best"])
+
+    def test_detail_backward_compat(self):
+        d = ind_core.build_industry_detail(
+            _bp(), _prices(), {}, _VOLUMES, _params(adjusted=_ADJUSTED))
+        assert d["contract_price"] is None
+        assert d["revenue_contract"] is None
+        assert d["profit_contract"] is None
+        assert d["profit_contract_batch"] is None

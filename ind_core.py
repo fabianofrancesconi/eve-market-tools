@@ -28,6 +28,7 @@ from pathlib import Path
 
 import requests
 
+import contract_core
 import lp_core
 from lp_core import ESI, HEADERS, USER_AGENT, _best, load_json, save_json
 
@@ -1413,7 +1414,9 @@ def evaluate_industry(candidates, prices, adjusted, params):
     daily_vols (product_id -> median daily volume, for days-to-sell), volumes
     (type_id -> packaged m3, for cargo), owned_me_te (blueprint_id -> (me, te)
     of a blueprint you actually own, overriding the uniform me/te for that row
-    only).
+    only), contract_prices (product_id -> public-contract reference ask, the
+    third sell channel: a contract sale pays the 1%-capped-at-500k contract
+    fee and NO sales tax/broker fee — a reference exit, not a guaranteed fill).
 
     Rows are sorted by isk_per_hour_patient (None last)."""
     me = params.get("me", 0)
@@ -1429,6 +1432,7 @@ def evaluate_industry(candidates, prices, adjusted, params):
     daily_vols = params.get("daily_vols") or {}
     volumes = params.get("volumes") or {}
     owned_me_te = params.get("owned_me_te") or {}
+    contract_prices = params.get("contract_prices") or {}
     patient_factor = 1 - sales_tax - broker
     instant_factor = 1 - sales_tax
 
@@ -1486,14 +1490,26 @@ def evaluate_industry(candidates, prices, adjusted, params):
             bid = None
         rev_patient = (out_qty * ask * patient_factor) if ask else None
         rev_instant = (out_qty * bid * instant_factor) if bid else None
+        # Third sell channel: sell the batch via a public contract at the
+        # region's reference ask. Contract sales pay the 1%-capped-at-500k
+        # contract fee and no sales/broker fee. It is a REFERENCE exit (the
+        # ask is someone else's listing, not a fill) — same epistemic status
+        # as the instant dump, and only present when the Contracts scanner has
+        # a clean single-item price point for this product.
+        cprice = contract_prices.get(pid)
+        rev_contract = contract_core.contract_revenue(out_qty, cprice) if cprice else None
         profit_patient = (rev_patient - operating_cost) if rev_patient is not None else None
         profit_instant = (rev_instant - operating_cost) if rev_instant is not None else None
-        profit_best = _best(profit_patient, profit_instant)
-        # Batch profit off the batch cost (revenue is linear in N).
+        profit_contract = (rev_contract - operating_cost) if rev_contract is not None else None
+        profit_best = _best(profit_patient, profit_instant, profit_contract)
+        # Batch profit off the batch cost (revenue is linear in N; each run's
+        # output is its own contract sale, so the fee applies per sale).
         batch_profit_patient = (None if rev_patient is None
                                 else rev_patient * n - operating_cost_batch)
         batch_profit_instant = (None if rev_instant is None
                                 else rev_instant * n - operating_cost_batch)
+        batch_profit_contract = (None if rev_contract is None
+                                 else rev_contract * n - operating_cost_batch)
         margin = lambda pr: (pr / operating_cost) if (pr is not None and operating_cost > 0) else None
         # Runs of profit needed to recoup the BPO purchase (T1 only).
         payback_runs = (math.ceil(bp_buyin / profit_best)
@@ -1539,19 +1555,24 @@ def evaluate_industry(candidates, prices, adjusted, params):
             "missing_price": missing_price,
             "ask": ask,
             "bid": bid,
+            "contract_price": cprice,   # public-contract reference ask (None = no signal)
             "profit_patient": profit_patient,
             "profit_instant": profit_instant,
+            "profit_contract": profit_contract,
             "profit_best": profit_best,
             "margin_patient": margin(profit_patient),
             "margin_instant": margin(profit_instant),
+            "margin_contract": margin(profit_contract),
             "margin_best": margin(profit_best),
             "build_time": secs,
             "isk_per_hour_patient": iph(profit_patient),
             "isk_per_hour_instant": iph(profit_instant),
+            "isk_per_hour_contract": iph(profit_contract),
             "isk_per_hour_best": iph(profit_best),
             "runs": n,
             "total_profit_patient": batch_profit_patient,
             "total_profit_instant": batch_profit_instant,
+            "total_profit_contract": batch_profit_contract,
             "input_volume": in_vol_batch,
             "output_volume": None if out_vol is None else out_vol * n,
             # Per-run building blocks so the UI can rescale batch columns live
@@ -1647,13 +1668,21 @@ def build_industry_detail(bp, prices, names, volumes, params):
         bid = None
     rev_patient = (out_qty * ask * (1 - sales_tax - broker)) if ask else None
     rev_instant = (out_qty * bid * (1 - sales_tax)) if bid else None
+    # Contract channel — same reference exit as evaluate_industry (1% fee
+    # capped at 500k, no sales/broker fee), so the detail panel's profit_best
+    # agrees with the table's.
+    cprice = (params.get("contract_prices") or {}).get(pid)
+    rev_contract = contract_core.contract_revenue(out_qty, cprice) if cprice else None
     profit_patient = None if rev_patient is None else rev_patient - operating_cost
     profit_instant = None if rev_instant is None else rev_instant - operating_cost
-    profit_best = _best(profit_patient, profit_instant)
+    profit_contract = None if rev_contract is None else rev_contract - operating_cost
+    profit_best = _best(profit_patient, profit_instant, profit_contract)
     batch_profit_patient = (None if rev_patient is None
                             else rev_patient * n - operating_cost_batch)
     batch_profit_instant = (None if rev_instant is None
                             else rev_instant * n - operating_cost_batch)
+    batch_profit_contract = (None if rev_contract is None
+                             else rev_contract * n - operating_cost_batch)
     payback_runs = (math.ceil(bp_buyin / profit_best)
                     if (bp_buyin and profit_best and profit_best > 0) else None)
     payback_runs_patient = (math.ceil(bp_buyin / profit_patient)
@@ -1689,6 +1718,7 @@ def build_industry_detail(bp, prices, names, volumes, params):
         "missing_price": cost["missing_price"] or invention_datacores_missing(inv, prices),
         "ask": ask,
         "bid": bid,
+        "contract_price": cprice,   # public-contract reference ask (None = no signal)
         # Live order-book depth at the hub (units), so the detail panel can show
         # market competition (units already listed to sell) and instant-sell
         # capacity (units wanted on buy orders) without a second ESI call.
@@ -1702,10 +1732,13 @@ def build_industry_detail(bp, prices, names, volumes, params):
         "relists": relists,
         "revenue_patient": rev_patient,
         "revenue_instant": rev_instant,
+        "revenue_contract": rev_contract,
         "profit_patient": profit_patient,
         "profit_instant": profit_instant,
+        "profit_contract": profit_contract,
         "profit_patient_batch": batch_profit_patient,
         "profit_instant_batch": batch_profit_instant,
+        "profit_contract_batch": batch_profit_contract,
         "build_time": build_time(bp.get("base_time"), te,
                                  params.get("skill_profile"),
                                  params.get("skills_level", 0)),

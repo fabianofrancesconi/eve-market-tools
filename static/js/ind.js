@@ -63,10 +63,12 @@ function applyLiveDepth(r, e){
   if(e.bid==null || buyVol<need){
     for(const k of ["profit_instant","total_profit_instant","isk_per_hour_instant",
                     "margin_instant","bid","payback_runs_instant"]) r[k]=null;
-    // profit_best / its derivatives fall back to the patient figures.
-    r.profit_best=r.profit_patient;
-    r.margin_best=r.margin_patient;
-    r.isk_per_hour_best=r.isk_per_hour_patient;
+    // profit_best / its derivatives fall back to the best of the remaining
+    // channels (patient list, contract reference exit).
+    const _cands=[r.profit_patient, r.profit_contract].filter(v=>v!=null);
+    r.profit_best=_cands.length?Math.max(..._cands):null;
+    r.margin_best=(r.profit_best!=null&&r.total_cost>0)?r.profit_best/r.total_cost:null;
+    r.isk_per_hour_best=(r.profit_best!=null&&r.build_time)?r.profit_best/(r.build_time/3600):null;
   }
 }
 
@@ -97,7 +99,7 @@ function applyAskCap(r, e){
     r.isk_per_hour_patient=hrs?prof/hrs:null;
     r.payback_runs_patient=(r.bp_price&&prof>0)?Math.ceil(r.bp_price/prof):null;
   }
-  const vals=[r.profit_patient, r.profit_instant].filter(v=>v!=null);
+  const vals=[r.profit_patient, r.profit_instant, r.profit_contract].filter(v=>v!=null);
   const best=vals.length?Math.max(...vals):null;
   r.profit_best=best;
   r.margin_best=(best!=null&&cost>0)?best/cost:null;
@@ -122,10 +124,13 @@ const IND_COLS = [
   {k:"_timer",             t:"⏱ Timer",        w: 84, tip:"Live countdown for your running manufacturing job on this blueprint, pulled from EVE (refreshed every 5 min). Log in with EVE to populate.", raw:true},
   {k:"isk_per_hour_patient",t:"ISK/hr list",   w:110, tip:"Profit per hour when selling at the lowest ask (patient list order).", f:fmtISK, pn:true},
   {k:"isk_per_hour_instant",t:"ISK/hr instant",w:110, tip:"Profit per hour when selling instantly at the highest bid.", f:fmtISK, pn:true},
+  {k:"isk_per_hour_contract",t:"ISK/hr contract",w:110, tip:"Profit per hour selling via a public contract at the median public-contract ask (1% fee, cap 500K, no market tax). A reference exit for items the market can't price well — the Contracts tab signal (Jita). — = no contract signal for this item.", f:fmtISK, pn:true},
   {k:"profit_patient",     t:"Profit list",    w:105, tip:"Profit per run selling at the lowest ask (patient list order).", f:fmtISK, pn:true},
   {k:"profit_instant",     t:"Profit instant", w:105, tip:"Profit per run selling instantly at the highest bid.", f:fmtISK, pn:true},
+  {k:"profit_contract",    t:"Profit contract",w:105, tip:"Profit per run selling via a public contract at the median public-contract ask. — = no contract signal for this item.", f:fmtISK, pn:true},
   {k:"margin_patient",     t:"Margin list",    w: 75, tip:"Profit as % of cost when selling at the lowest ask.", f:fmtPct1, pn:true},
   {k:"margin_instant",     t:"Margin instant", w: 75, tip:"Profit as % of cost when selling instantly at the highest bid.", f:fmtPct1, pn:true},
+  {k:"margin_contract",    t:"Margin contract",w: 75, tip:"Profit as % of cost when selling via a public contract at the median contract ask.", f:fmtPct1, pn:true},
   {k:"build_time",         t:"Build time",     w: 72, tip:"Time for one run after TE + skills.", f:fmtDur},
   {k:"total_cost",         t:"Cost/run",       w: 98, tip:"Materials + job install + blueprint, per run.", f:fmtISK},
   {k:"bp_price",           t:"BP price",       w:108, tip:"For blueprints you own: the type — BPO (green) or BPC (cyan, with its remaining runs in parentheses). Current BPO ME/TE levels appear under the item name. If only another of your characters owns it, their name is shown below the type. Otherwise the cheapest BPO sell price in The Forge (open an item to see WHERE it's sold). 'invent' = T2, obtained by invention.", f:_bpPriceCell},
@@ -984,6 +989,11 @@ function renderIndDetail(d, container){
   const batchRevI=(effBid!=null&&fillQty)?effBid*fillQty*(1-(d.sales_tax||0)):null;
   const batchProfitL=batchRevL!=null?batchRevL-batchCost:null;
   const batchProfitI=batchRevI!=null?batchRevI-batchCost:null;
+  // Contract reference exit: the region's median public-contract ask for this
+  // item (Contracts tab, Jita). 1% fee capped at 500K, no broker/sales tax.
+  // An ask, not a fill — same epistemic status as the instant dump.
+  const batchRevC=d.revenue_contract!=null?d.revenue_contract*n:null;
+  const batchProfitC=batchRevC!=null?batchRevC-batchCost:null;
   // Why this panel's INSTANT profit can differ (often dramatically) from the
   // table's "Profit instant" / "ISK/hr instant": the scan values the instant sell
   // off the raw aggregate top bid (d.bid) and total buy volume, blind to each buy
@@ -1181,17 +1191,19 @@ function renderIndDetail(d, container){
   // here. A market strip underneath says whether the market can actually take it.
   const marginL=(batchProfitL!=null && batchCost)?batchProfitL/batchCost:null;
   const marginI=(batchProfitI!=null && batchCost)?batchProfitI/batchCost:null;
+  const marginC=(batchProfitC!=null && batchCost)?batchProfitC/batchCost:null;
   // Signed ISK for a hero figure: "+1.2M" / "−800K", sign explicit so profit vs
   // loss reads at a glance without hunting for a colour.
   const sProfit=v=> v==null?"—":(v>0?"+":v<0?"−":"")+fmtISK(Math.abs(v));
   const sPct=v=> v==null?"—":(v>0?"+":v<0?"−":"")+(Math.abs(v)*100).toFixed(1)+"%";
   // Which path pays more (defined side beats a null side) — but only accent it as
   // "best" when it's actually profitable. Accenting a loss-making path would
-  // celebrate the lesser loss; when both lose, the red figures carry the message.
-  const listBetter=batchProfitL!=null && (batchProfitI==null || batchProfitL>=batchProfitI);
-  const instBetter=batchProfitI!=null && (batchProfitL==null || batchProfitI>batchProfitL);
-  const listWins=listBetter && batchProfitL>0;
-  const instWins=instBetter && batchProfitI>0;
+  // celebrate the lesser loss; when all lose, the red figures carry the message.
+  const _bestProfit=[batchProfitL,batchProfitI,batchProfitC].reduce(
+    (a,b)=>(b==null?a:(a==null||b>a?b:a)),null);
+  const listWins=_bestProfit!=null && batchProfitL===_bestProfit && batchProfitL>0;
+  const instWins=_bestProfit!=null && batchProfitI===_bestProfit && batchProfitI>0;
+  const contrWins=_bestProfit!=null && batchProfitC===_bestProfit && batchProfitC>0;
   const pnCls=v=> v==null?"na":(v>0?"pos":v<0?"neg":"na");
   // One sell path: how you sell · the per-unit price it uses · the batch net +
   // margin. `note` is the fee mix folded into that net, in plain language.
@@ -1199,7 +1211,7 @@ function renderIndDetail(d, container){
     <div class="ind-sell-path ${cls}${win?" win":""}">
       <div class="ind-sell-path-top">
         <span class="ind-sell-tag">${tag}</span>
-        ${win?'<span class="ind-sell-best" title="The more profitable of the two sell methods at these prices">▲ best</span>':""}
+        ${win?'<span class="ind-sell-best" title="The most profitable sell method at these prices">▲ best</span>':""}
       </div>
       <div class="ind-sell-way">${label}</div>
       <div class="ind-sell-net ${pnCls(profit)}">${sProfit(profit)}</div>
@@ -1338,6 +1350,9 @@ function renderIndDetail(d, container){
           listWins)}
         ${sellPath("instant", "② Instant", "Dump now", effBid, "at bid", batchProfitI, marginI,
           instantDepthNote, instWins)}
+        ${d.contract_price!=null?sellPath("contract", "③ Contract", "Sell via public contract", d.contract_price, "at contract ref", batchProfitC, marginC,
+          `${fmtNum(qtyBatchTot)} × ${isk(d.contract_price)}, less 1% contract fee (cap 500K) — no broker, no sales tax. Reference ask from the region's public contracts (Contracts tab) — an ask, not a guaranteed fill.`,
+          contrWins):""}
       </div>
       <div class="ind-d-stats">
       <div class="ind-sell-rail">
@@ -2636,7 +2651,11 @@ function _batchEconomics(d, n){
   const profitL=(revL!=null&&cost!=null)?revL-cost
               :(d.profit_patient!=null?d.profit_patient*n:null);
   const profitI=(revI!=null&&cost!=null)?revI-cost:null;
-  return {cost, profitL, profitI, matCost, time:d.build_time?d.build_time*n:null};
+  // Contract reference exit (frozen snapshot): revenue_contract is per-run, so
+  // × N like the patient channel. Absent on pre-contract snapshots → null.
+  const revC=d.revenue_contract!=null?d.revenue_contract*n:null;
+  const profitC=(revC!=null&&cost!=null)?revC-cost:null;
+  return {cost, profitL, profitI, profitC, matCost, time:d.build_time?d.build_time*n:null};
 }
 
 function _buildCardHtml(b, linked){
@@ -4021,6 +4040,11 @@ function _buildDetailHtml(b){
   const bfee=(d.broker_fee!=null)?d.broker_fee:0;
   const beI=(batchCost!=null&&qtyTot>0&&(1-stax)>0)?batchCost/(qtyTot*(1-stax)):null;
   const beL=(batchCost!=null&&qtyTot>0&&(1-stax-bfee)>0)?batchCost/(qtyTot*(1-stax-bfee)):null;
+  // Contract exit (reference): 1% fee capped at 500K on the gross, no tax/broker.
+  const grossC=(d.contract_price!=null&&qtyTot!=null)?d.contract_price*qtyTot:null;
+  const cFeeFrac=(grossC>0)?Math.min(0.01, 500000/grossC):null;
+  const sellC=(grossC!=null&&cFeeFrac!=null)?grossC*(1-cFeeFrac):null;
+  const beC=(batchCost!=null&&qtyTot>0&&cFeeFrac!=null&&cFeeFrac<1)?batchCost/(qtyTot*(1-cFeeFrac)):null;
   // ── Cost basis strip ──────────────────────────────────────────────────────
   // What you sank into the batch, read left→right to a total: materials (+ job,
   // + invention) = total cost. One quiet line, so the loud thing below is profit.
@@ -4034,10 +4058,11 @@ function _buildDetailHtml(b){
       </span>
       <span class="ind-bd-cost-total">Total<b>${isk(batchCost)}</b></span>
     </div>`;
-  // ── The two ways out ──────────────────────────────────────────────────────
-  // One column per exit (patient List vs Instant buy-orders). Profit is the hero
-  // of each — one big signed number — with revenue and break-even as quiet subs
-  // beneath it. A "now" slot (filled by Compare-to-prices-now) sits at the foot.
+  // ── The ways out ──────────────────────────────────────────────────────────
+  // One column per exit (patient List vs Instant buy-orders, plus the contract
+  // reference when the snapshot carries one). Profit is the hero of each — one
+  // big signed number — with revenue and break-even as quiet subs beneath it.
+  // A "now" slot (filled by Compare-to-prices-now) sits at the foot.
   const exit=(label, sub, sell, askLbl, be, profit, kProfit)=>`
       <div class="ind-bd-exit ${pn(profit)}">
         <div class="ind-bd-exit-head"><span class="ind-bd-exit-name">${label}</span>
@@ -4055,6 +4080,7 @@ function _buildDetailHtml(b){
     <div class="ind-bd-exits">
       ${exit("List", "patient sell orders", sellL, isk(d.ask), beL, batchProfitL, "profitL")}
       ${exit("Instant", "sell into buy orders", sellI, isk(instBid), beI, batchProfitI, "profitI")}
+      ${be.profitC!=null&&d.contract_price!=null?exit("Contract", "public-contract reference", sellC, isk(d.contract_price), beC, be.profitC, "profitC"):""}
     </div>
     <div class="ind-build-nowrow">
       <button class="ind-build-now" data-id="${b.id}" title="Fetch the current market prices and compare them against the frozen snapshot">↻ Compare to prices now</button>

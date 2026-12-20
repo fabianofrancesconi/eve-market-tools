@@ -1189,6 +1189,8 @@
   .ind-sell-path { padding:11px 16px 12px; border-right:1px solid var(--line2);
     position:relative; }
   .ind-sell-paths > .ind-sell-path:last-child { border-right:0; }
+  /* The contract reference exit spans the row beneath List/Instant. */
+  .ind-sell-path.contract { grid-column:1 / -1; border-top:1px solid var(--line2); }
   @media(max-width:560px){ .ind-sell-path { border-right:0;
     border-bottom:1px solid var(--line2); } }
   /* The winning path is lifted: a top accent bar + faint tint, so the eye lands
@@ -3542,3 +3544,27 @@
   .msite-dest:disabled { opacity:.5; cursor:progress; }
   .msite-pilot { display:flex; align-items:center; gap:6px; margin-left:auto; }
   .msite-relogin-note { font-size:12px; }
+
+  /* ── Contracts tab (public-contract price signal) ──────────────────── */
+  .ctrl-note {
+    margin-left:auto; align-self:center;
+    font-size:11.5px; color:var(--dim); white-space:nowrap;
+    overflow:hidden; text-overflow:ellipsis; max-width:46%;
+  }
+  .contract-recent { padding:0 18px 18px; }
+  .ct-recent-head { font-size:12px; text-transform:uppercase; letter-spacing:.8px; color:var(--dim); font-weight:700; margin:14px 0 6px; }
+  .ct-clear-hint { text-transform:none; letter-spacing:0; color:var(--dim2); font-weight:400; }
+  .ct-recent-row {
+    display:flex; gap:12px; align-items:baseline;
+    background:var(--panel); border:1px solid var(--line); border-radius:6px;
+    padding:6px 10px; margin-bottom:4px; font-size:12.5px;
+  }
+  .ct-r-name { color:var(--fg); font-weight:600; min-width:0; }
+  .ct-bpc { font-size:10px; color:var(--cyan); border:1px solid var(--line2); border-radius:3px; padding:0 4px; margin-left:4px; vertical-align:1px; }
+  .ct-r-price { color:var(--green2); font-weight:700; font-variant-numeric:tabular-nums; }
+  .ct-r-kind { font-size:10px; text-transform:uppercase; letter-spacing:.6px; padding:1px 6px; border-radius:3px; border:1px solid var(--line2); color:var(--dim); }
+  .ct-buyout { color:var(--cyan); }
+  .ct-auction { color:var(--violet); }
+  .ct-r-meta { margin-left:auto; color:var(--dim); font-size:11.5px; white-space:nowrap; }
+  #contract-tbl tr.ct-row-focus { background:rgba(79,195,247,.08); }
+  #contract-tbl td.ct-focused { color:var(--cyan); }

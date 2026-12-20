@@ -16,8 +16,8 @@ points, blueprints and running jobs.
 ## Tools
 
 The app is a single-page shell with tabs across the top: **LP Store**,
-**Arbitrage**, **Industry**, **Exploration**, **Mining**, **Abyss**, **Overview** (shown once
-you log in) and **Notes**.
+**Arbitrage**, **Industry**, **Contracts**, **Exploration**, **Mining**, **Abyss**,
+**Overview** (shown once you log in) and **Notes**.
 
 ### LP Store Scanner
 Ranks LP store offers for any NPC corporation by ISK/LP efficiency. Enter a
@@ -56,6 +56,25 @@ your running manufacturing jobs as a live countdown in the Timer column (matched
 blueprint). Columns are drag-to-reorder. Click any row for a full per-item
 breakdown. Blueprint data comes from a local SQLite copy of the Fuzzwork SDE dump,
 rebuilt on demand.
+
+### Contracts (public-contract price signal)
+No login needed — it reads ESI's public contract feed. Every contract a player
+has marked public in a region (last ~30 days) is a price point the market often
+can't price well: T2 blueprint copies, rigs, ships, PLEX. The tab tracks the
+region's **single-item** contracts per type — median, min/max, count and
+volatility (σ) over a selectable window — plus a recent-contracts list with
+blueprint-copy badges. The server rescans the region in the background every
+30 minutes (matching ESI's cache); **⟳ Rescan** forces a fresh pull.
+
+The numbers are **asks, not fills** — someone's listing, not a trade — so treat
+them as a reference exit (same epistemic status as the instant dump). A contract
+sale pays the 1% contract fee (capped at 500,000 ISK) and no market tax or
+broker fee. The signal feeds the **Industry tab**: when the scanner has a clean
+single-item price for a product, the planner shows a third sell path —
+*③ Contract* — next to List and Instant, and the best-profit columns pick the
+highest of the three. It is a decision aid for what to build and at what margin
+to expect, not a way to buy out or bid (EVE's public contract API is read-only;
+execution happens in-game).
 
 ### Exploration guide
 A hands-on walkthrough for hacking exploration sites — data/relic sites, ghost
@@ -365,9 +384,33 @@ persist across visits.
 
 ---
 
+## Contracts tab
+
+No login required; the data is ESI's public contract feed (read-only).
+
+| Field | Default | Notes |
+|-------|---------|-------|
+| Region | The Citadel (Jita) | Region whose public contracts are tracked (Jita-first) |
+| Window | 14 days | How far back to count listed contracts (ESI keeps ~30 days) |
+
+**Load** reads the server's cached scan (fast); **⟳ Rescan** fetches ESI live
+(first scan of a region takes ~2 minutes). The table shows one row per
+single-item contract type in the window: count, median / min / max ask, and
+volatility (σ) so you can see how stable the signal is. Multi-item contracts
+are counted separately and not priced. The recent-contracts list below the table
+shows the newest listings with blueprint-copy (BPC) badges.
+
+Industry tie-in: when a product has a clean single-item price, the Industry
+table gains a *Contract* sell path (ISK/hr, profit and margin columns) and the
+detail panel's "Sell this batch" section shows a third *③ Contract* card
+(1% fee capped at 500K, no tax/broker). The profit-best figures take the
+highest of List / Instant / Contract.
+
+---
+
 ## Data sources
 
-- **ESI** (`https://esi.evetech.net`) — LP store offers, order books, universe names, routes, market history, and (when logged in) your wallet, skills, loyalty points, orders and jobs
+- **ESI** (`https://esi.evetech.net`) — LP store offers, order books, universe names, routes, market history, public contracts (last ~30 days, read-only), and (when logged in) your wallet, skills, loyalty points, orders and jobs
 - **Fuzzwork aggregates** (`https://market.fuzzwork.co.uk/aggregates/`) — best bid/ask prices per hub for the LP and industry scanners
 - **Fuzzwork SDE dump** (`https://www.fuzzwork.co.uk/dump/latest/csv/`) — static blueprint, material and type data for the Industry planner
 - **EVE University wiki** and community sources — mechanics, numbers and tactics behind the Exploration and Abyss guides (credited inline in each guide)
@@ -392,6 +435,7 @@ All cached data lives in `.eve_scanner_cache/` next to the script (or in the Doc
 | `lp_web_settings.json` | Last-used LP scanner form values |
 | `arb_settings.json` | Last-used Arbitrage form values |
 | `ind_settings.json` | Industry planner form values, build-location profiles, favourites and column order |
+| `contract_market_<region>.json` | Public-contract price-signal store per region (contracts seen, per-type history) |
 
 In local single-user mode these hold the settings; on a hosted multi-user deploy the
 durable state lives in Postgres instead, and only the rebuildable caches stay on

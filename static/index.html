@@ -34,6 +34,7 @@
     <button class="tab active" data-tab="lp">LP Store</button>
     <button class="tab" data-tab="arb">Arbitrage</button>
     <button class="tab" data-tab="ind">Industry</button>
+    <button class="tab" data-tab="contracts">Contracts</button>
     <button class="tab" data-tab="exp">Exploration</button>
     <button class="tab" data-tab="mine">Mining</button>
     <button class="tab" data-tab="combat">Combat</button>
@@ -240,6 +241,32 @@
 </div>
 <div id="indColPicker" class="col-picker hidden"></div>
 
+<!-- Contract market controls: the public-contract price signal (no login —
+     it's public ESI data). Feeds the Industry tab's contract-exit column. -->
+<div id="contract-controls" class="ctrlbar hidden">
+  <div class="field" data-tip="Region whose public contracts are tracked. Jita (The Citadel) is the default — the region's public-contract feed is scanned every 30 minutes.">
+    <label>Region</label>
+    <select id="contract-region">
+      <option value="10000042" selected>The Citadel (Jita)</option>
+    </select>
+  </div>
+  <div class="field" data-tip="How far back to count contracts that were listed. ESI only keeps ~30 days of public contracts, so 30 is the full history.">
+    <label>Window</label>
+    <select id="contract-window">
+      <option value="7">7 days</option>
+      <option value="14">14 days</option>
+      <option value="30" selected>30 days</option>
+    </select>
+  </div>
+  <div class="btn-group">
+    <button id="contract-go" class="primary" data-tip="Load the current signal (fast — reads the server's cached scan).">Load</button>
+    <button id="contract-refresh" class="secondary" data-tip="Rescan the region's public contracts now (fetches ESI live; a first scan of a region takes a while).">⟳ Rescan</button>
+  </div>
+  <span class="ctrl-note" data-tip="What this is: every public contract a player listed in the region for the last ~30 days. Single-item contracts give a clean per-unit ASK — a reference exit price for items the market can't price well (T2 blueprint copies, rigs, ships). It is an ask, not a fill: treat it like an instant dump, not a guaranteed sale.">
+    Public-contract price signal · asks, not fills · 1% fee (cap 500K) · no market tax
+  </span>
+</div>
+
 <!-- Mining modes: same segmented bar, same place, as Industry's. -->
 <div id="mine-modebar" class="exp-modebar hidden">
   <div class="exp-modeswitch">
@@ -305,6 +332,16 @@
     <div id="ind-research-view" class="hidden">
       <div id="research-body" class="stats-body"></div>
     </div>
+  </div>
+  <!-- Contracts tab: per-type price signal table + recent contracts list -->
+  <div id="contract-tablewrap" class="tablewrap hidden">
+    <div id="contract-progress" class="hidden">
+      <div class="prog-label" id="contract-prog-label">Loading…</div>
+      <div class="prog-track"><div class="prog-fill" id="contract-prog-fill"></div></div>
+      <div class="prog-sub" id="contract-prog-sub"></div>
+    </div>
+    <table id="contract-tbl"><colgroup id="contract-cg"></colgroup><thead></thead><tbody></tbody></table>
+    <div id="contract-recent" class="contract-recent"></div>
   </div>
   <div id="char-tablewrap" class="tablewrap hidden">
     <div id="char-empty" class="char-empty">
@@ -659,6 +696,7 @@
 <script src="/static/js/lp.js?v=__VERSION__"></script>
 <script src="/static/js/arb.js?v=__VERSION__"></script>
 <script src="/static/js/ind.js?v=__VERSION__"></script>
+<script src="/static/js/contracts.js?v=__VERSION__"></script>
 <script src="/static/js/pricehist.js?v=__VERSION__"></script>
 <script src="/static/js/summary.js?v=__VERSION__"></script>
 <script src="/static/js/stats.js?v=__VERSION__"></script>

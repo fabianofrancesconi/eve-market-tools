@@ -2570,11 +2570,12 @@ function renderIndBuilds(){
         setPref('ind.build_groups', IND.buildGroups);
         renderIndBuilds();
       };
-      // Prefetch the market for LISTED builds so their tiles can flag a needed
-      // re-price/dump without the user opening each one. Uses the shared decider
-      // cache + fetch path (so opening the card later reuses it), and re-paints
-      // the tiles once the data lands.
-      _prefetchListedFlags(box, (buckets.listed||[]));
+      // Prefetch the live quote for planned/built builds and the market for
+      // listed ones so their tiles can flag a needed re-price/dump or a buy
+      // bid that beats listing, without the user opening each one. Uses the
+      // shared decider cache + fetch path (so opening the card later reuses
+      // it), and re-paints the tiles once the data lands.
+      _prefetchTileFlags(box, [].concat(buckets.planned||[], buckets.built||[], buckets.listed||[]));
     }
   }
   // Keep the overview's job 🔗 markers in sync (only when it's showing).
@@ -2601,11 +2602,15 @@ function _buildTileHtml(b, linked){
   // waiting to be delivered — the moment the player most wants to spot. Flag it
   // so the tile lights up (mirrored live by the 1s timer loop when it hits zero).
   let ready=false;
+  // Planned/built tiles can flag a buy bid that beats listing; listed tiles
+  // also flag re-price/dump/contracts from the shared read.
+  const tileFlag=(stage==="planned"||stage==="built"||stage==="listed")?_tileActionFlag(b):null;
   if(stage==="planned"){
     const st=_buildStatus(b);
     line = st.key==="awaiting"
       ? `<span class="ind-tile-warn">⚠ Start it in EVE</span>`
       : `<span class="ind-tile-dim">${st.label}</span>`;
+    if(tileFlag) foot=`<div class="ind-tile-action ${tileFlag.action}" title="${tileFlag.tip.replace(/"/g,'&quot;')}">⚠ ${_TILE_FLAG_LABEL[tileFlag.action]||tileFlag.action}</div>`;
   } else if(stage==="building"){
     const end=b.job_end?Date.parse(b.job_end):null;
     if(end && isFinite(end)){
@@ -2636,6 +2641,7 @@ function _buildTileHtml(b, linked){
         +"back to Listed.";
       line+=` <span class="ind-tile-warn" title="${tip}">⏳ pending sale?</span>`;
     }
+    if(tileFlag) foot=`<div class="ind-tile-action ${tileFlag.action}" title="${tileFlag.tip.replace(/"/g,'&quot;')}">⚠ ${_TILE_FLAG_LABEL[tileFlag.action]||tileFlag.action}</div>`;
   } else if(stage==="listed"){
     const rz=_buildRealized(b);
     const target=_buildUnits(b)||0;
@@ -2644,10 +2650,9 @@ function _buildTileHtml(b, linked){
     // needs a decision (re-price / dump) is spottable across the board without
     // opening each one. Computed from the prefetched market (see _prefetchListed);
     // null until that lands or when the verdict is "hold" — the flag means action.
-    const flag=_tileActionFlag(b);
     line=`<span class="ind-tile-dim">${rz.units.toLocaleString()} / ${target.toLocaleString()} sold</span>`;
     bar=`<div class="ind-tile-bar"><span class="ind-tile-bar-fill listed" style="width:${pct.toFixed(1)}%"></span></div>`;
-    if(flag) foot=`<div class="ind-tile-action ${flag.action}" title="${flag.tip.replace(/"/g,'&quot;')}">⚠ ${_TILE_FLAG_LABEL[flag.action]||flag.action}</div>`;
+    if(tileFlag) foot=`<div class="ind-tile-action ${tileFlag.action}" title="${tileFlag.tip.replace(/"/g,'&quot;')}">⚠ ${_TILE_FLAG_LABEL[tileFlag.action]||tileFlag.action}</div>`;
   } else if(stage==="stopped"){
     const rz=_buildRealized(b);
     const orphan=b.stopped_held||0;
@@ -2692,16 +2697,17 @@ function _buildTileHtml(b, linked){
   </div>`;
 }
 
-// Prefetch the live quote + sell-analysis for every LISTED build on the board so
-// its tile can show the re-price/dump flag without the user opening the card. Kicks
-// the same cached fetch path the decider uses (so opening the card later is free);
-// the fetches call _renderTileFlag on completion, which re-paints the tile in place.
-function _prefetchListedFlags(box, listed){
-  if(!box || !listed || !listed.length) return;
-  listed.forEach(b=>{
+// Prefetch the live quote (+ sell-analysis for listed builds) for every
+// planned/built/listed build on the board so its tile can show the
+// re-price/dump/buy-bid flag without the user opening the card. Kicks the same
+// cached fetch path the decider uses (so opening the card later is free); the
+// fetches call _renderTileFlag on completion, which re-paints the tile in place.
+function _prefetchTileFlags(box, flagged){
+  if(!box || !flagged || !flagged.length) return;
+  flagged.forEach(b=>{
     const st=_deciderState(b);
-    if(st.marketState==="done") _renderTileFlag(b);       // already cached: paint now
-    _deciderEnsure(b, true);                              // fetch, or refresh if stale
+    if(st.liveState==="done") _renderTileFlag(b);         // already cached: paint now
+    _deciderEnsure(b, _buildStage(b)==="listed");         // market only for listed
   });
 }
 // Paint (or clear) a listed tile's action flag from the current decider cache. A
@@ -2709,7 +2715,7 @@ function _prefetchListedFlags(box, listed){
 // (like they call _renderDeciderBody) without knowing whether the board's showing.
 function _renderTileFlag(b){
   const tile=document.querySelector(`#ind-builds .ind-tile[data-id="${CSS.escape(b.id)}"]`);
-  if(!tile || tile.dataset.stage!=="listed") return;
+  if(!tile || !["planned","built","listed"].includes(tile.dataset.stage)) return;
   const old=tile.querySelector(".ind-tile-action"); if(old) old.remove();
   const flag=_tileActionFlag(b);
   if(!flag) return;
@@ -2943,18 +2949,53 @@ function _insightShell({eyebrow, title, titleCls, sub, outlook, warn, note, bar,
     ${bar!=null?`<div class="ind-ins-bar"><i style="width:${Math.max(0,Math.min(100,bar)).toFixed(1)}%"></i></div>`:""}
     ${list.length?`<div class="ind-ins-stats">${list.map(stat).join("")}</div>`:""}`;
 }
+// Walk the buy-contract bids highest-first over the units they actually cover
+// (capped at the batch's remaining units). The issuer pays the contract fee,
+// so a bid pays gross — no tax/broker — against listing the same covered units
+// net of tax+broker. Returns null when there are no bids or no cost basis.
+// Display-only comparison: a bid is not a sale, so this never feeds frozen
+// economics, profitC, or the proven gate.
+function _buyBidsRead(b, listPrice){
+  const st=_deciderState(b);
+  const bb=st&&st.live&&st.live.buy_bids;
+  if(!bb||!(bb.bids||[]).length||bb.best_bid==null) return null;
+  const ctx=_deciderCtx(b);
+  if(ctx.cpu==null||listPrice==null) return null;
+  const {stax, bfee}=ctx.fees;
+  const cap=ctx.remaining||Infinity;
+  let gross=0, covered=0;
+  const sorted=[...bb.bids].sort((x,y)=>(y.unit_price||0)-(x.unit_price||0));
+  for(const bid of sorted){
+    if(covered>=cap) break;
+    const q=Math.min(Math.floor(bid.qty||0), cap-covered);
+    if(q>0 && bid.unit_price!=null){ gross+=q*bid.unit_price; covered+=q; }
+  }
+  if(!covered) return null;
+  const bidProfit=gross-ctx.cpu*covered;
+  const listProfit=(listPrice*(1-stax-bfee)-ctx.cpu)*covered;
+  return {best_bid:bb.best_bid, n_bids:bb.n_bids, total_qty:bb.total_qty,
+          covered, bidProfit, listProfit, gain:bidProfit-listProfit};
+}
 // Buy-side contracts asking for this build's product, from the live decider
-// cache (do_ind_detail's buy_bids). Display-only: a bid is not a sale, so it
-// never feeds profit maths or counts as an exit — it only says someone is
-// waiting to buy. Empty until a live quote lands (or when none are listed).
-function _buyBidsNote(b){
+// cache (do_ind_detail's buy_bids). Shows the best bid against your listing
+// price; only when the top bids would bank more than listing those units does
+// it read as an alternative exit. Display-only: a bid is not a sale.
+function _buyBidsNote(b, listPrice){
   const st=_deciderState(b);
   const bb=st&&st.live&&st.live.buy_bids;
   if(!bb||!(bb.bids||[]).length||bb.best_bid==null) return "";
   const qty=Math.round(bb.total_qty||0);
-  return `📥 Buy contract${bb.n_bids>1?"s":""}: someone is offering <b>${fmtISKFull(bb.best_bid)}/unit</b>`
-    +` for ${qty.toLocaleString()} units (${bb.n_bids} contract${bb.n_bids>1?"s":""}).`
-    +` A bid is not a sale and doesn't change the profit above — accept it in EVE if you want a faster exit.`;
+  const r=_buyBidsRead(b, listPrice);
+  let txt=`📥 Buy contract${bb.n_bids>1?"s":""}: best bid <b>${fmtISKFull(bb.best_bid)}/unit</b>`
+    +` for ${qty.toLocaleString()} units (${bb.n_bids} contract${bb.n_bids>1?"s":""})`;
+  if(r){
+    txt+=` — vs your ${fmtISKFull(listPrice)}/unit`;
+    if(r.gain>0)
+      txt+=`. Alternative exit: accepting the top bids would bank ${_signIsk(r.bidProfit)} on ${r.covered.toLocaleString()} covered unit${r.covered===1?"":"s"} — ${_signIsk(r.gain)} more than listing them at your price.`;
+    else
+      txt+=`, below what listing those units at your price would net.`;
+  }
+  return txt+` A bid is not a sale and doesn't change the profit above — accept it in EVE if you want a faster exit.`;
 }
 function _insightInner(b, stage, close){
   const isk=v=>v==null?"—":fmtISK(v);
@@ -2991,11 +3032,11 @@ function _insightInner(b, stage, close){
       const cn=close.runs;
       return _insightShell({eyebrow:"Next step", title:`A ${cn.toLocaleString()}× job is already running`,
         sub:`No exact ${n.toLocaleString()}× job, but this blueprint is in production${close.character_name?" on "+_indEsc(close.character_name):""}. Link it to re-base this build onto ${cn.toLocaleString()} run${cn===1?"":"s"}.`,
-        warn:planWarn, note:_buyBidsNote(b), stats, actions:`<button class="ind-build-linkclose" data-job="${close.job_id}" data-runs="${cn}" title="Link this build to that job and re-base it onto ${cn.toLocaleString()} run(s)">Link to ${cn.toLocaleString()}× job</button>`});
+        warn:planWarn, note:_buyBidsNote(b, (liveC&&liveC.price!=null)?liveC.price:s.ask), stats, actions:`<button class="ind-build-linkclose" data-job="${close.job_id}" data-runs="${cn}" title="Link this build to that job and re-base it onto ${cn.toLocaleString()} run(s)">Link to ${cn.toLocaleString()}× job</button>`});
     }
     return _insightShell({eyebrow:"Next step", title:`Start ${n.toLocaleString()} run${n===1?"":"s"} in EVE`,
       sub:AUTH.loggedIn?"It links to this build automatically once the job appears.":"Log in with EVE to link the job automatically.",
-      warn:planWarn, note:_buyBidsNote(b), stats});
+      warn:planWarn, note:_buyBidsNote(b, (liveC&&liveC.price!=null)?liveC.price:s.ask), stats});
   }
 
   if(stage==="building"){
@@ -3027,7 +3068,7 @@ function _insightInner(b, stage, close){
     if(ready){
       const o=_readyOutlook(b);
       return _insightShell({eyebrow:"In production", title, titleCls:"pos",
-        sub:meta||"Manufacturing job finished.", outlook:o.text, warn:o.warn||warn, note:_buyBidsNote(b), bar:100,
+        sub:meta||"Manufacturing job finished.", outlook:o.text, warn:o.warn||warn, note:_buyBidsNote(b, o.price), bar:100,
         stats:o.stats.concat([drift]), actions:o.actions});
     }
     return _insightShell({eyebrow:"In production", title, titleCls:ready?"pos":"live",
@@ -3067,15 +3108,15 @@ function _insightInner(b, stage, close){
       ? `Dumping is under break-even (${full(eveSnapUp(r.be.instant))} after tax) — it loses ${isk(-r.instProfit)} on the batch.`:"";
     if(r.dump && r.price==null) return _insightShell({eyebrow:"Ready to sell", title:"No sell orders to list against", titleCls:"warn",
       sub:`Nobody's listing this right now — buy orders pay ${full(r.bid)}/unit for the whole batch.`,
-      warn:dumpWarn, note:_buyBidsNote(b), stats, actions:copyBtn(r.bid, "Copy bid")});
+      warn:dumpWarn, note:_buyBidsNote(b, r.price), stats, actions:copyBtn(r.bid, "Copy bid")});
     if(r.dump) return _insightShell({eyebrow:"Ready to sell", title:"Dump into buy orders", titleCls:"warn",
       sub:`Buy orders pay ${full(r.bid)}/unit — at least what a listing at ${full(r.price)} would net after the broker fee.`,
-      warn:dumpWarn, note:_buyBidsNote(b), stats, actions:copyBtn(r.bid, "Copy bid")});
+      warn:dumpWarn, note:_buyBidsNote(b, r.price), stats, actions:copyBtn(r.bid, "Copy bid")});
     const listWarn=(r.price!=null && r.be.list!=null && r.price<r.be.list-0.005)
       ? _beWarn(r.ctx, r.price, "The market is under your break-even"):"";
     return _insightShell({eyebrow:"Ready to sell", title:`List at ${full(r.price)}`,
       sub:(r.bestAsk!=null?"Just under the current best ask":"At your planned ask — no live quote")+driftTxt+".",
-      warn:listWarn, note:_buyBidsNote(b), stats, actions:copyBtn(r.price)});
+      warn:listWarn, note:_buyBidsNote(b, r.price), stats, actions:copyBtn(r.price)});
   }
 
   if(stage==="listed"){
@@ -3107,7 +3148,7 @@ function _insightInner(b, stage, close){
       return _insightShell({eyebrow:"On the market", title:loading?"Reading the market…":"Selling",
         sub:loading?"Checking your place in the queue and recent demand."
           :`${rz.units.toLocaleString()} of ${target.toLocaleString()} sold — sales accrue from your wallet automatically.`,
-        warn, note:_buyBidsNote(b), bar, stats});
+        warn, note:_buyBidsNote(b, listedAt), bar, stats});
     }
     const v=lr.v, rp=lr.reprice||{};
     const units=x=>x==null?"?":`~${Math.round(x).toLocaleString()}`;
@@ -3154,7 +3195,7 @@ function _insightInner(b, stage, close){
     }
     // A "good" hold isn't good while every sale loses money — tone it down.
     const titleCls=(under && v.recCls==="good")?"warn":v.recCls;
-    return _insightShell({eyebrow:"On the market", title:v.rec, titleCls, sub, warn, note:_buyBidsNote(b), bar, stats, actions});
+    return _insightShell({eyebrow:"On the market", title:v.rec, titleCls, sub, warn, note:_buyBidsNote(b, lr.curPrice), bar, stats, actions});
   }
 
   if(stage==="stopped"){
@@ -3245,6 +3286,7 @@ function _readyOutlook(b){
     `<button class="ind-ins-copy" data-price="${price}" title="Copy ${full(price)}, ready to paste into EVE">⧉ ${label}</button>`;
   if(r.dump){
     return {text:`Once delivered: buy orders pay ${full(r.bid)}/unit for the whole batch${r.price!=null?` — at least what a listing at ${full(r.price)} would net`:""}, so dumping is the call.`,
+      price:r.price,
       stats:[{k:"Profit if dumped", v:_signIsk(r.instProfit), cls:pn(r.instProfit)}, odds],
       actions:copy(r.bid, "Copy bid")};
   }
@@ -3253,7 +3295,7 @@ function _readyOutlook(b){
   if(r.eta!=null) parts.push(`${_fmtEtaDays(r.eta)} to clear at recent volume`);
   const warn=(r.price!=null && r.be.list!=null && r.price<r.be.list-0.005)
     ? _beWarn(r.ctx, r.price, "The market is under your break-even"):"";
-  return {text:parts.join(" · ")+".",
+  return {text:parts.join(" · ")+".", price:r.price,
     stats:[{k:"Profit if listed", v:_signIsk(r.listProfit), cls:pn(r.listProfit), tip:"At the suggested price, after sales tax + broker fee"},
       ...(r.contractProfit!=null && (r.listProfit==null || r.contractProfit>r.listProfit)
         ? [{k:"Profit via contracts", v:_signIsk(r.contractProfit), cls:pn(r.contractProfit),
@@ -3291,7 +3333,7 @@ function _plannedContractRead(b){
   const cPrice=st.live.contract_price;
   const cLot=ctx.s.product&&ctx.s.product.quantity!=null?ctx.s.product.quantity:qty;
   const contractProfit=(cPrice!=null&&cpu!=null)?_contractRevenue(qty, cPrice, cLot)-cpu*qty:null;
-  return {contractPrice:cPrice, contractProfit, listProfit};
+  return {price, contractPrice:cPrice, contractProfit, listProfit};
 }
 function _builtRead(b){
   const st=_deciderState(b), ctx=_deciderCtx(b);
@@ -4181,19 +4223,33 @@ function _listedRead(b){
 // (prefetched) market — plus a break-even warning that needs no market at all.
 // A hold — or no data yet — returns null, so the flag always means "look at this".
 function _tileActionFlag(b){
-  const r=_listedRead(b);
-  if(r && r.v.action) return {action:r.v.action, tip:`Suggested action: ${r.v.rec}`};
-  if(r && r.contractProfit!=null
-     && (r.listProfit==null || r.contractProfit>r.listProfit)
-     && (r.instProfit==null || r.contractProfit>r.instProfit))
-    return {action:"contracts",
-      tip:`Contracts pay ${fmtISKFull(r.contractProfit)} on the remaining ${r.qty.toLocaleString()} units at ${fmtISKFull(r.contractPrice)}/unit — more than holding or dumping`};
-  const u=r?(r.underBE!=null?{price:r.curPrice, be:r.underBE}:null):_listedUnderBE(b);
-  if(u) return {action:"underbe", tip:`Listed at ${fmtISKFull(u.price)}, under your break-even of ${fmtISKFull(eveSnapUp(u.be))} — every sale loses money`};
+  const stage=_buildStage(b);
+  let r=null;
+  if(stage==="listed"){
+    r=_listedRead(b);
+    if(r && r.v.action) return {action:r.v.action, tip:`Suggested action: ${r.v.rec}`};
+    if(r && r.contractProfit!=null
+       && (r.listProfit==null || r.contractProfit>r.listProfit)
+       && (r.instProfit==null || r.contractProfit>r.instProfit))
+      return {action:"contracts",
+        tip:`Contracts pay ${fmtISKFull(r.contractProfit)} on the remaining ${r.qty.toLocaleString()} units at ${fmtISKFull(r.contractPrice)}/unit — more than holding or dumping`};
+    const u=r?(r.underBE!=null?{price:r.curPrice, be:r.underBE}:null):_listedUnderBE(b);
+    if(u) return {action:"underbe", tip:`Listed at ${fmtISKFull(u.price)}, under your break-even of ${fmtISKFull(eveSnapUp(u.be))} — every sale loses money`};
+  }
+  // Buy contracts asking for this product: flag only when the top bids bank
+  // more than listing the same covered units at the live listing price —
+  // lowest precedence, after every listed-stage action above.
+  if(stage==="planned"||stage==="built"||stage==="listed"){
+    const read=stage==="built"?_builtRead(b):stage==="planned"?_plannedContractRead(b):r;
+    const listPrice=read?(stage==="listed"?read.curPrice:read.price):null;
+    const bb=_buyBidsRead(b, listPrice);
+    if(bb && bb.gain>0) return {action:"buybid",
+      tip:`Buy contracts bid ${fmtISKFull(bb.best_bid)}/unit for ${bb.covered.toLocaleString()} units — ${_signIsk(bb.gain)} more than listing them at ${fmtISKFull(listPrice)}/unit. A bid is not a sale.`};
+  }
   return null;
 }
 // The label a tile flag shows for each action.
-const _TILE_FLAG_LABEL={dump:"Dump", reprice:"Re-price", underbe:"Below break-even", contracts:"Contracts"};
+const _TILE_FLAG_LABEL={dump:"Dump", reprice:"Re-price", underbe:"Below break-even", contracts:"Contracts", buybid:"Buy bid"};
 // Copy the currently-dialled list price (snapped to a valid EVE price),
 // matching the modal's copy behaviour so a listed order pastes straight in.
 function _deciderCopy(b, btn){

@@ -62,7 +62,8 @@ _SHARED_FNS = ["_eveTickCents", "_eveCents", "eveTick", "eveSnapDown", "eveSnapU
                "eveSnap", "eveUndercut"]
 _IND_FNS = ["_bookWithoutOwn", "_expectedUnitsSold", "_repricePaysOff", "_callVerdict",
             "_deciderBook", "_linkedOrderStanding", "_buildListedOrderPrice",
-            "_listedUnderBE", "_listedRead", "_tileActionFlag", "_dumpQuote"]
+            "_listedUnderBE", "_listedRead", "_tileActionFlag", "_dumpQuote",
+            "_buyBidsRead"]
 
 
 def _lib():
@@ -234,6 +235,9 @@ const E=%s;
 const IND={decider:{b1:{marketState:"done", market:E.market, live:E.live}}};
 const fmtISKFull=v=>String(v);
 const stax=0.036, bfee=0.015;
+function _buildStage(){ return "listed"; }
+function _deciderState(b){ return IND.decider[b.id]; }
+function _signIsk(v){ return String(v); }
 function _deciderCtx(b){ return {s:{ask:null, bid:E.bid}, fees:{stax, bfee}, cpu:E.cpu,
   remaining:E.qty, be:{list:E.cpu/(1-stax-bfee), instant:E.cpu/(1-stax)}}; }
 function _peekLinkedOrder(b){ return E.order; }

@@ -175,7 +175,7 @@ class TestClientLiveBoard:
         assert "if(!ok && quiet && st.live) return" in _sim_fn("_fetchDeciderLive")
         assert "if(!ok && quiet && st.market) return" in _sim_fn("_fetchDeciderMarket")
         # The board's fetch entry points go through it.
-        assert "_deciderEnsure(b, true)" in _sim_fn("_prefetchListedFlags")
+        assert '_deciderEnsure(b, _buildStage(b)==="listed")' in _sim_fn("_prefetchTileFlags")
         assert "_deciderEnsure(b, stage!==\"planned\" && (stage!==\"building\" || _buildJobReady(b)))" in _sim_fn("_wireInsight")
 
     def test_sweep_refresh_targets_only_what_is_shown(self):

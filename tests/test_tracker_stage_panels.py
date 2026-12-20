@@ -62,6 +62,7 @@ function _buildBadge(){ return {key:"awaiting",label:"Planned"}; }
 function _findCloseJobForBuild(){ return null; }
 function _buildStepperHtml(){ return ""; }
 function _buildInsightHtml(){ return ""; }
+function _tileActionFlag(){ return null; }
 """
     out = subprocess.run([node, "-e", script + source + "\n" + body],
                          capture_output=True, text=True, timeout=20, encoding="utf-8")
@@ -425,9 +426,9 @@ class TestInlineDecider:
         # No read yet → only the market-free break-even check can flag.
         assert "r?" in flag and ":_listedUnderBE(b)" in flag
         assert "r.v.action" in flag
-        # The board prefetches every listed build's market so tiles can flag without
-        # the user opening each card, and repaints the tile when the fetch lands.
-        assert "_prefetchListedFlags(box, (buckets.listed||[]))" in _IND_JS
+        # The board prefetches planned/built/listed builds so tiles can flag
+        # without the user opening each card, and repaints when the fetch lands.
+        assert "_prefetchTileFlags(box, [].concat(buckets.planned||[], buckets.built||[], buckets.listed||[]))" in _IND_JS
         assert "_renderTileFlag(b)" in _sim_fn("_fetchDeciderMarket")
         # Tile carries data-stage so the async repaint can target listed tiles only.
         assert 'data-stage="${stage}"' in tile
@@ -683,8 +684,9 @@ assert.equal(r.contractPrice, null);
 
 class TestBuyBidsSurfacing:
     """Buy-side contracts (somebody asking *for* the product) show up in the
-    tracker as a display-only note — a bid is not a sale, so it never enters
-    profit maths or counts as an exit."""
+    tracker as a display-only note + a tile flag, comparing the best bid
+    against the listing price — a bid is not a sale, so it never enters
+    frozen economics, profitC, or the proven gate."""
 
     def test_live_fetch_keeps_buy_bids(self):
         assert "buy_bids:fresh.buy_bids" in _sim_fn("_fetchDeciderLive")
@@ -698,16 +700,41 @@ class TestBuyBidsSurfacing:
         note = _sim_fn("_buyBidsNote")
         assert "st.live.buy_bids" in note
         assert "best_bid" in note and "A bid is not a sale" in note
+        # The vs-listing comparison lives in the shared read helper; the note
+        # itself only renders it and never touches frozen economics.
+        assert "_buyBidsRead(b, listPrice)" in note
         code = "\n".join(ln for ln in note.splitlines()
                          if not ln.strip().startswith("//"))
-        # No profit maths: no exit/profit variables, no revenue computation.
-        for token in ("profitC", "profitL", "listProfit", "instProfit",
-                      "contractRevenue", "revenue"):
+        for token in ("profitC", "profitL", "contractRevenue", "revenue"):
             assert token not in code
+        read = _sim_fn("_buyBidsRead")
+        for token in ("profitC", "profitL", "contractRevenue", "revenue_contract"):
+            assert token not in read
+
+    def test_buy_bids_read_walks_top_bids_gross_vs_listing_net(self):
+        read = _sim_fn("_buyBidsRead")
+        # Highest bid first, capped at the remaining units.
+        assert "(y.unit_price||0)-(x.unit_price||0)" in read
+        assert "cap=ctx.remaining" in read and "cap-covered" in read
+        # Bids pay gross (issuer pays the fee); listing is net of tax+broker.
+        assert "gross+=q*bid.unit_price" in read
+        assert "(listPrice*(1-stax-bfee)-ctx.cpu)*covered" in read
+        assert "gain:bidProfit-listProfit" in read
+        # No bids / no cost basis / no listing price -> no comparison.
+        assert "listPrice==null" in read and "ctx.cpu==null" in read
+
+    def test_buy_bids_note_shows_alternative_exit_only_when_it_beats_listing(self):
+        note = _sim_fn("_buyBidsNote")
+        assert "vs your" in note
+        assert "r.gain>0" in note and "Alternative exit" in note
+        assert "below what listing" in note
+        # Alternative-exit wording is inside the gain>0 branch only.
+        assert note.index("r.gain>0") < note.index("Alternative exit")
 
     def test_note_rendered_in_planned_built_and_listed(self):
         fn = _sim_fn("_insightInner")
-        assert fn.count("note:_buyBidsNote(b)") >= 6  # planned×2, built×3, listed×2, ready×1
+        # Every call passes a listing price to compare against.
+        assert fn.count("note:_buyBidsNote(b,") >= 8  # planned×2, ready×1, built×3, listed×2
         for stage in ('stage==="planned"', 'stage==="built"',
                       'stage==="listed"', 'stage==="building"'):
             assert stage in fn
@@ -715,4 +742,28 @@ class TestBuyBidsSurfacing:
     def test_ready_outlook_carries_the_note(self):
         fn = _sim_fn("_insightInner")
         ready = fn[fn.index('stage==="building"'):fn.index('stage==="built"')]
-        assert "note:_buyBidsNote(b)" in ready
+        assert "note:_buyBidsNote(b, o.price)" in ready
+        # The outlook must actually expose the listing price (r is local to it).
+        outlook = _sim_fn("_readyOutlook")
+        assert "price:r.price" in outlook
+        assert outlook.count("price:r.price") == 2  # dump + list returns
+
+    def test_tile_flag_shows_buy_bid_win_only(self):
+        flag = _sim_fn("_tileActionFlag")
+        assert "buybid" in flag and "_buyBidsRead(b, listPrice)" in flag
+        assert "bb.gain>0" in flag
+        # Listed actions (re-price/dump/contracts/under-BE) take precedence.
+        assert flag.index('r.v.action') < flag.index("buybid")
+        assert 'buybid:"Buy bid"' in _IND_JS
+        assert ".ind-tile-action.buybid" in _CSS
+
+    def test_tile_flag_wired_for_planned_built_and_listed(self):
+        tile = _sim_fn("_buildTileHtml")
+        assert '_tileActionFlag(b)' in tile
+        for marker in ('if(stage==="planned")', 'else if(stage==="built")',
+                       'else if(stage==="listed")'):
+            branch = tile[tile.index(marker):tile.index(marker) + 900]
+            assert "tileFlag" in branch and "ind-tile-action" in branch
+        assert "_prefetchTileFlags(box, [].concat(buckets.planned||[], buckets.built||[], buckets.listed||[]))" in _IND_JS
+        render = _sim_fn("_renderTileFlag")
+        assert '["planned","built","listed"].includes(tile.dataset.stage)' in render

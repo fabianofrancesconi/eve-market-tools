@@ -1723,6 +1723,7 @@
   .ind-tile-action.reprice { color:var(--gold,#c8a040); }
   .ind-tile-action.dump { color:var(--red); }
   .ind-tile-action.underbe { color:var(--red); }
+  .ind-tile-action.buybid { color:var(--gold,#c8a040); }
   @keyframes ind-tile-action-pulse { 0%,100%{ opacity:1; } 50%{ opacity:.5; } }
   @media (prefers-reduced-motion: reduce){ .ind-tile-action { animation:none; } }
   /* Per-tile action footer (e.g. Archive on a sold tile). */

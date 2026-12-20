@@ -429,8 +429,8 @@ class TestBuyContractBids:
     def test_tracker_and_detail_render_buy_bids_display_only(self):
         js = (_ROOT / "static" / "js" / "ind.js").read_text(encoding="utf-8")
         assert "buy_bids:fresh.buy_bids" in js
-        assert "function _buyBidsNote(b)" in js
-        assert "note:_buyBidsNote(b)" in js
+        assert "function _buyBidsNote(b, listPrice)" in js
+        assert "note:_buyBidsNote(b," in js
         assert "ind-bids" in js and "Buy contracts asking for this item" in js
         note = js[js.index("function _buyBidsNote"):]
         note = note[:note.index("function _insightInner")]

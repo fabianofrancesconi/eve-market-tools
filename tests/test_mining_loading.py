@@ -34,7 +34,7 @@ function click(id){
 }
 """
     sources = "\n".join(
-        (ROOT / "static" / "js" / name).read_text()
+        (ROOT / "static" / "js" / name).read_text(encoding="utf-8")
         for name in ("mining.js", "mining_sites.js")
     )
     setup = """
@@ -57,7 +57,7 @@ function reply(i, data=sample, ok=true){
     )
     result = subprocess.run(
         [node, "-"], input=script, capture_output=True, text=True, timeout=30
-    )
+    , encoding="utf-8")
     assert result.returncode == 0, result.stderr
 
 

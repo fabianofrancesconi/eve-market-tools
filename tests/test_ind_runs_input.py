@@ -10,7 +10,7 @@ setSelectionRange, which is what made the cursor snap to the end on every digit.
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent
-_IND_JS = (_ROOT / "static" / "js" / "ind.js").read_text()
+_IND_JS = (_ROOT / "static" / "js" / "ind.js").read_text(encoding="utf-8")
 
 
 def test_runs_input_is_a_numeric_text_field_not_type_number():

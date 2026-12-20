@@ -523,11 +523,11 @@ def test_idle_snapshots_advance_state_without_rewriting_ledger(host):
     acct, feed = host
     feed["rows"] = [_row("2026-12-01", VELD, 100)]
     lp_web._poll_mining_char(acct, 1, force=True)
-    before = lp_web.MINING_LEDGER_PATH.read_text()
+    before = lp_web.MINING_LEDGER_PATH.read_text(encoding="utf-8")
     for i in range(1, 6):                       # an hour of idle snapshots
         feed["lm"] = T0 + i * 600
         lp_web._poll_mining_char(acct, 1, force=True)
-    assert lp_web.MINING_LEDGER_PATH.read_text() == before
+    assert lp_web.MINING_LEDGER_PATH.read_text(encoding="utf-8") == before
     feed["rows"], feed["lm"] = [_row("2026-12-01", VELD, 300)], T0 + 6 * 600
     lp_web._poll_mining_char(acct, 1, force=True)
     assert len(lp_web._load_mining_ledger(acct)["ticks"]) == 1
@@ -687,7 +687,7 @@ def test_mining_tab_wired():
     assert "function _mineFlowHtml" in src
     assert 'id="mine-hub"' not in src                       # price toggle removed
     assert "function _mineSellRead" in src and "function mineOnCharData" in src
-    assert "mineOnCharData()" in (Path(lp_web.__file__).parent / "static/js/char.js").read_text()
+    assert "mineOnCharData()" in (Path(lp_web.__file__).parent / "static/js/char.js").read_text(encoding="utf-8")
     assert 'mine:"/mining"' in src
 
 

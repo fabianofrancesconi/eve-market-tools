@@ -210,7 +210,7 @@ def test_stats_mode_wired():
 def test_stats_js_is_in_docker_image():
     # static/ is copied wholesale, so a new JS file needs no Dockerfile edit.
     df = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                           "Dockerfile")).read()
+                           "Dockerfile"), encoding="utf-8").read()
     assert "COPY static/ ./static/" in df
 
 

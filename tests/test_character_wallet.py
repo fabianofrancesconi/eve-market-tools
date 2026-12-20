@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 
-_CHAR_JS = (Path(__file__).resolve().parent.parent / "static/js/char.js").read_text()
+_CHAR_JS = (Path(__file__).resolve().parent.parent / "static/js/char.js").read_text(encoding="utf-8")
 
 
 def _extract(name):
@@ -65,7 +65,7 @@ function expApplyAuth(){}
              "updateGlobalWallet", "setPageChar", "applyPageChar", "renderAuthChip")
     script += "\n".join(_extract(name) for name in names)
     result = subprocess.run([node, "-e", script + "\n" + body],
-                            capture_output=True, text=True, timeout=20)
+                            capture_output=True, text=True, timeout=20, encoding="utf-8")
     assert result.returncode == 0, result.stderr
 
 
@@ -211,5 +211,5 @@ assert.deepEqual(switched, [2, 2]);
 assert.doesNotMatch(sp.innerHTML, /set-default-sel|>Default character</);
 assert.match(sp.innerHTML, /The ★ default is used for the Overview tab/);
 """
-    r = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=20)
+    r = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=20, encoding="utf-8")
     assert r.returncode == 0, r.stderr

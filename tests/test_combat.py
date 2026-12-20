@@ -538,7 +538,7 @@ def test_combat_endpoint(glue):
     # the journal is read at most hourly
     lp_web.do_combat_sites({"jumps": ["5"]})
     assert glue["fetched"] == [7]
-    saved = json.loads((glue["tmp"] / "b.json").read_text())
+    saved = json.loads((glue["tmp"] / "b.json").read_text(encoding="utf-8"))
     assert set(saved["rows"]) == {"1", "2"} and "7" in saved["synced"]
 
 
@@ -560,12 +560,12 @@ def test_combat_loot_tracked(glue):
     assert a["isk_h"] == pytest.approx(12e6 / (40 / 60))
     assert b["loot_items"] == [{"type_id": 25600, "name": "Burned Logic Circuit", "qty": 4,
                                 "isk": 4e6}]
-    saved = json.loads((glue["tmp"] / "loot.json").read_text())
+    saved = json.loads((glue["tmp"] / "loot.json").read_text(encoding="utf-8"))
     assert saved["ships"]["100"]["cargo"] == {"25600": 4}      # ammo never stored
     # the background poll looks too, without the tab open
     glue["look"].update(assets=ASSETS + cargo(6), last_modified=t1 + 2400)
     lp_web._combat_poll_account(glue["acct"])
-    saved = json.loads((glue["tmp"] / "loot.json").read_text())
+    saved = json.loads((glue["tmp"] / "loot.json").read_text(encoding="utf-8"))
     assert saved["rows"][-1]["items"] == {"25600": 2}
 
 
@@ -595,12 +595,12 @@ def test_combat_endpoint_filters(glue):
 
 def test_wiring():
     assert "/combat" in lp_web.TAB_ROUTES and "/api/combat/sites" in lp_web._GET_ROUTES
-    assert "combat.py" in (_ROOT / "Dockerfile").read_text()
-    html = (_ROOT / "static" / "index.html").read_text()
+    assert "combat.py" in (_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    html = (_ROOT / "static" / "index.html").read_text(encoding="utf-8")
     assert 'data-tab="combat"' in html and 'id="combat-body"' in html and "combat.js" in html
-    shared = (_ROOT / "static" / "js" / "shared.js").read_text()
+    shared = (_ROOT / "static" / "js" / "shared.js").read_text(encoding="utf-8")
     assert 'combat:"/combat"' in shared and '"/combat":"combat"' in shared
-    assert "cmbApplyStored" in (_ROOT / "static" / "js" / "init.js").read_text()
+    assert "cmbApplyStored" in (_ROOT / "static" / "js" / "init.js").read_text(encoding="utf-8")
 
 
 # ── the page ────────────────────────────────────────────────────────────────
@@ -771,10 +771,10 @@ def test_combat_page():
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
-    sources = "\n".join((_ROOT / "static" / "js" / n).read_text()
+    sources = "\n".join((_ROOT / "static" / "js" / n).read_text(encoding="utf-8")
                         for n in ("mining.js", "mining_sites.js", "combat.js"))
     script = HARNESS + sources + "\n(()=>{\n" + CHECKS + "\n})();"
-    r = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30, encoding="utf-8")
     assert r.returncode == 0, r.stderr
 
 
@@ -783,7 +783,7 @@ def test_combat_colours():
     text in the tab means good/bad (danger, grades), and Thermal/Explosive text
     used to match the Dangerous/Stay-alert oranges."""
     import re
-    css = (_ROOT / "static" / "style.css").read_text()
+    css = (_ROOT / "static" / "style.css").read_text(encoding="utf-8")
     rules = dict(re.findall(r"\.(cmb-dmg(?:-\w+)?)\s*\{([^}]*)\}", css))
     assert "color:inherit" in rules["cmb-dmg"].replace(" ", "")
     for t in ("em", "therm", "kin", "exp"):

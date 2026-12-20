@@ -22,10 +22,10 @@ from pathlib import Path
 import pytest
 
 _ROOT = Path(__file__).resolve().parent.parent
-_IND_JS = (_ROOT / "static" / "js" / "ind.js").read_text()
-_CHAR_JS = (_ROOT / "static" / "js" / "char.js").read_text()
-_LP_JS = (_ROOT / "static" / "js" / "lp.js").read_text()
-_SHARED_JS = (_ROOT / "static" / "js" / "shared.js").read_text()
+_IND_JS = (_ROOT / "static" / "js" / "ind.js").read_text(encoding="utf-8")
+_CHAR_JS = (_ROOT / "static" / "js" / "char.js").read_text(encoding="utf-8")
+_LP_JS = (_ROOT / "static" / "js" / "lp.js").read_text(encoding="utf-8")
+_SHARED_JS = (_ROOT / "static" / "js" / "shared.js").read_text(encoding="utf-8")
 
 
 def _extract_fn(src, name):
@@ -80,7 +80,7 @@ def _run(body):
         pytest.skip("node not installed")
     script = _lib() + "\n" + body + "\n"
     out = subprocess.run([node, "-e", script], capture_output=True, text=True,
-                         timeout=30)
+                         timeout=30, encoding="utf-8")
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
 

@@ -91,7 +91,7 @@ class TestAuthMigration:
         assert acct.characters[123]["refresh_token"] == "old_refresh"
         assert acct.active_char_id == 123
         # Verify it rewrote as v2
-        saved = json.loads((tmp_path / "eve_auth.json").read_text())
+        saved = json.loads((tmp_path / "eve_auth.json").read_text(encoding="utf-8"))
         assert saved["version"] == 2
         assert len(saved["characters"]) == 1
         assert saved["characters"][0]["character_id"] == 123

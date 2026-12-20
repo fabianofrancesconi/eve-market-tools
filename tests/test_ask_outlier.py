@@ -128,13 +128,13 @@ def test_js_mirror_matches_python(high):
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
-    src = _IND_JS.read_text()
+    src = _IND_JS.read_text(encoding="utf-8")
     script = ("const IND_ASK_OUTLIER=%s;\n%s\nconst r=%s; applyAskCap(r, {hist_high:%s});\n"
               "process.stdout.write(JSON.stringify(r));"
               % (ind_core.ASK_OUTLIER_FACTOR,
                  _extract_fn(src, "indPriceCeiling") + "\n" + _extract_fn(src, "applyAskCap"),
                  json.dumps(_row(runs=2)), json.dumps(high)))
-    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=20)
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=20, encoding="utf-8")
     assert out.returncode == 0, out.stderr
     js = json.loads(out.stdout)
     py = _row(runs=2)
@@ -145,11 +145,11 @@ def test_js_mirror_matches_python(high):
 
 
 def test_js_outlier_factor_matches_python():
-    assert f"const IND_ASK_OUTLIER={ind_core.ASK_OUTLIER_FACTOR};" in _IND_JS.read_text()
+    assert f"const IND_ASK_OUTLIER={ind_core.ASK_OUTLIER_FACTOR};" in _IND_JS.read_text(encoding="utf-8")
 
 
 def test_fill_poller_and_detail_use_the_cap():
-    src = _IND_JS.read_text()
+    src = _IND_JS.read_text(encoding="utf-8")
     assert "applyAskCap(r, e);\n            applyLiveDepth(r, e);" in src
     assert 'd.ask_capped?"at 30-day high":"at ask"' in src
 

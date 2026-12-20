@@ -72,15 +72,15 @@ def test_grade_price_opens_history():
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
-    sources = "\n".join((ROOT / "static" / "js" / n).read_text()
+    sources = "\n".join((ROOT / "static" / "js" / n).read_text(encoding="utf-8")
                         for n in ("mining.js", "mining_sites.js"))
     script = HARNESS + sources + "\n(()=>{\n" + CHECKS + "\n})();"
-    r = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30, encoding="utf-8")
     assert r.returncode == 0, r.stderr
 
 
 def test_price_history_modal_loaded_before_click():
-    html = (ROOT / "static" / "index.html").read_text()
+    html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
     assert "/static/js/pricehist.js" in html
 
 
@@ -129,10 +129,10 @@ def test_back_button_returns_to_all_resources():
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
-    sources = "\n".join((ROOT / "static" / "js" / n).read_text()
+    sources = "\n".join((ROOT / "static" / "js" / n).read_text(encoding="utf-8")
                         for n in ("mining.js", "mining_sites.js"))
     script = HARNESS + sources + "\n(()=>{\n" + BACK_CHECKS + "\n})();"
-    r = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30, encoding="utf-8")
     assert r.returncode == 0, r.stderr
 
 
@@ -244,8 +244,8 @@ def test_compare_grades():
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
-    sources = "\n".join((ROOT / "static" / "js" / n).read_text()
+    sources = "\n".join((ROOT / "static" / "js" / n).read_text(encoding="utf-8")
                         for n in ("mining.js", "mining_sites.js"))
     script = HARNESS + sources + "\n(()=>{\n" + COMPARE_CHECKS + "\n})();"
-    r = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30, encoding="utf-8")
     assert r.returncode == 0, r.stderr

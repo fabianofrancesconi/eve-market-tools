@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 
 _ROOT = Path(__file__).resolve().parent.parent
-_IND_JS = (_ROOT / "static" / "js" / "ind.js").read_text()
-_CSS = (_ROOT / "static" / "style.css").read_text()
+_IND_JS = (_ROOT / "static" / "js" / "ind.js").read_text(encoding="utf-8")
+_CSS = (_ROOT / "static" / "style.css").read_text(encoding="utf-8")
 
 
 def _extract_fn(src, name):
@@ -78,7 +78,7 @@ def _run(body):
         "let READ=null; function _builtRead(b){return READ;}",
         body,
     ])
-    out = subprocess.run([_NODE, "-e", src], capture_output=True, text=True, check=True)
+    out = subprocess.run([_NODE, "-e", src], capture_output=True, text=True, check=True, encoding="utf-8")
     return json.loads(out.stdout)
 
 

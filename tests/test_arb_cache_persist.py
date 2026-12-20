@@ -47,7 +47,7 @@ def test_persist_retries_then_succeeds(tmp_path, monkeypatch):
     monkeypatch.setattr(lp_web, "_ARB_ROUTE_CACHE", {})
 
     assert lp_web._persist_arb_caches() is True
-    doc = json.load(open(tmp_path / "lookups.json"))
+    doc = json.load(open(tmp_path / "lookups.json", encoding="utf-8"))
     assert doc["stations"]["60003760"]["name"] == "Jita IV"
 
 
@@ -71,7 +71,7 @@ def test_persist_writes_expected_shape(tmp_path, monkeypatch):
     monkeypatch.setattr(lp_web, "_ARB_SYSTEM_CACHE", {30000142: {"sec": 0.9}})
     monkeypatch.setattr(lp_web, "_ARB_ROUTE_CACHE", {(30000142, 30002187, "shortest"): 7})
     assert lp_web._persist_arb_caches() is True
-    doc = json.load(open(tmp_path / "lookups.json"))
+    doc = json.load(open(tmp_path / "lookups.json", encoding="utf-8"))
     assert doc["stations"]["60003760"]["name"] == "Jita IV"
     assert doc["volumes"]["34"] == 0.01
     assert doc["routes"]["30000142:30002187:shortest"] == 7

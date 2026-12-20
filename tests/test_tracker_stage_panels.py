@@ -23,8 +23,8 @@ import subprocess
 import pytest
 
 _ROOT = Path(__file__).resolve().parent.parent
-_IND_JS = (_ROOT / "static" / "js" / "ind.js").read_text()
-_CSS = (_ROOT / "static" / "style.css").read_text()
+_IND_JS = (_ROOT / "static" / "js" / "ind.js").read_text(encoding="utf-8")
+_CSS = (_ROOT / "static" / "style.css").read_text(encoding="utf-8")
 
 
 def _sim_fn(name, src=_IND_JS):
@@ -64,7 +64,7 @@ function _buildStepperHtml(){ return ""; }
 function _buildInsightHtml(){ return ""; }
 """
     out = subprocess.run([node, "-e", script + source + "\n" + body],
-                         capture_output=True, text=True, timeout=20)
+                         capture_output=True, text=True, timeout=20, encoding="utf-8")
     assert out.returncode == 0, out.stderr
 
 
@@ -370,7 +370,7 @@ class TestInlineDecider:
     def test_linked_order_carries_location_id(self):
         # For the reconciliation above the client needs the order's real market —
         # the backend must expose location_id on each order it returns.
-        src = (_ROOT / "lp-web.py").read_text()
+        src = (_ROOT / "lp-web.py").read_text(encoding="utf-8")
         assert '"location_id": loc,' in src
 
     def test_call_verdict_is_a_shared_helper(self):
@@ -470,7 +470,7 @@ class TestInlineDecider:
             assert "fmtISK(v)" not in fn.replace("fmtISKFull(v)", ""), name
 
     def test_full_formatter_exists(self):
-        shared = (_ROOT / "static" / "js" / "shared.js").read_text()
+        shared = (_ROOT / "static" / "js" / "shared.js").read_text(encoding="utf-8")
         assert "function fmtISKFull(" in shared
         # Cents only below 1,000 ISK; above it every valid EVE price is whole.
         assert "minimumFractionDigits:d" in shared.replace(" ", "")

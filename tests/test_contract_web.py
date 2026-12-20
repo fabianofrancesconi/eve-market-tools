@@ -100,7 +100,7 @@ class TestScanJob:
 
     def test_no_background_loop(self):
         assert not hasattr(lp_web, "_bg_contract_loop")
-        src = (_ROOT / "lp-web.py").read_text()
+        src = (_ROOT / "lp-web.py").read_text(encoding="utf-8")
         assert "name=\"contracts\"" not in src
 
     def test_scan_is_user_started_and_async(self, esi):
@@ -163,7 +163,7 @@ class TestScanJob:
         esi.listing = [_contract(1, 5.0)]
         esi.items = {1: [{"type_id": 34, "quantity": 1}]}
         lp_web._contract_scan_region(JITA_REGION_ID)
-        saved = json.loads((tmp_path / f"contract_market_{JITA_REGION_ID}.json").read_text())
+        saved = json.loads((tmp_path / f"contract_market_{JITA_REGION_ID}.json").read_text(encoding="utf-8"))
         assert "1" in saved["contracts"] and saved["scans"] == 1
 
 

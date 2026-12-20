@@ -12,10 +12,10 @@ from pathlib import Path
 import pytest
 
 _ROOT = Path(__file__).resolve().parent.parent
-_IND_JS = (_ROOT / "static" / "js" / "ind.js").read_text()
-_HTML = (_ROOT / "static" / "index.html").read_text()
-_INIT = (_ROOT / "static" / "js" / "init.js").read_text()
-_CHAR = (_ROOT / "static" / "js" / "char.js").read_text()
+_IND_JS = (_ROOT / "static" / "js" / "ind.js").read_text(encoding="utf-8")
+_HTML = (_ROOT / "static" / "index.html").read_text(encoding="utf-8")
+_INIT = (_ROOT / "static" / "js" / "init.js").read_text(encoding="utf-8")
+_CHAR = (_ROOT / "static" / "js" / "char.js").read_text(encoding="utf-8")
 
 
 def _extract_fn(src, name):
@@ -37,7 +37,7 @@ def _node(body):
         pytest.skip("node not installed")
     script = (_extract_fn(_IND_JS, "indWallet") + "\n"
               + _extract_fn(_IND_JS, "indBpoUnaffordable") + "\n" + body)
-    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=20)
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=20, encoding="utf-8")
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
 

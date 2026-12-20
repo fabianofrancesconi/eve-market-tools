@@ -15,13 +15,13 @@ JS = ROOT / "static" / "js"
 
 
 def test_paginator_loaded_after_shared():
-    html = (ROOT / "static" / "index.html").read_text()
+    html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
     assert html.index("/static/js/shared.js") < html.index("/static/js/paginate.js") < html.index("/static/js/lp.js")
 
 
 def test_scanner_tables_not_paged():
     """The full-page scanners are the view itself; only card tables page."""
-    src = (JS / "paginate.js").read_text()
+    src = (JS / "paginate.js").read_text(encoding="utf-8")
     sel = src.split("_PAGE_TABLES = ")[1].split(";")[0]
     for tid in ("#tbl", "#arb-tbl", "#ind-tbl", "#track-table"):
         assert tid not in sel
@@ -30,8 +30,8 @@ def test_scanner_tables_not_paged():
 
 def test_ad_hoc_row_caps_gone():
     """Paging replaced the per-table "Show all N" toggles and silent caps."""
-    mining = (JS / "mining.js").read_text()
-    sites = (JS / "mining_sites.js").read_text()
+    mining = (JS / "mining.js").read_text(encoding="utf-8")
+    sites = (JS / "mining_sites.js").read_text(encoding="utf-8")
     for gone in ("flowAll", "mine-flow-toggle", "sessions.slice(0,50)", "systems.slice(0,15)", "Showing the latest"):
         assert gone not in mining
     for gone in ("gradesAll", "msite-grades-more", "rows.slice(0,limit)"):
@@ -124,7 +124,7 @@ def test_paging_in_browser(tmp_path):
     script = tmp_path / "run.js"
     script.write_text(SCRIPT)
     css, js = ROOT / "static" / "style.css", JS / "paginate.js"
-    p = subprocess.run([node, str(script), mod, str(css), str(js)], capture_output=True, text=True, timeout=120)
+    p = subprocess.run([node, str(script), mod, str(css), str(js)], capture_output=True, text=True, timeout=120, encoding="utf-8")
     if p.returncode and "Executable doesn't exist" in p.stderr:
         pytest.skip("Playwright browser not installed")
     assert p.returncode == 0, p.stderr

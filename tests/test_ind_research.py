@@ -292,7 +292,7 @@ def test_research_chart_flags_blocked_names_and_explains_on_hover():
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
-    source = (Path(__file__).resolve().parent.parent / "static/js/research.js").read_text()
+    source = (Path(__file__).resolve().parent.parent / "static/js/research.js").read_text(encoding="utf-8")
     script = """
 const assert = require("node:assert/strict");
 // Minimal DOM: the chart's y-axis labels (SVG text with a native <title>) and body.
@@ -370,7 +370,7 @@ assert.ok(_researchBlockedNote(RESEARCH.data).replace(/<[^>]+>/g, "").replace(/\
 assert.equal(_researchBlockedNote({blueprints:[ok]}), "");
 """
     result = subprocess.run([node, "-e", script + source + checks],
-                            capture_output=True, text=True, timeout=20)
+                            capture_output=True, text=True, timeout=20, encoding="utf-8")
     assert result.returncode == 0, result.stderr
 
 
@@ -379,8 +379,8 @@ def test_research_refreshes_for_assigned_character():
     if not node:
         pytest.skip("node not installed")
     root = Path(__file__).resolve().parent.parent
-    research = (root / "static/js/research.js").read_text()
-    chars = (root / "static/js/char.js").read_text()
+    research = (root / "static/js/research.js").read_text(encoding="utf-8")
+    chars = (root / "static/js/char.js").read_text(encoding="utf-8")
     apply_char = chars.split("function applyPageChar(", 1)[1].split("\n}\n", 1)[0]
     script = """
 const assert = require("node:assert/strict");
@@ -403,5 +403,5 @@ assert.deepEqual(urls, ["/api/ind/research?char_id=2", "/api/ind/research?char_i
 """
     result = subprocess.run(
         [node, "-e", script + research + "\nfunction applyPageChar(" + apply_char + "\n}\n" + checks],
-        capture_output=True, text=True, timeout=20)
+        capture_output=True, text=True, timeout=20, encoding="utf-8")
     assert result.returncode == 0, result.stderr

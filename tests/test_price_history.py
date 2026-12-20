@@ -23,8 +23,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 lp_web = importlib.import_module("lp-web")
 
 _ROOT = Path(__file__).resolve().parent.parent
-_PH_JS = (_ROOT / "static" / "js" / "pricehist.js").read_text()
-_IND_JS = (_ROOT / "static" / "js" / "ind.js").read_text()
+_PH_JS = (_ROOT / "static" / "js" / "pricehist.js").read_text(encoding="utf-8")
+_IND_JS = (_ROOT / "static" / "js" / "ind.js").read_text(encoding="utf-8")
 
 
 def _run(body):
@@ -38,7 +38,7 @@ def _run(body):
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(_PH_JS + "\n" + body + "\n")
         out = subprocess.run([node, script],
-                             capture_output=True, text=True, timeout=30)
+                             capture_output=True, text=True, timeout=30, encoding="utf-8")
     finally:
         os.unlink(script)
     assert out.returncode == 0, out.stderr

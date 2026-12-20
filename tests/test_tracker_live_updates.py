@@ -23,8 +23,8 @@ _spec = importlib.util.spec_from_file_location("lp_web", _ROOT / "lp-web.py")
 lp_web = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(lp_web)
 
-_IND_JS = (_ROOT / "static" / "js" / "ind.js").read_text()
-_CHAR_JS = (_ROOT / "static" / "js" / "char.js").read_text()
+_IND_JS = (_ROOT / "static" / "js" / "ind.js").read_text(encoding="utf-8")
+_CHAR_JS = (_ROOT / "static" / "js" / "char.js").read_text(encoding="utf-8")
 
 
 def _sim_fn(name, src=_IND_JS):
@@ -123,13 +123,13 @@ class TestSavesNotify:
         assert len(bumps) == 2
 
     def test_listed_units_notify_goes_through_digest(self):
-        src = (_ROOT / "lp-web.py").read_text()
+        src = (_ROOT / "lp-web.py").read_text(encoding="utf-8")
         assert '_notify_tracker(acct, "ind_listed_units", store)' in src
 
 
 class TestStreamEmitsTracker:
     def test_stream_waits_on_and_emits_tracker(self):
-        src = (_ROOT / "lp-web.py").read_text()
+        src = (_ROOT / "lp-web.py").read_text(encoding="utf-8")
         start = src.index("def _handle_char_stream(")
         fn = src[start:src.index("def do_GET(", start)]
         assert "last_tracker=last_tr" in fn
@@ -214,12 +214,12 @@ class TestLiveUpdateRobustness:
         assert any(k[0] == id(acct) for k in lp_web._TRACKER_DIGESTS)
         lp_web._forget_tracker_digests(acct)
         assert not any(k[0] == id(acct) for k in lp_web._TRACKER_DIGESTS)
-        src = (_ROOT / "lp-web.py").read_text()
+        src = (_ROOT / "lp-web.py").read_text(encoding="utf-8")
         fn = src[src.index("def _forget_account("):src.index("def do_auth_logout(")]
         assert "_forget_tracker_digests(acct)" in fn
 
     def test_listed_units_notify_under_the_ledger_lock(self):
-        src = (_ROOT / "lp-web.py").read_text()
+        src = (_ROOT / "lp-web.py").read_text(encoding="utf-8")
         fn = src[src.index("def _record_listed_units("):src.index("def do_ind_summary(")]
         # Indented into the `with _SELL_LEDGER_LOCK:` block.
         assert '\n        _notify_tracker(acct, "ind_listed_units", store)' in fn

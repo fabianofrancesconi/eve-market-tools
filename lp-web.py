@@ -7787,14 +7787,14 @@ class Handler(BaseHTTPRequestHandler):
 # ── Front-end ───────────────────────────────────────────────────────────────
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
-INDEX_HTML = (_STATIC_DIR / "index.html").read_text().replace(
+INDEX_HTML = (_STATIC_DIR / "index.html").read_text(encoding="utf-8").replace(
     "__VERSION__", __version__).replace("__FAVICON__", _FAVICON_B64)
 
 # Full concatenation of all frontend source for test assertions.
 _JS_DIR = _STATIC_DIR / "js"
 FRONTEND_SOURCE = INDEX_HTML + "\n" + (
-    (_STATIC_DIR / "style.css").read_text() + "\n" +
-    "\n".join((_JS_DIR / f).read_text() for f in sorted(_JS_DIR.iterdir()) if f.suffix == ".js")
+    (_STATIC_DIR / "style.css").read_text(encoding="utf-8") + "\n" +
+    "\n".join((_JS_DIR / f).read_text(encoding="utf-8") for f in sorted(_JS_DIR.iterdir()) if f.suffix == ".js")
 ) if _JS_DIR.is_dir() else INDEX_HTML
 
 

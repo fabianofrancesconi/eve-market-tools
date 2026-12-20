@@ -145,7 +145,7 @@ class TestFillJob:
             assert job.pending == [102, 103]   # the inline-scored row isn't refetched
             job.run()
         assert job.status == "done" and job.done == 2
-        saved = json.loads(lp_web.IND_LAST_SCAN_PATH.read_text())
+        saved = json.loads(lp_web.IND_LAST_SCAN_PATH.read_text(encoding="utf-8"))
         by = {r["product_id"]: r for r in saved["rows"]}
         assert all(r["liq_loaded"] for r in saved["rows"])
         assert by[103]["daily_vol"] == 100.0 and by[103]["tradeability"] is not None
@@ -182,7 +182,7 @@ class TestFillJob:
             job.run()
         assert job.status == "done"
         assert job.entries == [(101, None)]
-        saved = json.loads(lp_web.IND_LAST_SCAN_PATH.read_text())
+        saved = json.loads(lp_web.IND_LAST_SCAN_PATH.read_text(encoding="utf-8"))
         assert saved["rows"][0]["liq_loaded"] is True
 
     def test_new_scan_cancels_old_job_and_it_never_saves(self):
@@ -196,7 +196,7 @@ class TestFillJob:
             new.run()
             old.run()   # superseded: must not overwrite the newer scan
         assert old.status == "cancelled"
-        saved = json.loads(lp_web.IND_LAST_SCAN_PATH.read_text())
+        saved = json.loads(lp_web.IND_LAST_SCAN_PATH.read_text(encoding="utf-8"))
         assert saved["scanned_at"] == 2.0
 
     def test_status_cursor_returns_only_new_entries(self, monkeypatch):
@@ -318,7 +318,7 @@ class TestPriceCacheFreshness:
         session = MagicMock()
         session.get.return_value = _orders_resp()
         fetch_prices_esi([34], session, cache_dir=tmp_path)
-        saved = json.loads(self._path(tmp_path).read_text())
+        saved = json.loads(self._path(tmp_path).read_text(encoding="utf-8"))
         assert saved["35"]["_t"] == old
         assert saved["34"]["_t"] > old
 
@@ -327,7 +327,7 @@ class TestPriceCacheFreshness:
         session.get.side_effect = RuntimeError("boom")
         out = fetch_prices_esi([34], session, cache_dir=tmp_path)
         assert out[34]["buy_volume"] is None
-        assert "34" not in json.loads(self._path(tmp_path).read_text())
+        assert "34" not in json.loads(self._path(tmp_path).read_text(encoding="utf-8"))
 
     def test_parallel_fetch_matches_serial(self, tmp_path):
         session = MagicMock()
@@ -336,7 +336,7 @@ class TestPriceCacheFreshness:
                                refresh=True, workers=8)
         assert sorted(out) == list(range(1, 30))
         assert all(v["sell_min"] == 3.0 for v in out.values())
-        saved = json.loads(self._path(tmp_path).read_text())
+        saved = json.loads(self._path(tmp_path).read_text(encoding="utf-8"))
         assert all(str(t) in saved for t in range(1, 30))
 
 

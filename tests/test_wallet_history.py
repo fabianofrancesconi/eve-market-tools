@@ -28,7 +28,7 @@ class TestRecordWalletSnapshot:
         acct = _acct()
         lp_web._record_wallet_snapshot(acct, 1, 1_500_000_000.0)
 
-        store = json.loads(path.read_text())
+        store = json.loads(path.read_text(encoding="utf-8"))
         assert "1" in store
         assert len(store["1"]) == 1
         assert store["1"][0][1] == 1_500_000_000.0
@@ -45,7 +45,7 @@ class TestRecordWalletSnapshot:
         lp_web._record_wallet_snapshot(acct, 1, 100.0)
         lp_web._record_wallet_snapshot(acct, 1, 200.0)
 
-        store = json.loads(path.read_text())
+        store = json.loads(path.read_text(encoding="utf-8"))
         assert len(store["1"]) == 1
 
     def test_none_balance_skipped(self, monkeypatch, tmp_path):
@@ -73,7 +73,7 @@ class TestRecordWalletSnapshot:
         lp_web._record_wallet_snapshot(acct, 1, 100.0)
         lp_web._record_wallet_snapshot(acct, 2, 200.0)
 
-        store = json.loads(path.read_text())
+        store = json.loads(path.read_text(encoding="utf-8"))
         assert len(store["1"]) == 1
         assert len(store["2"]) == 1
         assert store["1"][0][1] == 100.0

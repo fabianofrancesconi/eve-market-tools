@@ -24,7 +24,7 @@ _LP_JS = _ROOT / "static" / "js" / "lp.js"
 def _extract_walk_book():
     """Pull the `function walkBook(...) { ... }` definition out of lp.js by
     brace-matching from its declaration, so the test tracks the real source."""
-    src = _LP_JS.read_text()
+    src = _LP_JS.read_text(encoding="utf-8")
     start = src.index("function walkBook(")
     depth, i = 0, src.index("{", start)
     body_start = i
@@ -48,7 +48,7 @@ def _run_walk(book, qty):
               f"const r = walkBook({json.dumps(book)}, {qty});\n"
               "process.stdout.write(JSON.stringify(r));\n")
     out = subprocess.run([node, "-e", script], capture_output=True, text=True,
-                         timeout=20)
+                         timeout=20, encoding="utf-8")
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
 

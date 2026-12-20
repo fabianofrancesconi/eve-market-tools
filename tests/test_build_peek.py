@@ -12,10 +12,10 @@ guards (no headless browser in CI) that lock those invariants in place.
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent
-_CHAR_JS = (_ROOT / "static" / "js" / "char.js").read_text()
-_IND_JS = (_ROOT / "static" / "js" / "ind.js").read_text()
-_HTML = (_ROOT / "static" / "index.html").read_text()
-_CSS = (_ROOT / "static" / "style.css").read_text()
+_CHAR_JS = (_ROOT / "static" / "js" / "char.js").read_text(encoding="utf-8")
+_IND_JS = (_ROOT / "static" / "js" / "ind.js").read_text(encoding="utf-8")
+_HTML = (_ROOT / "static" / "index.html").read_text(encoding="utf-8")
+_CSS = (_ROOT / "static" / "style.css").read_text(encoding="utf-8")
 
 
 def _sim_fn(name, src=_CHAR_JS):

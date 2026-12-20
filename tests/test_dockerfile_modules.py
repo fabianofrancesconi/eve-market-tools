@@ -24,7 +24,7 @@ def _local_modules():
 def _imports_in(path):
     """Top-level module names imported by a source file (both `import x` and
     `from x import ...`), first path component only."""
-    tree = ast.parse(path.read_text())
+    tree = ast.parse(path.read_text(encoding="utf-8"))
     names = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -39,7 +39,7 @@ def _imports_in(path):
 def _dockerfile_copied_files():
     """Every file named on a `COPY <files...> ./`-style line in the Dockerfile."""
     copied = set()
-    for line in (_ROOT / "Dockerfile").read_text().splitlines():
+    for line in (_ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines():
         m = re.match(r"\s*COPY\s+(.+?)\s+\.?/?\s*$", line)
         if not m:
             continue
@@ -68,7 +68,7 @@ def test_web_entrypoint_itself_is_copied():
 def test_container_and_local_installs_share_runtime_requirements():
     runtime = "requirements-runtime.txt"
     assert runtime in _dockerfile_copied_files()
-    dockerfile = (_ROOT / "Dockerfile").read_text().replace("\\\n", " ")
+    dockerfile = (_ROOT / "Dockerfile").read_text(encoding="utf-8").replace("\\\n", " ")
     assert re.search(rf"RUN\s+(?:python\s+-m\s+)?pip\s+install\b[^\n]*-r\s+{runtime}",
                      dockerfile)
-    assert f"-r {runtime}" in (_ROOT / "requirements.txt").read_text().splitlines()
+    assert f"-r {runtime}" in (_ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()

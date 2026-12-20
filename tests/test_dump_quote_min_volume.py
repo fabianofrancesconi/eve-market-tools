@@ -40,14 +40,14 @@ def _run_dump(st, frozen_bid, qty):
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
-    walk = _extract_fn(_LP_JS.read_text(), "walkBook")
-    dump = _extract_fn(_IND_JS.read_text(), "_dumpQuote")
+    walk = _extract_fn(_LP_JS.read_text(encoding="utf-8"), "walkBook")
+    dump = _extract_fn(_IND_JS.read_text(encoding="utf-8"), "_dumpQuote")
     script = (walk + "\n" + dump + "\n" +
               "const r = _dumpQuote(%s, %s, %s);\n"
               "process.stdout.write(JSON.stringify(r));\n"
               % (json.dumps(st), json.dumps(frozen_bid), qty))
     out = subprocess.run([node, "-e", script], capture_output=True, text=True,
-                         timeout=20)
+                         timeout=20, encoding="utf-8")
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
 

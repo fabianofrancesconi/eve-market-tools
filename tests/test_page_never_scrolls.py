@@ -9,8 +9,8 @@ import re
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent
-_CSS = (_ROOT / "static" / "style.css").read_text()
-_SHARED = (_ROOT / "static" / "js" / "shared.js").read_text()
+_CSS = (_ROOT / "static" / "style.css").read_text(encoding="utf-8")
+_SHARED = (_ROOT / "static" / "js" / "shared.js").read_text(encoding="utf-8")
 
 
 def _rule(selector):

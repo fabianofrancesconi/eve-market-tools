@@ -499,7 +499,7 @@ def test_zkill_worker_caches_and_backs_off(glue, monkeypatch):
     lp_web._SITES["zkill_queue"] = [10, 11]
     lp_web._SITES["zkill_thread"] = object()
     lp_web._zkill_worker()
-    cache = json.loads((glue / "z.json").read_text())
+    cache = json.loads((glue / "z.json").read_text(encoding="utf-8"))
     assert len(cache["10"]["losses"]) == len(ms.ZKILL_FILTERS)
     assert cache["11"]["err"] is True and cache["11"]["losses"] == []
     assert "@" not in calls[0][1]["User-Agent"]                    # no personal contact
@@ -519,7 +519,7 @@ def test_system_stats_sampler(glue, monkeypatch):
         return _Resp([{"system_id": A, "ship_jumps": 50}], headers=hdr)
     monkeypatch.setattr(lp_web.SESSION, "get", get)
     lp_web._sample_system_stats()
-    saved = json.loads((glue / "s.json").read_text())
+    saved = json.loads((glue / "s.json").read_text(encoding="utf-8"))
     assert list(saved["kills"].values()) == [{str(A): [2, 1, 40], str(L): [0, 0, 9]}]
     stats, hours = ms.system_stats(saved, 1_797_166_800 + 60)
     assert stats[A]["kills_24h"] == 2 and hours == 1
@@ -530,18 +530,18 @@ def test_system_stats_sampler(glue, monkeypatch):
 
 
 def test_frontend_wiring():
-    html = (_ROOT / "static" / "index.html").read_text()
+    html = (_ROOT / "static" / "index.html").read_text(encoding="utf-8")
     assert "/static/js/mining_sites.js" in html
-    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
+    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text(encoding="utf-8")
     assert "function renderMineSites" in js and "/api/mining/sites" in js
-    mining_js = (_ROOT / "static" / "js" / "mining.js").read_text()
+    mining_js = (_ROOT / "static" / "js" / "mining.js").read_text(encoding="utf-8")
     assert '["sites","Locations"]' in mining_js
-    assert "msiteApplyStored(s.mine_sites_view)" in (_ROOT / "static/js/init.js").read_text()
-    assert "mining_sites.py" in (_ROOT / "Dockerfile").read_text()
+    assert "msiteApplyStored(s.mine_sites_view)" in (_ROOT / "static/js/init.js").read_text(encoding="utf-8")
+    assert "mining_sites.py" in (_ROOT / "Dockerfile").read_text(encoding="utf-8")
 
 
 def test_danger_quick_filter_wiring():
-    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
+    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text(encoding="utf-8")
     assert 'class="msite-dg msite-dg-${l.key} msite-dgf' in js      # chips are buttons
     assert "msite-dg-all" in js and '"danger"' in js                # reset + saved
     assert "msite-maxdanger" not in js                              # old dropdown gone
@@ -692,7 +692,7 @@ def test_sites_endpoint_sends_pilots(glue, monkeypatch):
 
 
 def test_frontend_shows_where_and_needs():
-    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
+    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text(encoding="utf-8")
     for needle in ("function _msiteNeedHtml", "None of your ships is fitted for it",
                    "function _msiteBestShip", "Top pick", "function _msiteTopGrade"):
         assert needle in js
@@ -1052,7 +1052,7 @@ def test_fleet_reports_fit_age(monkeypatch):
 
 
 def test_frontend_shows_fit_age():
-    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
+    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text(encoding="utf-8")
     assert "function _msiteFitsAge" in js and "m³/h unknown" in js
 
 
@@ -1091,33 +1091,33 @@ def test_fleet_diag_reports_chars_and_fits(monkeypatch):
 def test_mining_mode_bar_matches_industry():
     """Mining's Tracker / Locations switch is a mode bar above the page, like
     Industry's, not a toggle inside the page header."""
-    html = (_ROOT / "static" / "index.html").read_text()
+    html = (_ROOT / "static" / "index.html").read_text(encoding="utf-8")
     assert 'id="mine-modebar"' in html and 'class="mine-mode-btn' in html
     assert html.index('id="ind-modebar"') < html.index('id="mine-modebar"') < html.index("<main>")
-    css = (_ROOT / "static" / "style.css").read_text()
+    css = (_ROOT / "static" / "style.css").read_text(encoding="utf-8")
     assert ":is(#ind-modebar .ind-mode-btn, #mine-modebar .mine-mode-btn)" in css
-    mining_js = (_ROOT / "static" / "js" / "mining.js").read_text()
-    sites_js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
+    mining_js = (_ROOT / "static" / "js" / "mining.js").read_text(encoding="utf-8")
+    sites_js = (_ROOT / "static" / "js" / "mining_sites.js").read_text(encoding="utf-8")
     assert "function mineApplyMode" in mining_js and "_mineViewSeg" not in mining_js + sites_js
-    assert "mineApplyMode()" in (_ROOT / "static" / "js" / "shared.js").read_text()
+    assert "mineApplyMode()" in (_ROOT / "static" / "js" / "shared.js").read_text(encoding="utf-8")
 
 
 def test_location_tables_sit_in_card_scroll_wrap():
     """Both Mining Locations tables sit in .stats-table-wrap like every other
     Mining card: with no wrapper their sticky header pinned to the whole tab's
     scroll area and floated over the rows as you scrolled."""
-    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
+    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text(encoding="utf-8")
     for cls in ("msite-table", "msite-otable"):
         assert f'<div class="stats-table-wrap"><table class="ledger-table mine-table {cls}">' in js
     assert "mine-tablewrap-inner" not in js
-    css = (_ROOT / "static" / "style.css").read_text()
+    css = (_ROOT / "static" / "style.css").read_text(encoding="utf-8")
     assert ".stats-table-wrap { overflow:auto;" in css
 
 
 def test_danger_legend_clears_card_above():
     """The danger legend sits between two cards; with no top margin it
     touched the bottom of "Which ore pays best"."""
-    css = (_ROOT / "static" / "style.css").read_text()
+    css = (_ROOT / "static" / "style.css").read_text(encoding="utf-8")
     rule = next(l for l in css.splitlines() if l.strip().startswith(".msite-legend {"))
     assert "margin:14px 0 0;" in rule
 

@@ -63,7 +63,7 @@ def test_lost_bucket_and_kills():
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
-    src = (ROOT / "static" / "js" / "mining.js").read_text()
+    src = (ROOT / "static" / "js" / "mining.js").read_text(encoding="utf-8")
     script = HARNESS + src + "\n(()=>{\n" + CHECKS + "\n})();"
-    r = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30, encoding="utf-8")
     assert r.returncode == 0, r.stderr

@@ -1431,7 +1431,7 @@ class TestDeliveredRunsTracker:
         monkeypatch.setattr(lp_web, "JOBS_TRACK_PATH", path)
         lp_web._track_delivered_jobs(_acct(), 42, [self._job(1)], {165: "Test Frigate"})
         lp_web._track_delivered_jobs(_acct(), 42, [self._job(1), self._job(2, runs=25)], {165: "Test Frigate"})
-        saved = json.loads(path.read_text())
+        saved = json.loads(path.read_text(encoding="utf-8"))
         assert saved["42"]["total_runs"] == 25
 
     def test_separate_characters_tracked_independently(self, tmp_path, monkeypatch):

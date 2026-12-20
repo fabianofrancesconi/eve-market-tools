@@ -77,7 +77,7 @@ def default_cache_dir():
 
 def load_json(path, default):
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return json.load(f)
     except (OSError, json.JSONDecodeError):
         return default
@@ -115,7 +115,7 @@ def save_json(path, data):
     # readers still see a whole file.
     tmp = Path(f"{path}.{os.getpid()}.{threading.get_ident()}.tmp")
     with _save_lock_for(path):
-        with open(tmp, "w") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f)
         # Windows can transiently deny the replace (WinError 5) against a
         # cross-process writer / AV / OneDrive settling on the same target —

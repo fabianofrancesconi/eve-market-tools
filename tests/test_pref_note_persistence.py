@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 _ROOT = Path(__file__).resolve().parent.parent
-_SHARED_JS = (_ROOT / "static" / "js" / "shared.js").read_text()
+_SHARED_JS = (_ROOT / "static" / "js" / "shared.js").read_text(encoding="utf-8")
 
 
 def _extract(name):
@@ -67,7 +67,7 @@ def _run(body):
               + body + "\n"
               + "process.stdout.write(JSON.stringify({sent: SENT, prefs: SETTINGS.prefs}));\n")
     out = subprocess.run([node, "-e", script], capture_output=True, text=True,
-                         timeout=20)
+                         timeout=20, encoding="utf-8")
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
 

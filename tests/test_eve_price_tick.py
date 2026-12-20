@@ -14,9 +14,9 @@ from pathlib import Path
 import pytest
 
 _ROOT = Path(__file__).resolve().parent.parent
-_SHARED_JS = (_ROOT / "static" / "js" / "shared.js").read_text()
-_IND_JS = (_ROOT / "static" / "js" / "ind.js").read_text()
-_CHAR_JS = (_ROOT / "static" / "js" / "char.js").read_text()
+_SHARED_JS = (_ROOT / "static" / "js" / "shared.js").read_text(encoding="utf-8")
+_IND_JS = (_ROOT / "static" / "js" / "ind.js").read_text(encoding="utf-8")
+_CHAR_JS = (_ROOT / "static" / "js" / "char.js").read_text(encoding="utf-8")
 
 _FNS = ["_eveTickCents", "_eveCents", "eveTick", "eveSnapDown", "eveSnapUp",
         "eveSnap", "eveUndercut", "fmtISKFull"]
@@ -44,7 +44,7 @@ def _call(fn, *args):
     body = "process.stdout.write(JSON.stringify(%s(%s)));" % (
         fn, ", ".join(json.dumps(a) for a in args))
     out = subprocess.run([node, "-e", lib + "\n" + body], capture_output=True,
-                         text=True, timeout=30)
+                         text=True, timeout=30, encoding="utf-8")
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
 

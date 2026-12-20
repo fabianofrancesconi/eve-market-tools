@@ -59,7 +59,7 @@ def test_daily_chart_uses_one_category_per_day():
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
-    sources = (ROOT / "static" / "js" / "mining.js").read_text()
+    sources = (ROOT / "static" / "js" / "mining.js").read_text(encoding="utf-8")
     script = HARNESS + sources + "\n(()=>{\n" + CHECKS + "\n})();"
-    r = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30, encoding="utf-8")
     assert r.returncode == 0, r.stderr

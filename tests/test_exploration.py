@@ -75,7 +75,7 @@ def test_browse_all_sites_wired_in_html():
 def test_primer_covers_key_hacking_mechanics():
     # The minigame primer must name the defensive/utility nodes and analyzers,
     # so it can't ship as an empty shell.
-    src = _EXP_JS.read_text()
+    src = _EXP_JS.read_text(encoding="utf-8")
     for term in ("Restoration Node", "Virus Suppressor", "Self Repair",
                  "Kernel Rot", "Data Analyzer", "Relic Analyzer",
                  "Covert Ops"):
@@ -95,7 +95,7 @@ def _node_run(script, timeout=30):
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(script)
         return subprocess.run([_NODE, path], capture_output=True,
-                              text=True, timeout=timeout)
+                              text=True, timeout=timeout, encoding="utf-8")
     finally:
         os.unlink(path)
 
@@ -156,7 +156,7 @@ process.stdout.write(JSON.stringify(
 def walk():
     if not _NODE:
         pytest.skip("node not available")
-    script = _WALK_DRIVER.replace("__SOURCE__", _EXP_JS.read_text())
+    script = _WALK_DRIVER.replace("__SOURCE__", _EXP_JS.read_text(encoding="utf-8"))
     proc = _node_run(script)
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout)
@@ -276,7 +276,7 @@ def test_search_is_a_command_palette_with_recents():
     # Search + recents are unified into one floating dropdown: focusing the box
     # opens it on the recent-lookups list, typing filters it to matches. The
     # panel overlays the Browse list rather than pushing it down the sidebar.
-    src = _EXP_JS.read_text()
+    src = _EXP_JS.read_text(encoding="utf-8")
     assert "function expRenderPanel" in src
     assert "function expOpenPanel" in src
     assert "function expClosePanel" in src
@@ -289,7 +289,7 @@ def test_search_is_a_command_palette_with_recents():
 def test_hero_is_a_gamified_card_banner():
     # The guide leads with a trading-card banner (suit icon + name) above an
     # equal-tile facts strip (Risk / Loot / NPCs / Value / Found-in).
-    src = _EXP_JS.read_text()
+    src = _EXP_JS.read_text(encoding="utf-8")
     assert "function expType" in src
     assert "exp-hero-banner" in src
     assert "exp-hero-name" in src
@@ -315,7 +315,7 @@ const name = "Decayed Excavation";
 if(!EXP.recent.includes(name)) EXP.recent = [name, ...EXP.recent].slice(0,10);
 process.stdout.write(JSON.stringify(EXP.recent));
 """
-    script = driver.replace("__SOURCE__", _EXP_JS.read_text())
+    script = driver.replace("__SOURCE__", _EXP_JS.read_text(encoding="utf-8"))
     proc = _node_run(script)
     assert proc.returncode == 0, proc.stderr
     # Order unchanged — the re-opened site stays where it was.

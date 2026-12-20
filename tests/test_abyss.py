@@ -58,7 +58,7 @@ def test_abyss_module_data_present():
 
 def test_abyss_faction_and_weather_counts():
     # Guard the researched roster: 7 factions, 5 weathers, 7 tiers (T0–T6).
-    src = (_ROOT / "static" / "js" / "abyss.js").read_text()
+    src = (_ROOT / "static" / "js" / "abyss.js").read_text(encoding="utf-8")
     for faction in ("triglavian", "roguedrones", "drifters", "sleepers",
                     "sansha", "angel", "edencom"):
         assert f'key:"{faction}"' in src, faction
@@ -73,7 +73,7 @@ def test_abyss_every_faction_has_prob_and_spot():
     # Each faction needs a 7-element per-tier probability array and a
     # "spot the room" identification cue.
     import re
-    src = (_ROOT / "static" / "js" / "abyss.js").read_text()
+    src = (_ROOT / "static" / "js" / "abyss.js").read_text(encoding="utf-8")
     # 7 prob arrays, each with 7 comma-separated numbers.
     prob_arrays = re.findall(r"prob:\[([0-9,\s]+)\]", src)
     assert len(prob_arrays) == 7, prob_arrays
@@ -93,7 +93,7 @@ def test_abyss_cites_spawn_sources():
 def test_abyss_missile_mapping():
     # Each damage type maps to its EVE missile flavour, and the mapping +
     # YouTube reference are surfaced in the UI.
-    src = (_ROOT / "static" / "js" / "abyss.js").read_text()
+    src = (_ROOT / "static" / "js" / "abyss.js").read_text(encoding="utf-8")
     for missile in ("Mjolnir", "Inferno", "Scourge", "Nova"):
         assert f'missile:"{missile}"' in src, missile
     html = lp_web.INDEX_HTML

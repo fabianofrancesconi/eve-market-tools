@@ -927,7 +927,7 @@ def load_map(cache_dir, stream_rows, now=None):
     path = Path(cache_dir) / MAP_NAME
     now = time.time() if now is None else now
     try:
-        blob = json.loads(path.read_text())
+        blob = json.loads(path.read_text(encoding="utf-8"))
         if now - blob.get("built_at", 0) < MAP_TTL:
             return _thaw_map(blob)
     except (OSError, ValueError):

@@ -112,7 +112,7 @@ class TestFetchRegionTypes:
 
         cache_file = tmp_path / "types_region_10000002.json"
         assert cache_file.exists()
-        data = json.loads(cache_file.read_text())
+        data = json.loads(cache_file.read_text(encoding="utf-8"))
         assert data["types"] == [10, 20]
         assert "fetched_at" in data
 

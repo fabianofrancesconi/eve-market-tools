@@ -150,14 +150,14 @@ def _node(script):
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
-    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=20)
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=20, encoding="utf-8")
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
 
 
 @pytest.mark.parametrize("spike", [None, {"ratio": 1.48}, {"ratio": 0.9}, {"ratio": 10}])
 def test_js_spike_factor_matches_python(spike):
-    js = _node(_extract_fn(_LP_JS.read_text(), "_spikeFactor")
+    js = _node(_extract_fn(_LP_JS.read_text(encoding="utf-8"), "_spikeFactor")
                + f"\nprocess.stdout.write(JSON.stringify(_spikeFactor({json.dumps(spike)})));")
     assert js == pytest.approx(ind_core.spike_trade_factor(spike))
 
@@ -166,16 +166,16 @@ def test_js_spike_factor_matches_python(spike):
                                         (82.76e6, {"recent_high": 50e6}),
                                         (82.76e6, None), (None, {"recent_high": 9.0})])
 def test_js_price_ceiling_matches_python(hist, spike):
-    js = _node(_extract_fn(_IND_JS.read_text(), "indPriceCeiling")
+    js = _node(_extract_fn(_IND_JS.read_text(encoding="utf-8"), "indPriceCeiling")
                + f"\nprocess.stdout.write(JSON.stringify(indPriceCeiling("
                  f"{json.dumps(hist)}, {json.dumps(spike)})));")
     assert js == ind_core.price_ceiling(hist, spike)
 
 
 def test_tradeability_and_ui_apply_the_spike():
-    lp = _LP_JS.read_text()
+    lp = _LP_JS.read_text(encoding="utf-8")
     assert "_liveBookFactor(r, volTarget)*_spikeFactor(r.spike)" in lp
-    ind = _IND_JS.read_text()
+    ind = _IND_JS.read_text(encoding="utf-8")
     assert "r.spike=e.spike||null;" in ind            # fill poller carries it
     assert "ind-spike-warn" in ind and "If it settles back" in ind
     assert "listOverHigh && !d.spike" in ind          # spike alert replaces the generic one

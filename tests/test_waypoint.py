@@ -203,7 +203,7 @@ def test_routes_registered():
 
 
 def test_frontend_wiring():
-    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text()
+    js = (_ROOT / "static" / "js" / "mining_sites.js").read_text(encoding="utf-8")
     for needle in ("function msiteSetDest", "function _msiteDestBtn", "function _msitePilotHtml",
                    '"/api/ui/waypoint"', 'id="msite-pilot"',
                    "Everyone in game", "msiteSetDest(dest, e.shiftKey)", '"pilot"]'):
@@ -304,8 +304,8 @@ def test_locations_ui_in_node():
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
-    sources = "\n".join((_ROOT / "static" / "js" / n).read_text()
+    sources = "\n".join((_ROOT / "static" / "js" / n).read_text(encoding="utf-8")
                         for n in ("mining.js", "mining_sites.js"))
     script = _NODE_HARNESS + sources + "\n(async ()=>{\n" + _NODE_CHECKS + "\n})().catch(e=>{console.error(e); process.exit(1);});"
-    r = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30)
+    r = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30, encoding="utf-8")
     assert r.returncode == 0, r.stderr

@@ -15,8 +15,8 @@ from pathlib import Path
 import pytest
 
 _ROOT = Path(__file__).resolve().parent.parent
-_CHAR_JS = (_ROOT / "static" / "js" / "char.js").read_text()
-_CSS = (_ROOT / "static" / "style.css").read_text()
+_CHAR_JS = (_ROOT / "static" / "js" / "char.js").read_text(encoding="utf-8")
+_CSS = (_ROOT / "static" / "style.css").read_text(encoding="utf-8")
 
 
 def _extract(name):
@@ -41,7 +41,7 @@ def _run(health):
     script = (_extract("authEsc") + "\n" + _extract("_walletTxWarnHTML") + "\n" +
               "process.stdout.write(_walletTxWarnHTML(%s));\n" % json.dumps(health))
     out = subprocess.run([node, "-e", script], capture_output=True, text=True,
-                         timeout=20)
+                         timeout=20, encoding="utf-8")
     assert out.returncode == 0, out.stderr
     return out.stdout
 

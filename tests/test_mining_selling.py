@@ -20,8 +20,8 @@ import pytest
 from tests.test_reprice_logic import _extract_fn, _lib, _series
 
 _ROOT = Path(__file__).resolve().parent.parent
-_MINING_JS = (_ROOT / "static" / "js" / "mining.js").read_text()
-_SHARED_JS = (_ROOT / "static" / "js" / "shared.js").read_text()
+_MINING_JS = (_ROOT / "static" / "js" / "mining.js").read_text(encoding="utf-8")
+_SHARED_JS = (_ROOT / "static" / "js" / "shared.js").read_text(encoding="utf-8")
 
 JITA, AMARR = 60003760, 60008494
 FEES = {"stax": 0.036, "bfee": 0.015}
@@ -38,7 +38,7 @@ def _read(ctx):
         _extract_fn(_MINING_JS, "_mineSellRead"),
         "process.stdout.write(JSON.stringify(_mineSellRead(%s)));" % json.dumps(ctx),
     ])
-    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, encoding="utf-8")
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
 

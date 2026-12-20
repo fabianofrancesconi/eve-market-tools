@@ -202,13 +202,13 @@ def test_fetch_wallet_journal_walks_pages_until_known():
 
 def test_ledger_shows_fees_column():
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                            "static", "js", "summary.js")).read()
+                            "static", "js", "summary.js"), encoding="utf-8").read()
     assert 'th("fees","Fees","num")' in src and "fees:rz.fees||0" in src
 
 
 def test_sold_breakdown_line_lists_fees():
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                            "static", "js", "ind.js")).read()
+                            "static", "js", "ind.js"), encoding="utf-8").read()
     assert "fees:r.fees||0" in src and "− fees ${isk(rz.fees)}" in src
 
 
@@ -345,7 +345,7 @@ def test_archiving_does_not_double_count_a_shared_fee(monkeypatch, tmp_path):
 
 def test_stats_ui_shows_fees_and_relists():
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                            "static", "js", "stats.js")).read()
+                            "static", "js", "stats.js"), encoding="utf-8").read()
     assert 'read("Fees paid"' in src and 'read("Relists"' in src
     assert 'th("fees","Fees","num")' in src and 'th("relists","Relists","num")' in src
     assert "fees:{label:\"Fees\"" in src and "relists:{label:\"Relists\"" in src

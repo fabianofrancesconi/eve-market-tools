@@ -76,7 +76,7 @@ def test_note_callout_heads_the_side_column():
     # level with the sell decision on wide screens, and ordered first when the
     # layout stacks on narrow ones.
     js = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                           "static", "js", "ind.js")).read()
+                           "static", "js", "ind.js"), encoding="utf-8").read()
     side = js.index('<aside class="ind-d-side">')
     assert side < js.index('<div class="ind-d-note"') < js.index("${alertsHtml}")
     src = lp_web.FRONTEND_SOURCE

@@ -272,7 +272,7 @@ class TestFetchPricesEsiCaching:
             region_id=JITA_REGION_ID, cache_dir=tmp_path, refresh=True)
 
         # Type 35 should still be in the cache file
-        saved = json.loads(cache_file.read_text())
+        saved = json.loads(cache_file.read_text(encoding="utf-8"))
         assert saved["35"]["sell_min"] == 99.0
         assert saved["34"]["sell_min"] == 7.0
 

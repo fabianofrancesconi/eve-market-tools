@@ -94,7 +94,18 @@ def save_json(path, data):
     tmp = Path(f"{path}.{os.getpid()}.{threading.get_ident()}.tmp")
     with open(tmp, "w") as f:
         json.dump(data, f)
-    os.replace(tmp, path)
+    # Windows can transiently deny the replace (WinError 5) while a
+    # concurrent writer's move of the SAME target is still settling — retry
+    # briefly instead of losing the write. On POSIX os.replace is atomic and
+    # this path never triggers.
+    for delay in (0.0, 0.02, 0.1, 0.3):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if delay >= 0.3:
+                raise
+            time.sleep(delay)
 
 
 # --- ESI / market access ---------------------------------------------------

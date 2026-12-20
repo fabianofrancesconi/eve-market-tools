@@ -11,8 +11,10 @@ Two layers:
 """
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -84,6 +86,19 @@ def test_primer_covers_key_hacking_mechanics():
 
 _NODE = shutil.which("node")
 
+
+def _node_run(script, timeout=30):
+    # `node -e <inlined source>` exceeds Windows' ~2000-char command-line limit
+    # (WinError 206); run the script from a temp file instead.
+    fd, path = tempfile.mkstemp(suffix=".js", text=True)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(script)
+        return subprocess.run([_NODE, path], capture_output=True,
+                              text=True, timeout=timeout)
+    finally:
+        os.unlink(path)
+
 # Drive expBuildGuide (the real production render path) across EVERY site and
 # one representative per playbook, proving a full, balanced guide + valid HTML
 # for each branch. expBuildGuide reads DOM-free site data, so the stub suffices.
@@ -142,8 +157,7 @@ def walk():
     if not _NODE:
         pytest.skip("node not available")
     script = _WALK_DRIVER.replace("__SOURCE__", _EXP_JS.read_text())
-    proc = subprocess.run([_NODE, "-e", script], capture_output=True,
-                          text=True, timeout=30)
+    proc = _node_run(script)
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout)
 
@@ -302,8 +316,7 @@ if(!EXP.recent.includes(name)) EXP.recent = [name, ...EXP.recent].slice(0,10);
 process.stdout.write(JSON.stringify(EXP.recent));
 """
     script = driver.replace("__SOURCE__", _EXP_JS.read_text())
-    proc = subprocess.run([_NODE, "-e", script], capture_output=True,
-                          text=True, timeout=30)
+    proc = _node_run(script)
     assert proc.returncode == 0, proc.stderr
     # Order unchanged — the re-opened site stays where it was.
     assert json.loads(proc.stdout) == ["Local Mainframe", "Decayed Excavation"]

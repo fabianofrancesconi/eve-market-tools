@@ -14,6 +14,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -30,8 +31,16 @@ def _run(body):
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
-    out = subprocess.run([node, "-e", _PH_JS + "\n" + body + "\n"],
-                         capture_output=True, text=True, timeout=30)
+    # `node -e <inlined source>` exceeds Windows' ~2000-char command-line limit
+    # (WinError 206); run the script from a temp file instead.
+    fd, script = tempfile.mkstemp(suffix=".js", text=True)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(_PH_JS + "\n" + body + "\n")
+        out = subprocess.run([node, script],
+                             capture_output=True, text=True, timeout=30)
+    finally:
+        os.unlink(script)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
 

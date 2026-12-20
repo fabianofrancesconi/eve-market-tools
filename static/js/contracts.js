@@ -53,12 +53,30 @@ function ctSparkline(hist, W=96, H=24){
   const dots=pts.map(p=>`<circle cx="${x(p.t).toFixed(1)}" cy="${y(p.p).toFixed(1)}" r="1.7" fill="var(--green2)"/>`).join("");
   return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block"><path d="${line}" fill="none" stroke="var(--green2)" stroke-width="1.2" opacity=".6"/>${dots}</svg>`;
 }
+// Demand-stability verdict → badge. Computed server-side (contract_core
+// _stability): sale days out of watched days, paid-price spread, trend.
+const CT_STAB = {
+  "steady": {txt:"steady",  cls:"steady", tip:"Bought on most of the days we watched, at consistent prices, not falling: likely still there when your build finishes."},
+  "patchy": {txt:"patchy",  cls:"patchy", tip:"Sells, but irregularly or at scattered prices. Size the batch carefully."},
+  "one-off":{txt:"one-off", cls:"oneoff", tip:"All the sales came on a single day: could be one buyer stocking up. Risky to build for."},
+  "early":  {txt:"too early", cls:"early", tip:"Fewer than 3 days of scans: keep scanning over a few days to judge how steady this demand is."},
+};
+function ctDays(d){
+  if(d==null) return "—";
+  if(d<1) return `${Math.max(1,Math.round(d*24))}h`;
+  if(d<14) return `${d.toFixed(d<3?1:0)}d`;
+  return `${Math.round(d/7)}wk`;
+}
+function ctStabBadge(st){
+  const b=CT_STAB[st]; if(!b) return "";
+  return `<span class="ct-stab ${b.cls}" title="${ctEsc(b.tip)}">${b.txt}</span>`;
+}
 function ctTrendLabel(trend, pct){
   if(!trend) return {txt:"needs more scans", cls:""};
   const p=pct!=null?` ${pct>0?"+":""}${Math.round(pct*100)}%`:"";
   if(trend==="up") return {txt:"↑ rising"+p, cls:"up"};
   if(trend==="down") return {txt:"↓ falling"+p, cls:"down"};
-  return {txt:"→ steady", cls:""};
+  return {txt:"→ flat", cls:""};
 }
 
 // ── What to craft now ──────────────────────────────────────────────────────
@@ -71,15 +89,28 @@ function ctOppHtml(o){
     : `<span class="big" style="color:var(--dim)">no buyer yet</span><span class="sub">${fmtNum(o.n_listed)} listed, none sold</span>`;
   const plan=`<span class="big ct-pos">${ctSigned(o.expected_profit)}</span>`
     +`<span class="sub">build ${o.runs} run${o.runs===1?"":"s"} (${fmtNum(o.units)} u) · needs ${fmtISK(o.capital)}</span>`;
-  const note=o.market_better
-    ? `<div class="ct-opp-note">Market pays more: listing on the Jita market nets <b>${ctSigned(o.market_profit_run)}/run</b> vs ${ctSigned(o.profit_run)} by contract.</div>`:"";
+  const notes=[];
+  if(o.proven){
+    const parts=[];
+    if(o.build_days!=null) parts.push(`built in <b>${ctDays(o.build_days)}</b> on one line`);
+    if(o.weeks_ahead!=null) parts.push(o.units_ahead>0
+      ? `<b>${fmtNum(o.units_ahead)}</b> cheaper/equal unit${o.units_ahead===1?"":"s"} listed ahead (${ctDays(o.weeks_ahead*7)} of sales)`
+      : "nothing listed at or below your price");
+    if(o.days_to_sell!=null) parts.push(`past sales stayed listed ~<b>${ctDays(o.days_to_sell)}</b>`);
+    if(parts.length) notes.push(`<b>Timeline:</b> ${parts.join(" · ")}${o.sold_by_days!=null?` → batch sold in roughly <b>${ctDays(o.sold_by_days)}</b>`:""}.`);
+  }
+  if(o.market_better) notes.push(`Market pays more: listing on the Jita market nets <b>${ctSigned(o.market_profit_run)}/run</b> vs ${ctSigned(o.profit_run)} by contract.`);
+  const note=notes.map(n=>`<div class="ct-opp-note">${n}</div>`).join("");
+  const stab=o.proven
+    ? `${ctStabBadge(o.stability)}<span class="sub" title="Days with at least one sale, out of the days a scan could see one · spread of the prices paid · trend of the prices paid">sold ${o.sale_days}/${o.watched_days} days${o.price_spread!=null?` · ±${Math.round(o.price_spread*100)}%`:""} · <span class="ct-trend-i ${t.cls}">${t.txt}</span></span>`
+    : `<span class="big" style="color:var(--dim)">unknown</span><span class="sub">no sales to judge</span>`;
   return `<div class="ct-opp">
     <div><div class="ct-opp-name" title="${ctEsc(o.name)}">${ctEsc(o.name)}${badges}</div>
       <span class="sub">cost ${fmtISK(o.unit_cost)}/u${o.out_qty>1?` · ${o.out_qty}/run`:""}</span></div>
     <div><span class="lbl">Sells at</span><span class="big">${fmtISK(o.exit_price)}</span>
       <span class="sub" title="${o.proven?`Median paid ${fmtISKFull(o.sold_median)} · cheapest listed ${o.ask_min!=null?fmtISKFull(o.ask_min):"none"}`:"Cheapest contract currently listed — nobody has bought one yet"}">${o.exit_basis}</span></div>
     <div><span class="lbl">Demand (${ctWindow()}d)</span>${demand}</div>
-    <div><span class="lbl">Paid over time</span>${ctSparkline(o.history)}<span class="ct-trend ${t.cls}">${t.txt}</span></div>
+    <div><span class="lbl">Demand stability</span>${stab}</div>
     <div><span class="lbl">Profit / run</span><span class="big ct-pos">${ctSigned(o.profit_run)}</span><span class="sub">${ctPct(o.margin)} on cost</span></div>
     <div><span class="lbl">${o.proven?"A week's demand":"One run"}</span>${plan}</div>
     <button class="ct-go" data-pid="${o.product_id}" title="Open in the Industry planner: materials, live prices, sell paths">→ Industry</button>
@@ -94,6 +125,11 @@ function ctBpcHtml(o){
   const sell=o.days_to_sell!=null
     ? `${o.days_to_sell<1?"<1 day":o.days_to_sell.toFixed(1)+" days"} of volume`
     : "volume unknown";
+  // The exit is the market: its stability is the Industry scan's read.
+  const tr=o.tradeability;
+  const mkt=o.spike
+    ? `<span class="ct-stab oneoff" title="${ctEsc(typeof indSpikeTip==="function"?indSpikeTip(o.spike):"Recent price spike")}">price spike</span>`
+    : tr!=null ? `<span class="ct-stab ${tr>=60?"steady":tr>=30?"patchy":"oneoff"}" title="Industry tradeability (0-100): how reliably the Jita market absorbs this item, from its daily volume">trade ${tr}</span>` : "";
   return `<div class="ct-opp">
     <div><div class="ct-opp-name" title="${ctEsc(o.name)}">${ctEsc(o.name)}${t2}</div>
       <span class="sub">no blueprint owned</span></div>
@@ -101,7 +137,7 @@ function ctBpcHtml(o){
       <span class="sub" title="In game: search Jita contracts for '${ctEsc(o.name)} Blueprint' (copies). This one: ${f.copies>1?`${f.copies} copies, `:""}${f.runs} runs total, ME${f.me} TE${f.te}. ${fmtNum(o.n_offers)} copies on offer.">${f.runs} run${f.runs===1?"":"s"} · ${fmtISK(f.per_run)}/run · ME${f.me}</span></div>
     <div><span class="lbl">Build</span><span class="big">${o.runs} run${o.runs===1?"":"s"}</span>
       <span class="sub" title="${o.out_qty>1?`${fmtNum(o.units)} units · `:""}materials (at the copy's ME) + job cost, per run${o.build_time?` · ${fmtDur(o.build_time)} per run before the copy's TE`:""}">${fmtISK(o.cost_run)}/run inputs${o.out_qty>1?` · ${fmtNum(o.units)} u`:""}</span></div>
-    <div><span class="lbl">Sell on market</span><span class="big">${fmtISK(o.unit_price)}</span>
+    <div><span class="lbl">Sell on market</span><span class="big">${fmtISK(o.unit_price)}</span>${mkt}
       <span class="sub" title="${o.market_exit==="list"?"Listing at the lowest Jita ask (after broker + tax)":"Into Jita buy orders (after tax)"}">${o.market_exit==="list"?"list":"instant"} · ${sell}</span></div>
     <div><span class="lbl">Profit</span><span class="big ct-pos">${ctSigned(o.profit)}</span><span class="sub">${ctPct(o.margin)} on capital</span></div>
     <div><span class="lbl">Needs</span><span class="big">${fmtISK(o.capital)}</span><span class="sub">copy + inputs</span></div>
@@ -138,17 +174,22 @@ function renderCraft(){
   if(o.coverage_days>0 && o.coverage_days<1) sub+=`<span class="ct-warn" title="Weekly demand is extrapolated from less than a day of observation. Scan again later for a steadier estimate.">early estimate</span>`;
   let html=head(sub);
   // ① Build & sell on contract: items Jita contract buyers are paying for.
-  let sellSec=`<div class="ct-tier">Build &amp; sell on contract</div>`;
+  const steadyOnly=getPref('ct.steady_only',false)===true;
+  const shown=(steadyOnly?o.proven.filter(x=>x.stability==="steady"):o.proven).slice(0,10);
+  let sellSec=`<div class="ct-tier">Build &amp; sell on contract
+      <label class="ct-toggle" title="Only items bought on most of the days watched, at consistent prices: demand likely to outlast a long build"><input type="checkbox" id="ct-steady-only"${steadyOnly?" checked":""}> steady demand only</label></div>`;
   if(scans<2){
     sellSec+=`<div class="ct-empty">Sales are found by comparing scans: a contract listed at one scan and gone at the next, before it expired, was bought.
       ${scans===0?"No contract scan yet. Hit <b>⟳ Scan contracts + Industry</b>, then scan again in a few hours."
                  :`One scan so far (${ctAgo(d&&d.updated_at)}). <b>Scan again in a few hours</b> (ESI refreshes Jita's list every 30 min) to see what's actually selling.`}</div>`;
-  }else if(!o.proven.length){
-    sellSec+=`<div class="ct-empty">Nothing you can build is selling on Jita contracts at a profit right now. Few manufactured goods trade on contract (mostly capitals and boosters); the market is the usual exit.</div>`;
+  }else if(!shown.length){
+    sellSec+=o.proven.length
+      ? `<div class="ct-empty">${fmtNum(o.n_proven)} profitable item${o.n_proven===1?"":"s"} sell on contract, but none with steady demand yet. Untick <b>steady demand only</b> to see them, or keep scanning over a few days.</div>`
+      : `<div class="ct-empty">Nothing you can build is selling on Jita contracts at a profit right now. Few manufactured goods trade on contract (mostly capitals and boosters); the market is the usual exit.</div>`;
   }else{
-    sellSec+=`<div class="ct-tier-sub">Bought on Jita public contracts while we watched. Ranked by the profit of a week's contract demand.</div>
-      <div class="ct-opps">${o.proven.map(ctOppHtml).join("")}</div>`;
-    if(o.n_proven>o.proven.length) sellSec+=`<div class="ct-tier-sub">+${o.n_proven-o.proven.length} more with smaller expected profit.</div>`;
+    sellSec+=`<div class="ct-tier-sub">Bought on Jita public contracts while we watched. Ranked by the profit of a week's contract demand, discounted when that demand is patchy or a one-off.</div>
+      <div class="ct-opps">${shown.map(ctOppHtml).join("")}</div>`;
+    if(o.n_proven>shown.length) sellSec+=`<div class="ct-tier-sub">+${o.n_proven-shown.length} more${steadyOnly?" (some hidden: not steady)":" with smaller expected profit"}.</div>`;
   }
   if(o.unproven.length){
     sellSec+=`<div class="ct-tier-sub" style="margin-top:10px">Listed on contract with no buyer seen yet: profitable only if one shows up. Speculative.</div>
@@ -167,8 +208,10 @@ function renderCraft(){
   }else{
     bpcSec+=`<div class="ct-empty">${scans?"No blueprint copy on Jita contracts turns a profit for what you can build right now.":"Scan to see which blueprint copies on Jita contracts you could build from."}</div>`;
   }
-  html+= o.proven.length ? sellSec+bpcSec : bpcSec+sellSec;
+  html+= shown.length ? sellSec+bpcSec : bpcSec+sellSec;
   el.innerHTML=html;
+  const tog=el.querySelector("#ct-steady-only");
+  if(tog) tog.onchange=()=>{ setPref('ct.steady_only', tog.checked); renderCraft(); };
   el.querySelectorAll(".ct-go").forEach(btn=>{
     btn.onclick=e=>{
       e.stopPropagation();
@@ -205,6 +248,8 @@ const CT_COLS = [
   {k:"ask_min",       t:"Cheapest ask",  w:110, tip:"Cheapest per-unit price still listed: the price you'd have to match.", f:ctISK},
   {k:"n_listed",      t:"Listed",        w:64,  tip:"Contracts for this item still listed (competition).", f:fmtNum},
   {k:"sell_through",  t:"Sell-through",  w:92,  tip:"Of the contracts that ended, the share that sold rather than expired.", f:ctPct},
+  {k:"stab_rank",     t:"Stability",     w:150, tip:"How dependable the demand is: steady (bought on most days watched, consistent prices, not falling), patchy, one-off (all sales on one day) or too early (fewer than 3 days of scans). Then: days with a sale / days watched.", raw:true},
+  {k:"days_to_sell",  t:"Listed → sold", w:100, tip:"Median time a sold contract was listed before someone bought it.", f:ctDays},
   {k:"trend",         t:"Paid over time",w:120, tip:"Each dot is one sale.", raw:true},
   {k:"last_sale",     t:"Last sale",     w:90,  tip:"When the most recent sale was seen.", f:ctAgo},
 ];
@@ -243,6 +288,9 @@ function renderContractTable(){
   tbody.innerHTML=rows.map(r=>{
     const tds=CT_COLS.map(c=>{
       if(c.k==="name") return `<td title="${ctEsc(r.name)}">${ctEsc(r.name)}${r.bpc?'<span class="ct-bpc">BPC</span>':""}</td>`;
+      if(c.k==="stab_rank"){
+        return `<td>${r.stability?`${ctStabBadge(r.stability)} <span style="color:var(--dim)">${r.sale_days}/${r.watched_days}d</span>`:'<span style="color:var(--dim2)">—</span>'}</td>`;
+      }
       if(c.k==="trend"){
         const sp=ctSparkline(r.history);
         return `<td>${sp||`<span style="color:var(--dim2)">${r.n_sold?"one scan's sales":"no sales"}</span>`}</td>`;
@@ -302,7 +350,10 @@ async function loadContractMarket(){
     const r=await fetch("/api/contract_market?"+new URLSearchParams({window_days:ctWindow()}));
     const d=await r.json();
     if(!r.ok||d.error) throw new Error(d.error||("HTTP "+r.status));
-    CT.data=d; CT.rows=d.rows||[]; CT.loaded=true;
+    const STAB_ORDER={"steady":4,"patchy":3,"early":2,"one-off":1};
+    CT.data=d; CT.loaded=true;
+    CT.rows=(d.rows||[]).map(r=>({...r, stab_rank:r.stability
+      ? STAB_ORDER[r.stability]*1000+(r.watched_days?r.sale_days/r.watched_days:0) : null}));
     if(CT.focusKey && !CT.rows.some(r=>r.key===CT.focusKey)) CT.focusKey=null;
     renderContractTable(); renderContractStatus(); loadEvidence();
     if(d.job&&d.job.status==="running"&&!CT.scanning) followContractScan(false);

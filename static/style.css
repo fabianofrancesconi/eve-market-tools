@@ -3623,3 +3623,17 @@
   .ct-ev-out.expired { color:var(--dim2); }
   .ct-ev-price { color:var(--fg); font-weight:600; min-width:120px; }
   .ct-ev-meta { color:var(--dim); margin-left:auto; }
+
+  /* Demand stability badges */
+  .ct-stab { display:inline-block; font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:.5px;
+    padding:1px 6px; border-radius:3px; border:1px solid var(--line2); color:var(--dim); margin-right:4px; vertical-align:1px; }
+  .ct-opp .ct-stab { margin:0 0 3px; }
+  .ct-stab.steady { color:var(--green2); border-color:rgba(102,187,106,.45); }
+  .ct-stab.patchy { color:var(--yellow); border-color:rgba(240,192,64,.4); }
+  .ct-stab.oneoff { color:var(--red); border-color:rgba(224,85,85,.45); }
+  .ct-stab.early  { color:var(--cyan); border-color:rgba(79,195,247,.35); }
+  .ct-opp .big + .ct-stab { margin-left:6px; }
+  .ct-trend-i.up { color:var(--green2); } .ct-trend-i.down { color:var(--red); }
+  .ct-toggle { float:right; text-transform:none; letter-spacing:0; font-weight:400; font-size:12px; color:var(--dim); cursor:pointer; }
+  .ct-toggle input { vertical-align:-2px; margin-right:4px; }
+  #contract-tbl td:first-child { overflow:hidden; text-overflow:ellipsis; }

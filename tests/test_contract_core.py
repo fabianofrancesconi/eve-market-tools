@@ -497,3 +497,98 @@ class TestBpcOpportunities:
         sig = self._sig(_bpc_obs(1, 1000.0, runs=10))
         res = cc.craft_opportunities([_unowned_row()], sig, wallet=1e9)
         assert res["n_bpc_buys"] == 1 and res["bpc_buys"][0]["blueprint_id"] == 101
+
+
+# ── demand stability ─────────────────────────────────────────────────────────
+
+def _days(*ds):
+    return [f"2026-12-{d:02d}T12:00:00Z" for d in ds]
+
+
+def _stab_store(sales, scan_days=(14, 15, 16, 17, 18, 19, 20), asks=()):
+    """``sales``: [(day, unit_price)] each a contract issued the day before."""
+    obs = [_obs(i, p, gone=f"2026-12-{d:02d}T12:00:00Z") for i, (d, p) in enumerate(sales, 1)]
+    for o, (d, _) in zip(obs, sales):
+        o["date_issued"] = f"2026-12-{d - 1:02d}T12:00:00Z"
+    obs += [_obs(100 + i, p * q, qty=q) for i, (p, q) in enumerate(asks)]   # (unit, qty)
+    s = _store(*obs, scans=len(scan_days), since=_days(scan_days[0])[0])
+    s["scan_times"] = _days(*scan_days)
+    return s
+
+
+class TestStability:
+    def test_watched_days_skip_first_scan_and_collapse_rescans(self):
+        s = {"scan_times": _days(13, 14, 14, 15) + ["2026-11-01T00:00:00Z"]}
+        assert cc.watched_days(s, NOW, 30) == {datetime(2026, 12, 14).date(),
+                                               datetime(2026, 12, 15).date()}
+
+    def test_steady(self):
+        sig = cc.type_signals(_stab_store([(15, 100.0), (16, 102.0), (18, 98.0), (19, 100.0)]), NOW)["100"]
+        assert sig["sale_days"] == 4 and sig["watched_days"] == 6
+        assert sig["stability"] == "steady"
+        assert sig["days_to_sell"] == pytest.approx(1.0)
+
+    def test_one_off_burst(self):
+        sig = cc.type_signals(_stab_store([(16, 100.0)] * 5), NOW)["100"]
+        assert sig["stability"] == "one-off"
+
+    def test_patchy_when_rare(self):
+        sig = cc.type_signals(_stab_store([(15, 100.0), (19, 100.0)]), NOW)["100"]
+        assert sig["stability"] == "patchy"          # 2 of 6 days
+
+    def test_patchy_when_prices_scatter(self):
+        sales = [(15, 60.0), (16, 140.0), (17, 70.0), (18, 130.0), (19, 100.0)]
+        sig = cc.type_signals(_stab_store(sales), NOW)["100"]
+        assert sig["price_spread"] > cc.STEADY_MAX_SPREAD
+        assert sig["stability"] == "patchy"
+
+    def test_too_early_to_tell(self):
+        sig = cc.type_signals(_stab_store([(19, 100.0), (20, 100.0)], scan_days=(18, 19, 20)), NOW)["100"]
+        assert sig["stability"] == "early"
+
+    def test_queue_ahead_of_you(self):
+        # 4 units sold over 6 days ≈ 4.67/wk; 7 units listed at or below the
+        # exit price (99 cheapest ask → exit 99) wait ahead of yours.
+        sales = [(15, 100.0), (16, 100.0), (18, 100.0), (19, 100.0)]
+        sig = cc.type_signals(_stab_store(sales, asks=[(99.0, 3), (99.0, 4), (150.0, 10)]), NOW)["100"]
+        assert sig["exit_price"] == 99.0
+        assert sig["units_ahead"] == 7
+        assert sig["weeks_ahead"] == pytest.approx(7 / sig["units_per_week"])
+
+    def test_no_sales_no_verdict(self):
+        sig = cc.type_signals(_stab_store([], asks=[(10.0, 1)]), NOW)["100"]
+        assert sig["stability"] is None
+
+    def test_merge_scan_records_scan_times(self, monkeypatch):
+        monkeypatch.setattr(cc, "MAX_SCAN_TIMES", 2)
+        s = {}
+        for t in _days(1, 2, 3):
+            cc.merge_scan(s, [], t)
+        cc.merge_scan(s, [], "2026-12-04T00:00:00Z", complete=False)
+        assert s["scan_times"] == _days(2, 3)
+
+
+class TestStabilityInCraftList:
+    def test_steady_outranks_a_bigger_one_off(self):
+        steady = {**_sig(type_id=100, units_per_week=5.0), }
+        steady["100"]["stability"] = "steady"
+        burst = _sig(type_id=200, units_per_week=5.0)
+        burst["200"]["stability"] = "one-off"
+        rows = [_row(pid=100, cost=50.0), _row(pid=200, cost=20.0)]   # 200 earns more
+        res = cc.craft_opportunities(rows, {**steady, **burst})
+        assert [o["product_id"] for o in res["proven"]] == [100, 200]
+        assert res["proven"][1]["expected_profit"] > res["proven"][0]["expected_profit"]
+
+    def test_sold_by_estimate(self):
+        sig = _sig(units_per_week=7.0, weeks_ahead=1.0, days_to_sell=2.0)
+        (o,) = cc.craft_opportunities([_row(build_time=86400)], sig)["proven"]
+        # 7 runs × 1 day on one line + 1 week queue + 2 days listing.
+        assert o["runs"] == 7
+        assert o["build_days"] == pytest.approx(7.0)
+        assert o["sold_by_days"] == pytest.approx(7.0 + 7.0 + 2.0)
+
+    def test_bpc_path_carries_market_stability(self):
+        sig = cc.type_signals(_store(_bpc_obs(1, 1000.0, runs=10)), NOW)
+        r = _unowned_row(tradeability=42, spike={"ratio": 1.6})
+        (o,) = cc.bpc_opportunities([r], sig)
+        assert o["tradeability"] == 42 and o["spike"]["ratio"] == 1.6

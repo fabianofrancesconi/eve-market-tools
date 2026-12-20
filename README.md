@@ -80,6 +80,18 @@ batch and the capital it needs, and **→ Industry** opens it in the planner.
 Items listed but never seen sold are shown apart as speculative. Everything else
 is summarised by why it was left out.
 
+**Demand stability.** A build takes hours or days, so each contract-sale item
+says whether buyers are likely to still be there when it finishes: **steady**
+(bought on at least half the days watched, paid prices within ±25%, not
+falling), **patchy**, **one-off** (every sale on a single day: maybe one buyer
+stocking up) or **too early** (under 3 days of scans). The card adds a timeline:
+build time on one line, the cheaper listings already queued ahead of yours (in
+days of sales), and how long past sales stayed listed, so you get a rough
+"batch sold in N days". The ranking discounts patchy and one-off demand, and
+**steady demand only** hides everything else. For copy-to-market builds the
+market side shows Industry's tradeability score and price-spike warning.
+Stability needs scans spread over several days.
+
 Nothing scans on its own. **⟳ Scan contracts + Industry** scans Jita's
 contracts (the first scan reads ~30k contracts' item lists, a few minutes;
 later scans only read new ones), then re-runs your Industry scan with the

@@ -6709,7 +6709,8 @@ def do_ind_detail(q):
     # The evidence behind the contract exit, for the ③ Contract card's note.
     _sig = _contract_signals().get(contract_core.signal_key(pid)) if _cp is not None else None
     detail["contract_signal"] = ({k: _sig[k] for k in (
-        "n_sold", "n_listed", "units_per_week", "sold_median", "ask_min", "sell_through")}
+        "n_sold", "n_listed", "units_per_week", "sold_median", "ask_min", "sell_through",
+        "stability", "sale_days", "watched_days", "days_to_sell", "price_spread")}
         if _sig else None)
     detail["ask_live"] = live_ask if ask_cap is not None else None
     detail["ask_capped"] = ask_cap is not None
@@ -7194,7 +7195,9 @@ def do_contract_opportunities(q):
         wallet = None
     store = _contract_load(CONTRACT_REGION)
     signals = _contract_signals(CONTRACT_REGION, window)
-    res = contract_core.craft_opportunities(scan["rows"], signals, wallet=wallet)
+    # More than the page shows (10): its "steady demand only" toggle filters
+    # client-side and still needs a full list to pick from.
+    res = contract_core.craft_opportunities(scan["rows"], signals, wallet=wallet, limit=30)
     res.update({
         "state": "ok",
         "wallet": wallet,

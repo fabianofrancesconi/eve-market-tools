@@ -36,10 +36,11 @@ Store shape (one blob per region, global KV key ``contract_market:<region>``)::
       "since": "2026-12-20T12:00:00Z",       # first scan: start of observation
       "updated_at": "2026-12-21T09:00:00Z",  # last complete scan
       "scans": 4,
+      "scan_times": ["...", ...],            # every complete scan (stability)
       "contracts": {
         "238449701": {
           "contract_id": 238449701, "type": "item_exchange",
-          "price": 175000000.0, "date_expired": "...",
+          "price": 175000000.0, "date_issued": "...", "date_expired": "...",
           "item": {"type_id": 94072, "qty": 1.0, "bpc": false} | None,
           "n_lines": 1,                       # None until items were fetched
           "observed_at": "...",               # first scan that listed it
@@ -80,6 +81,21 @@ OUTLIER_FACTOR = 3.0
 # Trend needs this many sales to compare the older half with the newer half.
 TREND_MIN_SALES = 4
 TREND_THRESHOLD = 0.05
+
+# Scan timestamps kept for the demand-stability read (a scan a few times a day
+# for a month is well under this).
+MAX_SCAN_TIMES = 400
+
+# Demand stability. A verdict needs sales watched over at least this many days
+# (days on which a scan was taken, after the first one).
+STABLE_MIN_DAYS = 3
+# "steady": sold on at least this share of watched days, paid prices within
+# this half-spread of the median, and not trending down.
+STEADY_DAY_SHARE = 0.5
+STEADY_MAX_SPREAD = 0.25
+# Ranking weight per verdict: a one-off burst of sales is a poor reason to
+# start a long build.
+STABILITY_WEIGHT = {"steady": 1.0, "early": 0.7, "patchy": 0.6, "one-off": 0.3}
 
 # BPC offers kept per blueprint (cheapest per run first).
 BPC_OFFERS = 8
@@ -153,6 +169,7 @@ def normalize_contract(c, region_id=None):
         "contract_id": cid,
         "type": ctype,
         "price": price,
+        "date_issued": c.get("date_issued"),
         "date_expired": c.get("date_expired"),
         "item": None,
         "n_lines": None,
@@ -260,7 +277,7 @@ def merge_scan(store, listed, now_iso=None, complete=True):
             continue
         prev["last_seen"] = now_iso
         prev["gone_at"] = None
-        for f in ("price", "date_expired"):
+        for f in ("price", "date_expired", "date_issued"):
             if obs.get(f) is not None:
                 prev[f] = obs[f]
         if needs_items(prev) and not needs_items(obs):
@@ -276,6 +293,9 @@ def merge_scan(store, listed, now_iso=None, complete=True):
         store["updated_at"] = now_iso
         store["scans"] = int(store.get("scans") or 0) + 1
         store.setdefault("since", now_iso)
+        times = store.setdefault("scan_times", [])
+        times.append(now_iso)
+        del times[:-MAX_SCAN_TIMES]
     return store, {"added": added, "gone": gone}
 
 
@@ -363,6 +383,73 @@ def _trend(sold):
             else "down" if pct < -TREND_THRESHOLD else "flat"), pct
 
 
+def watched_days(store, now=None, window_days=30):
+    """UTC dates, inside the window, on which a scan could have detected sales:
+    every scan after the first. Bucketing by day keeps a burst of quick
+    rescans (ESI refreshes the list every 30 min) from counting as many
+    observations."""
+    now = _parse_ts(now) or _now()
+    start = now - timedelta(days=window_days)
+    times = [_parse_ts(t) for t in (store.get("scan_times") or [])]
+    times = [t for t in times if t is not None]
+    return {t.date() for t in times[1:] if t >= start}
+
+
+def _quartiles(values):
+    v = sorted(values)
+    if len(v) < 4:
+        return v[0], v[-1]
+    q = statistics.quantiles(v, n=4)
+    return q[0], q[2]
+
+
+def _stability(sold, sold_prices, sold_median, trend, watched, ask_units,
+               exit_price, units_per_week):
+    """How dependable the contract demand is for an item: will buyers still
+    be there when a build finishes?
+
+    * ``sale_days`` / ``watched_days``: days with at least one sale, out of the
+      days a scan could have seen one.
+    * ``price_spread``: half the interquartile range of paid prices as a share
+      of the median (the full range below 4 sales): ±spread around the median.
+    * ``days_to_sell``: median time a sold contract was listed before it was
+      bought (issue date → the scan that saw it gone, so an upper bound).
+    * ``units_ahead`` / ``weeks_ahead``: units already listed at or below the
+      exit price, i.e. sold before yours, in weeks of the current pace.
+    * ``stability``: ``steady`` | ``patchy`` | ``one-off`` | ``early`` (not
+      watched long enough to tell) | ``None`` (no sales)."""
+    out = {"sale_days": 0, "watched_days": len(watched), "price_spread": None,
+           "days_to_sell": None, "units_ahead": 0.0, "weeks_ahead": None,
+           "stability": None}
+    if exit_price:
+        ahead = sum(q for p, q in ask_units if p <= exit_price)
+        out["units_ahead"] = ahead
+        if units_per_week > 0:
+            out["weeks_ahead"] = ahead / units_per_week
+    if not sold:
+        return out
+    sale_days = {s_[0].date() for s_ in sold} & watched
+    out["sale_days"] = len(sale_days)
+    if sold_median and sold_prices:
+        lo, hi = _quartiles(sold_prices)
+        out["price_spread"] = (hi - lo) / 2.0 / sold_median
+    waits = [(s_[0] - s_[3]).total_seconds() / 86400.0 for s_ in sold
+             if s_[3] is not None and s_[0] >= s_[3]]
+    if waits:
+        out["days_to_sell"] = float(statistics.median(waits))
+    if len(watched) < STABLE_MIN_DAYS:
+        out["stability"] = "early"
+    elif len(sale_days) <= 1:
+        out["stability"] = "one-off"
+    elif (len(sale_days) / len(watched) >= STEADY_DAY_SHARE
+          and (out["price_spread"] or 0) <= STEADY_MAX_SPREAD
+          and trend != "down"):
+        out["stability"] = "steady"
+    else:
+        out["stability"] = "patchy"
+    return out
+
+
 def type_signals(store, now=None, window_days=30, history_points=24):
     """Per-type market evidence over the last ``window_days``.
 
@@ -378,6 +465,7 @@ def type_signals(store, now=None, window_days=30, history_points=24):
     now = _parse_ts(now) or _now()
     start = now - timedelta(days=window_days)
     cover = coverage_days(store, now, window_days)
+    watched = watched_days(store, now, window_days)
     acc = {}
     for obs in (store.get("contracts") or {}).values():
         it = item_of(obs)
@@ -390,6 +478,7 @@ def type_signals(store, now=None, window_days=30, history_points=24):
                                  "asks": [], "sold": [], "expired": 0, "offers": []})
         if state == "listed":
             a["asks"].append(up)
+            a.setdefault("ask_units", []).append((up, it["qty"]))
             if it.get("bpc") and it.get("runs"):
                 a["offers"].append({"contract_id": obs.get("contract_id"),
                                     "price": obs["price"], "runs": it["runs"],
@@ -399,7 +488,8 @@ def type_signals(store, now=None, window_days=30, history_points=24):
         elif state == "sold":
             gone = _parse_ts(obs.get("gone_at"))
             if gone is not None and gone >= start:
-                a["sold"].append((gone, up, it["qty"]))
+                listed = _parse_ts(obs.get("date_issued")) or _parse_ts(obs.get("observed_at"))
+                a["sold"].append((gone, up, it["qty"], listed))
         else:
             ref = _parse_ts(obs.get("gone_at")) or _parse_ts(obs.get("date_expired"))
             if ref is not None and ref >= start:
@@ -409,19 +499,22 @@ def type_signals(store, now=None, window_days=30, history_points=24):
     for key, a in acc.items():
         asks = sorted(a["asks"])
         sold = sorted(a["sold"], key=lambda s: s[0])
-        sold_prices = _robust([p for _, p, _ in sold])
+        sold_prices = _robust([s_[1] for s_ in sold])
         ask_min = asks[0] if asks else None
         sold_median = float(statistics.median(sold_prices)) if sold_prices else None
         n_sold = len(sold)
-        units_sold = sum(q for _, _, q in sold)
+        units_sold = sum(s_[2] for s_ in sold)
         if sold_median is None:
             exit_price = None
         elif ask_min is None:
             exit_price = sold_median
         else:
             exit_price = min(sold_median, ask_min)
-        trend, trend_pct = _trend(sold)
+        trend, trend_pct = _trend([s_[:3] for s_ in sold])
         decided = n_sold + a["expired"]
+        upw = (units_sold / cover * 7.0) if (cover > 0 and n_sold) else 0.0
+        stab = _stability(sold, sold_prices, sold_median, trend, watched,
+                          a.get("ask_units") or [], exit_price, upw)
         out[key] = {
             "type_id": a["type_id"],
             "bpc": a["bpc"],
@@ -435,13 +528,14 @@ def type_signals(store, now=None, window_days=30, history_points=24):
             "sold_high": max(sold_prices) if sold_prices else None,
             "n_expired": a["expired"],
             "sell_through": (n_sold / decided) if decided else None,
-            "units_per_week": (units_sold / cover * 7.0) if (cover > 0 and n_sold) else 0.0,
+            "units_per_week": upw,
             "exit_price": exit_price,
             "proven": n_sold > 0,
             "trend": trend,
             "trend_pct": trend_pct,
             "last_sale": _iso(sold[-1][0]) if sold else None,
-            "history": [{"ts": _iso(t), "price": p} for t, p, _ in sold[-history_points:]],
+            "history": [{"ts": _iso(s_[0]), "price": s_[1]} for s_ in sold[-history_points:]],
+            **stab,
         }
         if a["bpc"]:
             # The cheapest copies on offer, per run: what a builder can buy now.
@@ -467,6 +561,20 @@ EXCLUDE_REASONS = {
     "unprofitable": f"would not clear a {int(MIN_MARGIN * 100)}% margin",
     "unaffordable": "costs more than your wallet",
 }
+
+
+def _sold_by_days(build_time, runs, sig):
+    """Rough days from starting the build until the last unit sells: the
+    batch on one line, plus the queue of cheaper listings at the current pace,
+    plus the median listing time of past sales. ``None`` if unknown."""
+    if not build_time:
+        return None
+    days = build_time * runs / 86400.0
+    if sig.get("weeks_ahead") is not None:
+        days += sig["weeks_ahead"] * 7.0
+    if sig.get("days_to_sell") is not None:
+        days += sig["days_to_sell"]
+    return days
 
 
 def _owns_blueprint(row):
@@ -609,10 +717,26 @@ def craft_opportunities(rows, signals, wallet=None, min_margin=MIN_MARGIN,
             "history": sig["history"],
             "market_profit_run": market_profit,
             "market_better": market_profit is not None and market_profit > profit_run,
+            # Demand stability (see _stability) and when the batch would sell:
+            # build it on one line, wait behind the cheaper listings, then the
+            # usual listing time.
+            "stability": sig.get("stability"),
+            "sale_days": sig.get("sale_days"),
+            "watched_days": sig.get("watched_days"),
+            "price_spread": sig.get("price_spread"),
+            "days_to_sell": sig.get("days_to_sell"),
+            "units_ahead": sig.get("units_ahead"),
+            "weeks_ahead": sig.get("weeks_ahead"),
+            "build_days": (build_time * runs / 86400.0) if build_time else None,
+            "sold_by_days": _sold_by_days(build_time, runs, sig) if is_proven else None,
         }
         (proven if is_proven else unproven).append(opp)
 
-    proven.sort(key=lambda o: o["expected_profit"], reverse=True)
+    # Rank by profit, discounted by how dependable the demand is: a long build
+    # aimed at a one-off burst of sales is a worse bet than a steady seller.
+    for o in proven:
+        o["rank_score"] = o["expected_profit"] * STABILITY_WEIGHT.get(o["stability"], 0.6)
+    proven.sort(key=lambda o: o["rank_score"], reverse=True)
     unproven.sort(key=lambda o: o["profit_run"], reverse=True)
     bpc = bpc_opportunities(rows, signals, wallet=wallet, min_margin=min_margin)
     return {
@@ -723,6 +847,11 @@ def bpc_opportunities(rows, signals, wallet=None, min_margin=MIN_MARGIN):
             "daily_vol": daily,
             "days_to_sell": (units / daily) if daily else None,
             "build_time": bt or None,
+            # The exit is the market: its stability is the Industry scan's own
+            # read (tradeability 0-100 from daily volume, scaled down after a
+            # recent price spike that may revert before the build sells).
+            "tradeability": r.get("tradeability"),
+            "spike": r.get("spike"),
         })
     out.sort(key=lambda o: o["profit"], reverse=True)
     return out

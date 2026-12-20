@@ -2918,9 +2918,14 @@ function _insightInner(b, stage, close){
   if(stage==="planned"){
     // "Is it started yet?" — the only thing that moves a planned build forward is
     // starting the job in game; the economics are the stake, shown as three stats.
+    const contractStat=(econ.profitC!=null && (econ.profitL==null || econ.profitC>econ.profitL))
+      ? {k:"Profit via contracts", v:_signIsk(econ.profitC), cls:pn(econ.profitC),
+         tip:`Forecast at the frozen contract reference ${full(s.contract_price)}/unit — 1% fee capped at 500K per run's lot, no tax/broker`}
+      : null;
     const stats=[
       {k:"Batch cost", v:isk(econ.cost), tip:"Materials + job install (+ invention) for the whole batch, at the prices frozen when tracked"},
       {k:"Profit if listed", v:_signIsk(econ.profitL), cls:pn(econ.profitL), tip:"Forecast at the frozen ask — the market can move by delivery"},
+      contractStat,
       {k:"Build time", v:econ.time!=null?fmtDur(econ.time):"—"},
     ];
     const fbe=_buildBreakEven(b).list;
@@ -2988,8 +2993,13 @@ function _insightInner(b, stage, close){
       : {k:"Sells within a week", v:r.marketLoading?"…":"—"};
     const driftTxt=r.driftPct==null?"":(Math.abs(r.driftPct)<1?" · market's holding near your plan"
       :` · market is ${Math.abs(r.driftPct).toFixed(1)}% ${r.driftPct>0?"above":"below"} your plan`);
+    const contractStat=(r.contractProfit!=null && (r.listProfit==null || r.contractProfit>r.listProfit))
+      ? {k:"Profit via contracts", v:_signIsk(r.contractProfit), cls:pn(r.contractProfit),
+         tip:`At the live contract reference ${full(r.contractPrice)}/unit — 1% fee capped at 500K per run's lot, no tax/broker`}
+      : null;
     const stats=[
       {k:"Profit if listed", v:_signIsk(r.listProfit), cls:pn(r.listProfit), tip:"At the suggested price, after sales tax + broker fee"},
+      contractStat,
       {k:"Profit if dumped now", v:_signIsk(r.instProfit), cls:pn(r.instProfit),
        tip:r.fillQty<=0?"No buy order can take this batch right now"
          :r.fillQty<r.qty?`Only ${r.fillQty.toLocaleString()} of ${r.qty.toLocaleString()} units fit today's buy orders`:"Straight into buy orders, sales tax only"},
@@ -3183,13 +3193,28 @@ function _readyOutlook(b){
   const warn=(r.price!=null && r.be.list!=null && r.price<r.be.list-0.005)
     ? _beWarn(r.ctx, r.price, "The market is under your break-even"):"";
   return {text:parts.join(" · ")+".",
-    stats:[{k:"Profit if listed", v:_signIsk(r.listProfit), cls:pn(r.listProfit), tip:"At the suggested price, after sales tax + broker fee"}, odds, eta],
+    stats:[{k:"Profit if listed", v:_signIsk(r.listProfit), cls:pn(r.listProfit), tip:"At the suggested price, after sales tax + broker fee"},
+      ...(r.contractProfit!=null && (r.listProfit==null || r.contractProfit>r.listProfit)
+        ? [{k:"Profit via contracts", v:_signIsk(r.contractProfit), cls:pn(r.contractProfit),
+            tip:`At the live contract reference ${full(r.contractPrice)}/unit — 1% fee capped at 500K per run's lot, no tax/broker`}] : []),
+      odds, eta],
     warn, actions:copy(r.price, "Copy list price")};
 }
 // The Built insight's numbers: the suggested list price (undercut the live best
 // ask — the same default the Details slider opens on), both exits' profit over
 // the batch, the week sell-through odds at that price, and the drift vs the plan.
 // `dump` flips the advice when listing would book a loss that dumping beats.
+function _contractRevenue(qty, unitPrice, lotQty){
+  if(qty==null||unitPrice==null) return null;
+  const lot=Math.max(1, lotQty||qty);
+  let net=0, left=qty;
+  while(left>0){
+    const q=Math.min(lot, left), gross=q*unitPrice;
+    net+=gross-Math.min(0.01*gross, 500000);
+    left-=q;
+  }
+  return net;
+}
 function _builtRead(b){
   const st=_deciderState(b), ctx=_deciderCtx(b);
   const {stax, bfee}=ctx.fees, cpu=ctx.cpu, qty=ctx.remaining;
@@ -3210,6 +3235,9 @@ function _builtRead(b){
     }
   }
   const driftPct=(bestAsk!=null&&frozen)?(bestAsk-frozen)/frozen*100:null;
+  const cPrice=st.live?st.live.contract_price:null;
+  const cLot=ctx.s.product&&ctx.s.product.quantity!=null?ctx.s.product.quantity:qty;
+  const contractProfit=(cPrice!=null&&cpu!=null)?_contractRevenue(qty, cPrice, cLot)-cpu*qty:null;
   // Dump beats listing when buy orders pay at least what a listing would net per
   // unit after its broker fee — then waiting can't earn more even if it sells.
   // Per unit, and only when the buy orders take the WHOLE batch (a partial fill
@@ -3218,6 +3246,7 @@ function _builtRead(b){
   const dumpUnit=dq.bid!=null?dq.bid*(1-stax):null;
   const dump=dumpUnit!=null && dq.fillQty>=qty && (listUnit==null || dumpUnit>=listUnit);
   return {price, bestAsk, bid:dq.bid, fillQty:dq.fillQty, qty, listProfit, instProfit,
+          contractPrice:cPrice, contractProfit,
           weekAll, eta, driftPct, dump, be:ctx.be, ctx,
           marketLoading:st.marketState==="loading"||st.marketState==="idle"};
 }
@@ -3445,7 +3474,7 @@ function _fetchDeciderLive(b, quiet){
     // buy_book comes along so "Dump now" can honour each buy order's min_volume:
     // a 60k-min buyer can't take a 4.2k batch, so its bid mustn't set the dump
     // price/profit. The decider gates against it in _updateBuildDecider.
-    st.live=ok?{ask:fresh.ask, bid:fresh.bid, buy_book:fresh.buy_book}:null;
+    st.live=ok?{ask:fresh.ask, bid:fresh.bid, buy_book:fresh.buy_book, contract_price:fresh.contract_price, contract_signal:fresh.contract_signal}:null;
     st.liveState="done";
     _renderDeciderDrift(b); _deciderRepaintBody(b); _renderBuildWatch(b); _renderTileFlag(b); _renderInsight(b);
   }).catch(()=>{ const st=IND.decider[b.id]; if(!st) return;
@@ -4317,6 +4346,9 @@ function compareBuildToNow(b, btn){
     const fbw=(fresh.buy_book&&fresh.buy_book.length&&qtyTot!=null)?walkBook(fresh.buy_book,qtyTot):null;
     const revI=(fbw&&fbw.filled>0)?fbw.avg*fbw.filled*(1-stax)
              :(fresh.buy_book?null:((fresh.bid!=null&&qtyTot!=null)?fresh.bid*qtyTot*(1-stax):null));
+    const perRunQty=(d.product&&d.product.quantity!=null)?d.product.quantity:null;
+    const revC=(fresh.contract_price!=null&&qtyTot!=null)
+      ? _contractRevenue(qtyTot, fresh.contract_price, perRunQty) : null;
     const vals={
       sellL:{then:d.ask, now:fresh.ask, tot:qtyTot},
       sellI:{then:d.bid, now:fresh.bid, tot:qtyTot},
@@ -4324,6 +4356,8 @@ function compareBuildToNow(b, btn){
                nowT:(revL!=null&&cost!=null)?revL-cost:null},
       profitI:{thenT:d.profit_instant!=null?d.profit_instant*n:null,
                nowT:(revI!=null&&cost!=null)?revI-cost:null},
+      profitC:{thenT:d.profit_contract!=null?d.profit_contract*n:null,
+               nowT:(revC!=null&&cost!=null)?revC-cost:null},
     };
     const arrow=diff=>diff>0?"▲":(diff<0?"▼":"");
     const clsOf=diff=>diff>0?"pos":(diff<0?"neg":"");

@@ -533,3 +533,51 @@ class TestArchiveClosesDetail:
         assert "if(b.archived){" in fn[:close]
         assert "IND.buildsExpanded.delete(b.id)" in fn
         assert close < fn.index("renderIndBuilds()")
+
+
+class TestContractSurfacing:
+    """Contracts are a real third exit for tracked builds, so the prominent
+    surfaces (stage insights + compare-to-now) show them — frozen economics
+    stay frozen in Planned, live prices are used only where a live quote is
+    already fetched (Built / ready-outlook / compare)."""
+
+    def test_live_fetch_keeps_contract_fields(self):
+        live = _sim_fn("_fetchDeciderLive")
+        assert "contract_price:fresh.contract_price" in live
+        assert "contract_signal:fresh.contract_signal" in live
+
+    def test_contract_revenue_fee_per_lot(self):
+        fn = _sim_fn("_contractRevenue")
+        assert "0.01*gross" in fn and "500000" in fn
+        assert "lotQty" in fn
+
+    def test_built_read_computes_live_contract_profit(self):
+        read = _sim_fn("_builtRead")
+        assert "st.live.contract_price" in read
+        assert "_contractRevenue(qty, cPrice, cLot)" in read
+        assert "contractPrice:cPrice, contractProfit" in read
+
+    def test_planned_shows_frozen_contract_only_when_it_beats_listing(self):
+        fn = _sim_fn("_insightInner")
+        planned = fn[fn.index('stage==="planned"'):fn.index('stage==="building"')]
+        assert 'k:"Profit via contracts"' in planned
+        assert "econ.profitC" in planned and "econ.profitL" in planned
+        assert "frozen contract reference" in planned
+
+    def test_built_shows_live_contract_only_when_it_beats_listing(self):
+        fn = _sim_fn("_insightInner")
+        built = fn[fn.index('stage==="built"'):fn.index('stage==="listed"')]
+        assert 'k:"Profit via contracts"' in built
+        assert "r.contractProfit" in built and "r.listProfit" in built
+        assert "live contract reference" in built
+
+    def test_ready_outlook_shows_live_contract_when_it_beats_listing(self):
+        fn = _sim_fn("_readyOutlook")
+        assert 'k:"Profit via contracts"' in fn
+        assert "r.contractProfit" in fn
+
+    def test_compare_to_now_fills_contract_slot(self):
+        fn = _sim_fn("compareBuildToNow")
+        assert "profitC:" in fn
+        assert "_contractRevenue(qtyTot, fresh.contract_price" in fn
+        assert "d.profit_contract!=null?d.profit_contract*n" in fn

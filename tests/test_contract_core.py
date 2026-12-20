@@ -78,6 +78,17 @@ class TestNormalizeContract:
     def test_missing_id(self):
         assert cc.normalize_contract({"type": "item_exchange"}) is None
 
+    def test_carries_issuer_id(self):
+        # Display needs the issuer to skip the viewer's own contracts.
+        o = cc.normalize_contract({"contract_id": 7, "type": "item_exchange",
+                                   "price": 5e6, "issuer_id": 42})
+        assert o["issuer_id"] == 42
+
+    def test_missing_issuer_id_is_none(self):
+        o = cc.normalize_contract({"contract_id": 7, "type": "item_exchange",
+                                   "price": 5e6})
+        assert o["issuer_id"] is None
+
 
 class TestSummarizeItems:
     def test_single_line(self):
@@ -169,11 +180,11 @@ class TestSummarizeBuyItems:
 
 
 def _buy_obs(cid, reward, type_id=100, qty=1.0, expired="2026-12-30T00:00:00Z",
-             gone=None, observed=T0, price=None):
+             gone=None, observed=T0, price=None, issuer=None):
     # Real ESI shape of a buy ("WTB") contract: price 0 (normalised to None),
     # the ISK the issuer offers in ``reward``.
     return {"contract_id": cid, "type": "item_exchange", "price": price,
-            "reward": reward,
+            "reward": reward, "issuer_id": issuer,
             "date_issued": "2026-12-01T00:00:00Z", "date_expired": expired,
             "buy_item": {"type_id": type_id, "qty": qty, "bpc": False},
             "n_lines": 1, "observed_at": observed, "last_seen": observed,
@@ -208,6 +219,45 @@ class TestBuyBids:
         got = cc.buy_bids(store, now=T1, limit=5)["100"]
         assert got["n_bids"] == 7 and len(got["bids"]) == 5
         assert got["best_bid"] == 107.0
+
+    def test_own_issuer_excluded_unknown_issuer_kept(self):
+        # The viewer is never their own counterparty; records without an
+        # issuer_id are kept (fail-open — display-only, never hide a bid).
+        store = _store(_buy_obs(1, 100.0, issuer=7),      # mine → skipped
+                       _buy_obs(2, 200.0),                # no issuer → kept
+                       _buy_obs(3, 300.0, issuer=8))      # someone else's
+        got = cc.buy_bids(store, now=T1, exclude_issuer=7)["100"]
+        assert [b["contract_id"] for b in got["bids"]] == [3, 2]
+        assert got["n_bids"] == 2 and got["best_bid"] == 300.0
+
+    def test_without_exclude_own_bids_shown(self):
+        store = _store(_buy_obs(1, 100.0, issuer=7))
+        assert cc.buy_bids(store, now=T1)["100"]["n_bids"] == 1
+
+    def test_smallest_bid_qty_spans_all_bids_before_limit(self):
+        # The smallest lot sits at the bottom of the unit-price sort and is
+        # truncated away by limit=3 — the scalar must still see it, or the
+        # "no bid can take this batch" claim would over-claim.
+        store = _store(_buy_obs(1, 10000.0, qty=10.0),   # unit 1000 → shown
+                       _buy_obs(2, 9000.0, qty=10.0),   # unit  900 → shown
+                       _buy_obs(3, 8000.0, qty=10.0),   # unit  800 → shown
+                       _buy_obs(4, 200.0, qty=2.0))     # unit  100 → truncated
+        got = cc.buy_bids(store, now=T1, limit=3)["100"]
+        assert [b["qty"] for b in got["bids"]] == [10.0, 10.0, 10.0]
+        assert got["smallest_bid_qty"] == 2.0
+
+    def test_bpc_bid_carries_copy_detail_when_present(self):
+        obs = _buy_obs(1, 100.0)
+        obs["buy_item"] = {"type_id": 100, "qty": 2.0, "bpc": True,
+                           "runs": 15, "me": 8, "te": 16}
+        bid = cc.buy_bids(_store(obs), now=T1)["100:bpc"]["bids"][0]
+        assert (bid["runs"], bid["me"], bid["te"]) == (15, 8, 16)
+
+    def test_bpc_bid_without_copy_detail_omits_keys(self):
+        obs = _buy_obs(1, 100.0)
+        obs["buy_item"] = {"type_id": 100, "qty": 2.0, "bpc": True}
+        bid = cc.buy_bids(_store(obs), now=T1)["100:bpc"]["bids"][0]
+        assert "runs" not in bid and "me" not in bid and "te" not in bid
 
     def test_buy_only_store_feeds_no_sell_signal(self):
         store = _store(_buy_obs(1, 100.0), _buy_obs(2, 120.0))
@@ -301,6 +351,23 @@ class TestMergeScan:
         settled = self._listed(2, item=None, buy_item=None, n_lines=3,
                                buy_item_checked=True)
         assert not cc.needs_items(settled)
+
+    def test_issuer_id_backfilled_into_legacy_record(self):
+        # Records stored before issuer_id existed lack the key entirely;
+        # the next scan adopts it (pure backfill, is-not-None guarded).
+        s = {}
+        legacy = self._listed(1)
+        del legacy["issuer_id"]
+        cc.merge_scan(s, [legacy], T0)
+        assert "issuer_id" not in s["contracts"]["1"]
+        cc.merge_scan(s, [self._listed(1, issuer_id=42)], T1)
+        assert s["contracts"]["1"]["issuer_id"] == 42
+
+    def test_issuer_id_never_wiped_by_a_scan_that_lacks_it(self):
+        s = {}
+        cc.merge_scan(s, [self._listed(1, issuer_id=42)], T0)
+        cc.merge_scan(s, [self._listed(1)], T1)   # ESI gave no issuer this time
+        assert s["contracts"]["1"]["issuer_id"] == 42
 
 
 class TestPrune:

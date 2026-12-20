@@ -373,9 +373,10 @@ class TestOpenContractAsks:
 
 
 def _buy_rec(cid, reward, qty=1, type_id=34, gone_at=None,
-             expired="2099-01-01T00:00:00Z"):
+             expired="2099-01-01T00:00:00Z", issuer=None):
     # Real ESI shape: a buy contract's price is 0 (None) and its bid is the reward.
-    return {"contract_id": cid, "price": None, "reward": reward, "date_expired": expired,
+    return {"contract_id": cid, "price": None, "reward": reward, "issuer_id": issuer,
+            "date_expired": expired,
             "gone_at": gone_at, "observed_at": "2026-12-20T00:00:00Z",
             "buy_item": {"type_id": type_id, "qty": qty, "bpc": False}}
 
@@ -384,11 +385,12 @@ class TestBuyContractBids:
     """_buy_contract_bids: still-listed pure buy contracts asking for one
     type, highest bid first — display-only, never a sell price."""
 
-    def _bids(self, monkeypatch, recs, type_id=34, limit=5):
+    def _bids(self, monkeypatch, recs, type_id=34, limit=5, exclude_issuer=None):
         monkeypatch.setattr(lp_web, "_contract_load",
                             lambda region: {"contracts": {str(r["contract_id"]): r
                                                           for r in recs}})
-        return lp_web._buy_contract_bids(type_id, limit=limit)
+        return lp_web._buy_contract_bids(type_id, limit=limit,
+                                         exclude_issuer=exclude_issuer)
 
     def test_highest_first_with_aggregates(self, monkeypatch):
         got = self._bids(monkeypatch, [_buy_rec(1, 1800.0, qty=2),
@@ -415,6 +417,27 @@ class TestBuyContractBids:
         assert self._bids(monkeypatch, []) is None
         assert self._bids(monkeypatch, [_buy_rec(1, 100.0)], type_id=35) is None
         assert self._bids(monkeypatch, [_rec(1, 100.0)]) is None
+
+    def test_own_issuer_excluded_unknown_issuer_kept(self, monkeypatch):
+        # The viewer is never their own counterparty; a record without an
+        # issuer_id is kept (fail-open — display-only, never hide a bid).
+        recs = [_buy_rec(1, 500.0, issuer=7),   # the viewer's own → skipped
+                _buy_rec(2, 300.0)]              # no issuer → kept
+        got = self._bids(monkeypatch, recs, exclude_issuer=7)
+        assert [b["contract_id"] for b in got["bids"]] == [2]
+        assert got["best_bid"] == 300.0
+
+    def test_legacy_record_without_issuer_key_is_kept(self, monkeypatch):
+        rec = _buy_rec(1, 100.0, issuer=7)
+        del rec["issuer_id"]                     # stored before the field existed
+        got = self._bids(monkeypatch, [rec], exclude_issuer=7)
+        assert got["n_bids"] == 1
+
+    def test_smallest_bid_qty_passed_through(self, monkeypatch):
+        got = self._bids(monkeypatch, [_buy_rec(1, 500.0, qty=5),
+                                       _buy_rec(2, 100.0, qty=2)])
+        assert got["smallest_bid_qty"] == 2
+        assert got["total_qty"] == 7
 
     def test_scan_captures_real_shaped_buy_contract(self, esi, monkeypatch):
         # As ESI lists a WTB contract: price 0, the bid in reward, every line
@@ -444,7 +467,8 @@ class TestBuyContractBids:
 
     def test_detail_payload_carries_buy_bids(self):
         src = (_ROOT / "lp-web.py").read_text(encoding="utf-8")
-        assert '_bids = _buy_contract_bids(pid)' in src
+        # The viewer's own contracts are filtered out at display time.
+        assert '_bids = _buy_contract_bids(pid, exclude_issuer=acct.active_char_id)' in src
         assert 'detail["buy_bids"] = _bids' in src
 
     def test_tracker_and_detail_render_buy_bids_display_only(self):

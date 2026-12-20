@@ -163,7 +163,10 @@ def normalize_contract(c, region_id=None):
     in-game dialog). For an item_exchange that asks for items (a buy / "WTB"
     contract) this is the bid: ESI lists those with ``price`` 0 and the
     offered ISK in ``reward``. ``None`` when zero/absent or not an
-    item_exchange."""
+    item_exchange.
+
+    ``issuer_id`` is carried through so the display layer can skip the
+    viewer's own contracts (you are never your own counterparty)."""
     cid = c.get("contract_id")
     if cid is None:
         return None
@@ -187,6 +190,7 @@ def normalize_contract(c, region_id=None):
         "type": ctype,
         "price": price,
         "reward": reward,
+        "issuer_id": c.get("issuer_id"),
         "date_issued": c.get("date_issued"),
         "date_expired": c.get("date_expired"),
         "item": None,
@@ -361,7 +365,10 @@ def merge_scan(store, listed, now_iso=None, complete=True):
             continue
         prev["last_seen"] = now_iso
         prev["gone_at"] = None
-        for f in ("price", "reward", "date_expired", "date_issued"):
+        # ``issuer_id`` joins the refresh list so records stored before it
+        # existed get backfilled on the next scan (the is-not-None guard makes
+        # that a pure backfill: an old record lacking the field adopts it).
+        for f in ("price", "reward", "issuer_id", "date_expired", "date_issued"):
             if obs.get(f) is not None:
                 prev[f] = obs[f]
         if needs_items(prev) and not needs_items(obs):
@@ -651,19 +658,36 @@ def reference_prices(signals):
             if not s["bpc"] and s["proven"] and s["exit_price"]}
 
 
-def buy_bids(store, now=None, limit=5):
+def buy_bids(store, now=None, limit=5, exclude_issuer=None):
     """Still-listed pure buy contracts per type, highest bid first.
 
     Returns ``{signal_key: {...}}`` with ``type_id``/``bpc``, ``n_bids``,
-    ``best_bid`` (highest per-unit bid), ``total_qty`` and ``bids`` — the
-    top ``limit`` still-listed buys, each ``{contract_id, qty, unit_price,
-    price, date_expired, observed_at}`` (``price`` = the total ISK offered,
-    the contract's ``reward``). Display-only: a bid is not a sale,
-    so this never feeds ``type_signals`` or ``reference_prices`` and needs
-    no proven sale to show."""
+    ``best_bid`` (highest per-unit bid), ``total_qty``, ``smallest_bid_qty``
+    (the smallest single bid lot across **all** listed bids, before ``limit``
+    truncation — the smallest lot that can never be taken in full by a greedy
+    top-down walk over the bids, so a cap below it makes the whole bid set
+    un-takeable) and ``bids`` — the top ``limit`` still-listed buys, each
+    ``{contract_id, qty, unit_price, price, date_expired, observed_at}``
+    (``price`` = the total ISK offered, the contract's ``reward``). A BPC bid
+    additionally carries the copy's ``runs``/``me``/``te`` when ESI provided
+    them.
+
+    ``exclude_issuer`` skips contracts issued by that character — the viewer
+    is never their own counterparty. Records predating ``issuer_id`` (the
+    field missing) are kept: fail-open, since this is display-only.
+
+    Display-only: a bid is not a sale, so this never feeds ``type_signals``
+    or ``reference_prices`` and needs no proven sale to show. Note that BPC
+    bids are carried here but not yet surfaced by the UI; any future consumer
+    (e.g. auto-accept) must check compatibility first — a bid entry only
+    describes what the issuer asked for."""
     now = _parse_ts(now) or _now()
     acc = {}
     for obs in (store.get("contracts") or {}).values():
+        issuer = obs.get("issuer_id")
+        if exclude_issuer is not None and issuer is not None \
+                and issuer == exclude_issuer:
+            continue
         it = buy_item_of(obs)
         up = buy_unit_price(obs)
         if it is None or up is None or outcome(obs, now) != "listed":
@@ -671,17 +695,23 @@ def buy_bids(store, now=None, limit=5):
         key = signal_key(it["type_id"], it.get("bpc"))
         a = acc.setdefault(key, {"type_id": it["type_id"], "bpc": bool(it.get("bpc")),
                                  "bids": [], "total_qty": 0.0})
-        a["bids"].append({"contract_id": obs.get("contract_id"), "qty": it["qty"],
-                          "unit_price": up, "price": obs["reward"],
-                          "date_expired": obs.get("date_expired"),
-                          "observed_at": obs.get("observed_at")})
+        entry = {"contract_id": obs.get("contract_id"), "qty": it["qty"],
+                 "unit_price": up, "price": obs["reward"],
+                 "date_expired": obs.get("date_expired"),
+                 "observed_at": obs.get("observed_at")}
+        for f in ("runs", "me", "te"):
+            if f in it:
+                entry[f] = it[f]
+        a["bids"].append(entry)
         a["total_qty"] += it["qty"]
     out = {}
     for key, a in acc.items():
         bids = sorted(a["bids"], key=lambda b: b["unit_price"], reverse=True)
         out[key] = {"type_id": a["type_id"], "bpc": a["bpc"],
                     "n_bids": len(bids), "best_bid": bids[0]["unit_price"],
-                    "total_qty": a["total_qty"], "bids": bids[:limit]}
+                    "total_qty": a["total_qty"],
+                    "smallest_bid_qty": min(b["qty"] for b in bids),
+                    "bids": bids[:limit]}
     return out
 
 

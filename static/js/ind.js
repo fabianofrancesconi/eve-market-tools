@@ -436,13 +436,18 @@ function renderIndTable(){
   // Split into four sections: Favorites, My Blueprints (owned, visible),
   // Hidden (owned, explicitly hidden), All items (the rest).
   const search=($("#ind-search").value||"").trim().toLowerCase();
+  // A row opened from another tab (Contracts "→ Industry") is pinned on top,
+  // outside search, filters and collapsed drawers, until dismissed.
+  const isFocus=r=>IND.focus!=null && r.blueprint_id===IND.focus.blueprint_id;
+  const focusRows=IND.rows.filter(isFocus);
   const isFav=r=>IND.favorites.has(r.blueprint_id);
   const isOwned=r=>!!r.owned_bp_me_te||!!IND.timers[r.blueprint_id]||(r.other_owners&&r.other_owners.length>0);
   const isHidden=r=>IND.hidden.has(r.blueprint_id);
-  let favs=IND.rows.filter(r=>isFav(r) && !isHidden(r));
-  let myBps=IND.rows.filter(r=>isOwned(r) && !isHidden(r) && !isFav(r));
-  let hiddenBps=IND.rows.filter(r=>isHidden(r));
-  let rest=IND.rows.filter(r=>!isFav(r) && !isOwned(r) && !isHidden(r));
+  const unpinned=IND.rows.filter(r=>!isFocus(r));
+  let favs=unpinned.filter(r=>isFav(r) && !isHidden(r));
+  let myBps=unpinned.filter(r=>isOwned(r) && !isHidden(r) && !isFav(r));
+  let hiddenBps=unpinned.filter(r=>isHidden(r));
+  let rest=unpinned.filter(r=>!isFav(r) && !isOwned(r) && !isHidden(r));
   if(search){
     const matches=r=>(r.product_name||"").toLowerCase().includes(search);
     favs=favs.filter(matches); myBps=myBps.filter(matches);
@@ -515,6 +520,10 @@ function renderIndTable(){
 
   const ordered=[];
   let html="";
+  if(focusRows.length){
+    html+=`<tr class="ind-section ind-focus-head"><td colspan="${ncol}">Opened from ${ctEscI(IND.focus.from||"another tab")}<span class="ind-focus-x" title="Unpin: put it back in its usual place in the table">✕ unpin</span></td></tr>`;
+    focusRows.forEach(r=>{ html+=indRowHtml(r, ordered.length); ordered.push(r); });
+  }
   // Pinned, collapsible drawers up top: My Blueprints (collapsed by default)
   // then Hidden. Each is a stash you open on demand, distinct from the catalogue.
   if(myBps.length){
@@ -568,7 +577,18 @@ function renderIndTable(){
   }
 
   wireIndRows(tbody, ordered);
-  // Re-expand inline detail if one was open before the re-render
+  // Re-expand inline detail if one was open (or still loading) before the re-render
+  const pendBp=!IND.openDetail && IND.detailLoading!=null ? IND.detailLoading : null;
+  if(pendBp!=null){
+    const t=[...tbody.querySelectorAll("tr[data-ridx]")].find(tr=>{ const r=ordered[+tr.dataset.ridx]; return r && r.blueprint_id===pendBp; });
+    if(t){
+      t.classList.add("ind-active");
+      const dtr=document.createElement("tr");
+      dtr.className="ind-detail-row";
+      dtr.innerHTML=`<td colspan="${indVisCols().length}"><div class="ind-d-head ind-d-loading">${_SPIN} Loading — fetching live prices…</div></td>`;
+      t.after(dtr);
+    }
+  }
   if(IND.openDetail){
     const bpId=IND.openDetail.blueprint_id;
     const matchTr=[...tbody.querySelectorAll("tr[data-ridx]")].find(tr=>{
@@ -586,10 +606,14 @@ function renderIndTable(){
     }
   }
 }
+function ctEscI(s){ return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
 function wireIndRows(tbody, ordered){
+  const fx=tbody.querySelector(".ind-focus-x");
+  if(fx && !fx._wired){ fx._wired=true; fx.onclick=ev=>{ ev.stopPropagation(); IND.focus=null; renderIndTable(); }; }
   // Section header click toggles collapse
   tbody.querySelectorAll("tr.ind-section").forEach(tr=>{
     if(tr._wired) return; tr._wired=true;
+    if(!tr.dataset.sect) return;
     tr.onclick=()=>{ const k=tr.dataset.sect; IND.sections[k]=!IND.sections[k]; renderIndTable(); setPref('ind.sections', IND.sections); };
   });
   tbody.querySelectorAll("tr[data-ridx]").forEach(tr=>{
@@ -924,29 +948,28 @@ function closeIndDetail(){
   const old=document.querySelector("tr.ind-detail-row");
   if(old) old.remove();
   IND.openDetail=null;
+  IND.detailLoading=null;
   document.querySelectorAll("#ind-tbl tr.ind-active").forEach(r=>r.classList.remove("ind-active"));
 }
 // Focus a product in the Industry planner and open its detail panel (the
-// Contracts tab's "→ Industry" button). The table renders lazily (60 rows at a
-// time) and applies display filters, so the row is found by narrowing the
-// search box to the item's name, which also bypasses the lazy cut-off.
-function indFocusProduct(productId){
-  if(typeof IND==="undefined"||!IND.rows||!IND.rows.length){
-    setStatus("Run an Industry scan first.",true); return;
-  }
-  const row=IND.rows.find(r=>r.product_id===productId);
-  if(!row){ setStatus("That item isn't in your last Industry scan.",true); return; }
+// Contracts tab's "→ Industry" button). The row is pinned at the top of the
+// table (IND.focus), so search, display filters, collapsed drawers and the
+// lazy 60-row cut-off can't hide it.
+async function indFocusProduct(productId, blueprintId, from){
+  if(typeof IND==="undefined") return;
+  if(!IND.rows || !IND.rows.length) await reloadIndLastScan();
+  const row=(blueprintId!=null && IND.rows.find(r=>r.blueprint_id===blueprintId))
+         || IND.rows.find(r=>r.product_id===productId);
+  if(!row){ setStatus("That item isn't in your last Industry scan: run one (⟳ Scan contracts + Industry).",true); return; }
   if(IND.mode!=="planner" && typeof indSetMode==="function") indSetMode("planner");
-  const box=$("#ind-search");
-  if(box){ box.value=row.product_name||""; if(typeof updateIndSearchClear==="function") updateIndSearchClear(); }
+  IND.focus={blueprint_id:row.blueprint_id, from:from||null};
+  closeIndDetail();
   renderIndTable();
-  const tr=document.querySelector(`#ind-tbl tr[data-pid="${productId}"]`);
-  if(tr){
-    tr.scrollIntoView({block:"center"});
-    openIndDetail(row,tr);
-  }else{
-    setStatus(`${row.product_name} is hidden by an Industry filter (Buildable only / Hide T2 / Hide BPCs…).`,true);
-  }
+  const tr=[...document.querySelectorAll("#ind-tbl tr[data-ridx]")].find(t=>+t.dataset.pid===row.product_id);
+  if(!tr) return;
+  const wrap=$("#ind-tablewrap"); if(wrap) wrap.scrollTop=0;
+  tr.scrollIntoView({block:"start"});
+  openIndDetail(row,tr);
 }
 
 function openIndDetail(row, clickedTr){
@@ -967,10 +990,26 @@ function openIndDetail(row, clickedTr){
   // figures come from the (laggy, aggregate) Fuzzwork scan, so the panel refetches
   // the live order book so its instant/list numbers are the honest, current ones.
   const p=indParams(indSimParams(row.blueprint_id, {blueprint_id:row.blueprint_id, refresh_prices:"1"}));
+  const bpId=row.blueprint_id;
+  IND.detailLoading=bpId;
+  // The table can re-render while this loads (the tradeability fill does every
+  // 2 s after a scan), replacing `tr`: always write into the row that's live now.
+  const liveTd=()=>{
+    if(tr.isConnected) return tr.querySelector("td");
+    const cur=document.querySelector("#ind-tbl tr.ind-detail-row");
+    return cur ? cur.querySelector("td") : null;
+  };
   fetch("/api/ind/detail?"+p).then(r=>r.json()).then(d=>{
-    if(d.error){ tr.querySelector("td").innerHTML=`<div class="ind-d-head">${d.error}</div>`; return; }
-    renderIndDetail(d, tr.querySelector("td"));
-  }).catch(()=>{ tr.querySelector("td").innerHTML=`<div class="ind-d-head">Failed to load detail.</div>`; });
+    if(IND.detailLoading!==bpId) return;           // another item was opened since
+    IND.detailLoading=null;
+    const td=liveTd(); if(!td) return;
+    if(d.error){ td.innerHTML=`<div class="ind-d-head">${d.error}</div>`; return; }
+    renderIndDetail(d, td);
+  }).catch(()=>{
+    if(IND.detailLoading!==bpId) return;
+    IND.detailLoading=null;
+    const td=liveTd(); if(td) td.innerHTML=`<div class="ind-d-head">Failed to load detail.</div>`;
+  });
 }
 
 function renderIndDetail(d, container){

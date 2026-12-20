@@ -116,7 +116,7 @@ function ctOppHtml(o){
     <div><span class="lbl">Demand stability</span>${stab}</div>
     <div><span class="lbl">Profit / run</span><span class="big ct-pos">${ctSigned(o.profit_run)}</span><span class="sub">${ctPct(o.margin)} on cost</span></div>
     <div><span class="lbl">${o.proven?"A week's demand":"One run"}</span>${plan}</div>
-    <button class="ct-go" data-pid="${o.product_id}" title="Open in the Industry planner: materials, live prices, sell paths">→ Industry</button>
+    <button class="ct-go" data-pid="${o.product_id}" data-bp="${o.blueprint_id??""}" title="Open in the Industry planner: materials, live prices, sell paths">→ Industry</button>
     ${note}
   </div>`;
 }
@@ -144,7 +144,7 @@ function ctBpcHtml(o){
       <span class="sub" title="${o.market_exit==="list"?"Listing at the lowest Jita ask (after broker + tax)":"Into Jita buy orders (after tax)"}">${o.market_exit==="list"?"list":"instant"} · ${sell}</span></div>
     <div><span class="lbl">Profit</span><span class="big ct-pos">${ctSigned(o.profit)}</span><span class="sub">${ctPct(o.margin)} on capital</span></div>
     <div><span class="lbl">Needs</span><span class="big">${fmtISK(o.capital)}</span><span class="sub">copy + inputs</span></div>
-    <button class="ct-go" data-pid="${o.product_id}" title="Open in the Industry planner: materials, live prices, sell paths">→ Industry</button>
+    <button class="ct-go" data-pid="${o.product_id}" data-bp="${o.blueprint_id??""}" title="Open in the Industry planner: materials, live prices, sell paths">→ Industry</button>
   </div>`;
 }
 
@@ -226,9 +226,9 @@ function renderCraft(){
   el.querySelectorAll(".ct-go").forEach(btn=>{
     btn.onclick=e=>{
       e.stopPropagation();
-      const pid=parseInt(btn.dataset.pid);
+      const pid=parseInt(btn.dataset.pid), bp=btn.dataset.bp?parseInt(btn.dataset.bp):null;
       switchTab("ind");
-      setTimeout(()=>{ if(typeof indFocusProduct==="function") indFocusProduct(pid); },50);
+      if(typeof indFocusProduct==="function") indFocusProduct(pid, bp, "Contracts");
     };
   });
 }

@@ -521,7 +521,7 @@ function renderIndTable(){
   const ordered=[];
   let html="";
   if(focusRows.length){
-    html+=`<tr class="ind-section ind-focus-head"><td colspan="${ncol}">Opened from ${ctEscI(IND.focus.from||"another tab")}<span class="ind-focus-x" title="Unpin: put it back in its usual place in the table">✕ unpin</span></td></tr>`;
+    html+=`<tr class="ind-section ind-pinned-head"><td colspan="${ncol}">Opened from ${ctEscI(IND.focus.from||"another tab")}<span class="ind-pinned-x" title="Unpin: put it back in its usual place in the table">✕ unpin</span></td></tr>`;
     focusRows.forEach(r=>{ html+=indRowHtml(r, ordered.length); ordered.push(r); });
   }
   // Pinned, collapsible drawers up top: My Blueprints (collapsed by default)
@@ -608,7 +608,7 @@ function renderIndTable(){
 }
 function ctEscI(s){ return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
 function wireIndRows(tbody, ordered){
-  const fx=tbody.querySelector(".ind-focus-x");
+  const fx=tbody.querySelector(".ind-pinned-x");
   if(fx && !fx._wired){ fx._wired=true; fx.onclick=ev=>{ ev.stopPropagation(); IND.focus=null; renderIndTable(); }; }
   // Section header click toggles collapse
   tbody.querySelectorAll("tr.ind-section").forEach(tr=>{

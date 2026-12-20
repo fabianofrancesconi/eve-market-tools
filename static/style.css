@@ -3644,7 +3644,7 @@
   .ct-toggle-i { cursor:pointer; margin-left:6px; white-space:nowrap; }
   .ct-toggle-i input { vertical-align:-2px; margin-right:3px; }
   /* Industry: a row pinned from another tab (Contracts → Industry) */
-  #ind-tbl tr.ind-focus-head td { background:rgba(79,195,247,.08); color:var(--cyan); font-size:11px;
+  #ind-tbl tr.ind-pinned-head td { background:rgba(79,195,247,.08); color:var(--cyan); font-size:11px;
     text-transform:uppercase; letter-spacing:.7px; padding:5px 10px; cursor:default; }
-  .ind-focus-x { float:right; cursor:pointer; color:var(--dim); text-transform:none; letter-spacing:0; }
-  .ind-focus-x:hover { color:var(--text); }
+  .ind-pinned-x { float:right; cursor:pointer; color:var(--dim); text-transform:none; letter-spacing:0; }
+  .ind-pinned-x:hover { color:var(--text); }

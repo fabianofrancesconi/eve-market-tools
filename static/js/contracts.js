@@ -197,7 +197,16 @@ function hideContractProgress(){
 }
 
 async function loadContractMarket(){
+  // Guarded entry point (button / tab-restore). rescanContractMarket calls
+  // _doLoadContractMarket directly — it must NOT hit this guard, because it
+  // runs while CT.rescanning is still true and would silently no-op, leaving
+  // the progress overlay up forever.
   if(CT.loading||CT.rescanning) return;
+  return _doLoadContractMarket();
+}
+
+async function _doLoadContractMarket(){
+  if(CT.loading) return;
   CT.loading=true;
   const go=$("#contract-go"); go.disabled=true; go.textContent="Loading…";
   showContractProgress("Loading contract signal…","",30);
@@ -239,7 +248,7 @@ async function rescanContractMarket(){
     const d=await r.json().catch(()=>({}));
     if(!r.ok) throw new Error(d.error||("HTTP "+r.status));
     setStatus(`Scan complete — ${d.contracts_seen} contracts, ${d.new_contracts} new, ${d.items_fetched} item-fetches (${d.elapsed_s}s)`);
-    await loadContractMarket();
+    await _doLoadContractMarket();
   }catch(err){
     hideContractProgress();
     setStatus("Rescan failed: "+err.message, true);

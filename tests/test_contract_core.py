@@ -168,9 +168,12 @@ class TestSummarizeBuyItems:
         assert cc.summarize_buy_items([]) == (None, 0)
 
 
-def _buy_obs(cid, price, type_id=100, qty=1.0, expired="2026-12-30T00:00:00Z",
-             gone=None, observed=T0):
+def _buy_obs(cid, reward, type_id=100, qty=1.0, expired="2026-12-30T00:00:00Z",
+             gone=None, observed=T0, price=None):
+    # Real ESI shape of a buy ("WTB") contract: price 0 (normalised to None),
+    # the ISK the issuer offers in ``reward``.
     return {"contract_id": cid, "type": "item_exchange", "price": price,
+            "reward": reward,
             "date_issued": "2026-12-01T00:00:00Z", "date_expired": expired,
             "buy_item": {"type_id": type_id, "qty": qty, "bpc": False},
             "n_lines": 1, "observed_at": observed, "last_seen": observed,
@@ -776,3 +779,45 @@ class TestWhatYouCanBuild:
         sig = cc.type_signals(_store(_bpc_obs(1, 1000.0, runs=10)), NOW)
         assert cc.bpc_opportunities([_unowned_row()], sig, structure_only={100}) == []
         assert cc.bpc_opportunities([_unowned_row()], sig)
+
+
+class TestBuyContractReward:
+    """The bid of a buy contract is its ``reward`` (what the issuer pays):
+    ESI lists real WTB contracts with ``price`` 0. Regression for v1.173.10,
+    which read the bid from ``price`` and so never saw a real one."""
+
+    def test_normalize_keeps_reward_for_item_exchange(self):
+        o = cc.normalize_contract({"contract_id": 1, "type": "item_exchange",
+                                   "price": 0.0, "reward": 2.2e9})
+        assert o["price"] is None and o["reward"] == 2.2e9
+
+    def test_normalize_zero_or_missing_reward_is_none(self):
+        for c in ({"contract_id": 1, "type": "item_exchange", "price": 5.0, "reward": 0.0},
+                  {"contract_id": 1, "type": "item_exchange", "price": 5.0}):
+            assert cc.normalize_contract(c)["reward"] is None
+
+    def test_normalize_ignores_reward_outside_item_exchange(self):
+        o = cc.normalize_contract({"contract_id": 1, "type": "auction",
+                                   "buyout": 10.0, "reward": 99.0})
+        assert o["reward"] is None
+
+    def test_bid_is_reward_per_unit(self):
+        assert cc.buy_unit_price(_buy_obs(1, 2.2e9, qty=500.0)) == 4.4e6
+
+    def test_acceptor_pays_too_is_not_a_bid(self):
+        # Requested items AND an ISK price from the acceptor: not a buy offer.
+        assert cc.buy_unit_price(_buy_obs(1, None, price=100.0)) is None
+        assert cc.buy_unit_price(_buy_obs(1, 50.0, price=100.0)) is None
+        store = _store(_buy_obs(1, None, price=100.0))
+        assert cc.buy_bids(store, now=T1) == {}
+
+    def test_bid_total_is_the_reward(self):
+        got = cc.buy_bids(_store(_buy_obs(1, 900.0, qty=3.0)), now=T1)["100"]
+        assert got["bids"][0]["price"] == 900.0 and got["best_bid"] == 300.0
+
+    def test_merge_refreshes_reward(self):
+        store = _store(_buy_obs(1, 100.0))
+        store["contracts"]["1"]["buy_item_checked"] = True
+        upd = dict(_buy_obs(1, 150.0), buy_item_checked=True)
+        cc.merge_scan(store, [upd], complete=False)
+        assert store["contracts"]["1"]["reward"] == 150.0

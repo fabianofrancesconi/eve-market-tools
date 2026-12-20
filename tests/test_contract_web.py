@@ -372,9 +372,10 @@ class TestOpenContractAsks:
         assert "profit" not in block.lower() and "contractRevenue" not in block
 
 
-def _buy_rec(cid, price, qty=1, type_id=34, gone_at=None,
+def _buy_rec(cid, reward, qty=1, type_id=34, gone_at=None,
              expired="2099-01-01T00:00:00Z"):
-    return {"contract_id": cid, "price": price, "date_expired": expired,
+    # Real ESI shape: a buy contract's price is 0 (None) and its bid is the reward.
+    return {"contract_id": cid, "price": None, "reward": reward, "date_expired": expired,
             "gone_at": gone_at, "observed_at": "2026-12-20T00:00:00Z",
             "buy_item": {"type_id": type_id, "qty": qty, "bpc": False}}
 
@@ -414,6 +415,26 @@ class TestBuyContractBids:
         assert self._bids(monkeypatch, []) is None
         assert self._bids(monkeypatch, [_buy_rec(1, 100.0)], type_id=35) is None
         assert self._bids(monkeypatch, [_rec(1, 100.0)]) is None
+
+    def test_scan_captures_real_shaped_buy_contract(self, esi, monkeypatch):
+        # As ESI lists a WTB contract: price 0, the bid in reward, every line
+        # requested. v1.173.10 dropped these as "unpriced" before fetching.
+        esi.listing = [{"contract_id": 7, "type": "item_exchange", "price": 0.0,
+                        "reward": 2_200_000_000.0, "issuer_id": 9,
+                        "date_issued": "2026-12-01T00:00:00Z",
+                        "date_expired": "2099-01-01T00:00:00Z"},
+                       _contract(8, 0.0)]  # a gift: no ISK either way
+        esi.items = {7: [{"type_id": 34, "quantity": 500, "is_included": False}],
+                     8: [{"type_id": 34, "quantity": 1, "is_included": True}]}
+        _set_clock(monkeypatch, "2026-12-20T00:00:00Z")
+        lp_web._contract_scan_region(JITA_REGION_ID)
+        assert esi.item_calls == 1                       # the gift isn't fetched
+        got = lp_web._buy_contract_bids(34)
+        assert got["n_bids"] == 1 and got["best_bid"] == 4_400_000.0
+        assert got["bids"][0]["price"] == 2_200_000_000.0
+        assert got["total_qty"] == 500
+        # Still no sell-side signal from a bid.
+        assert "34" not in lp_web._contract_signals()
 
     def test_fetch_returns_buy_item_separately_from_item(self):
         src = (_ROOT / "lp-web.py").read_text(encoding="utf-8")

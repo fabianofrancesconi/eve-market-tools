@@ -157,7 +157,13 @@ def normalize_contract(c, region_id=None):
     auction the ``buyout`` (the only price a buyer can actually take it at). An
     auction with no buyout carries no usable price (its ``price`` is the
     starting bid, often 1 ISK), so it gets ``None``. A zero price (gifts,
-    item-for-item swaps) is also ``None``."""
+    item-for-item swaps, buy contracts) is also ``None``.
+
+    ``reward`` is the ISK the *issuer* pays the acceptor ("I will pay" in the
+    in-game dialog). For an item_exchange that asks for items (a buy / "WTB"
+    contract) this is the bid: ESI lists those with ``price`` 0 and the
+    offered ISK in ``reward``. ``None`` when zero/absent or not an
+    item_exchange."""
     cid = c.get("contract_id")
     if cid is None:
         return None
@@ -169,10 +175,18 @@ def normalize_contract(c, region_id=None):
         price = None
     if price is not None and price <= 0:
         price = None
+    reward = c.get("reward") if ctype == "item_exchange" else None
+    try:
+        reward = float(reward) if reward is not None else None
+    except (TypeError, ValueError):
+        reward = None
+    if reward is not None and reward <= 0:
+        reward = None
     return {
         "contract_id": cid,
         "type": ctype,
         "price": price,
+        "reward": reward,
         "date_issued": c.get("date_issued"),
         "date_expired": c.get("date_expired"),
         "item": None,
@@ -289,11 +303,18 @@ def buy_item_of(obs):
 
 
 def buy_unit_price(obs):
-    """Per-unit bid of a pure buy contract, or ``None``."""
+    """Per-unit bid of a pure buy contract, or ``None``.
+
+    The bid is the ``reward`` the issuer pays for the requested items. A
+    contract that also asks the acceptor for ISK (``price`` set) is not a
+    bid you can take at face value — hand over the items *and* pay — so it
+    gets ``None``."""
     it = buy_item_of(obs)
-    if it is None or obs.get("price") is None or not it.get("qty"):
+    if it is None or obs.get("price") is not None or not it.get("qty"):
         return None
-    return obs["price"] / it["qty"]
+    if obs.get("reward") is None:
+        return None
+    return obs["reward"] / it["qty"]
 
 
 # ── folding scans into the store ─────────────────────────────────────────────
@@ -340,7 +361,7 @@ def merge_scan(store, listed, now_iso=None, complete=True):
             continue
         prev["last_seen"] = now_iso
         prev["gone_at"] = None
-        for f in ("price", "date_expired", "date_issued"):
+        for f in ("price", "reward", "date_expired", "date_issued"):
             if obs.get(f) is not None:
                 prev[f] = obs[f]
         if needs_items(prev) and not needs_items(obs):
@@ -636,7 +657,8 @@ def buy_bids(store, now=None, limit=5):
     Returns ``{signal_key: {...}}`` with ``type_id``/``bpc``, ``n_bids``,
     ``best_bid`` (highest per-unit bid), ``total_qty`` and ``bids`` — the
     top ``limit`` still-listed buys, each ``{contract_id, qty, unit_price,
-    price, date_expired, observed_at}``. Display-only: a bid is not a sale,
+    price, date_expired, observed_at}`` (``price`` = the total ISK offered,
+    the contract's ``reward``). Display-only: a bid is not a sale,
     so this never feeds ``type_signals`` or ``reference_prices`` and needs
     no proven sale to show."""
     now = _parse_ts(now) or _now()
@@ -650,7 +672,7 @@ def buy_bids(store, now=None, limit=5):
         a = acc.setdefault(key, {"type_id": it["type_id"], "bpc": bool(it.get("bpc")),
                                  "bids": [], "total_qty": 0.0})
         a["bids"].append({"contract_id": obs.get("contract_id"), "qty": it["qty"],
-                          "unit_price": up, "price": obs["price"],
+                          "unit_price": up, "price": obs["reward"],
                           "date_expired": obs.get("date_expired"),
                           "observed_at": obs.get("observed_at")})
         a["total_qty"] += it["qty"]

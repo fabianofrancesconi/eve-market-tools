@@ -7056,9 +7056,10 @@ def _contract_scan_region(region):
     listed, todo = [], []
     for c in rows:
         obs = contract_core.normalize_contract(c, region_id=region)
-        # Unpriced contracts (gifts, item swaps, bid-only auctions) can never
-        # be a price point: not stored, not fetched.
-        if obs is None or obs["price"] is None:
+        # Contracts with no ISK either way (gifts, item swaps, bid-only
+        # auctions) can never be a price point: not stored, not fetched. A
+        # buy contract has price 0 but its bid in ``reward``, so it stays.
+        if obs is None or (obs["price"] is None and obs.get("reward") is None):
             continue
         prev = known.get(str(obs["contract_id"]))
         if prev is not None and not contract_core.needs_items(prev):

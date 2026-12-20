@@ -1,0 +1,15 @@
+# Ruff configuration. CI runs `ruff check .` (see .github/workflows/tests.yml).
+#
+# Deliberately narrow for now: only syntax errors (E9) and undefined names
+# (F821) — the two classes that indicate real breakage. Broader rule sets
+# (unused imports F401, style E4/E7, ...) report hundreds of pre-existing
+# findings in this codebase; enable them incrementally rather than
+# reformatting or mass-fixing existing code in one sweep.
+#
+# lp-web.py binds exploration.py handlers into its own globals at import
+# time (see `for _name in _exploration.EXPORTS`); those references carry
+# per-line `# noqa: F821` markers.
+target-version = "py312"
+
+[lint]
+select = ["E9", "F821"]

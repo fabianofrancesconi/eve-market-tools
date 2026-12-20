@@ -7280,9 +7280,9 @@ _GET_ROUTES = {
     "/api/auth/switch": do_auth_switch,
     "/api/char/data": do_char_data,
     "/api/char/wallet-history": do_wallet_history,
-    "/api/track/status": do_track_status,
-    "/api/track/sessions": do_track_sessions,
-    "/api/track/session": do_track_session,
+    "/api/track/status": do_track_status,  # noqa: F821
+    "/api/track/sessions": do_track_sessions,  # noqa: F821
+    "/api/track/session": do_track_session,  # noqa: F821
     "/api/notes": do_notes_list,
     "/api/mining/summary": do_mining_summary,
     "/api/mining/market": do_mining_market,
@@ -7307,17 +7307,17 @@ _POST_ROUTES = {
     "/api/profiles/delete": do_profiles_delete,
     "/api/notes/save": do_notes_save,
     "/api/notes/delete": do_notes_delete,
-    "/api/track/start": do_track_start,
-    "/api/track/pause": do_track_pause,
-    "/api/track/resume": do_track_resume,
-    "/api/track/stop": do_track_stop,
-    "/api/track/scanned": do_track_scanned,
-    "/api/track/cargo": do_track_cargo,
-    "/api/track/cargo/fetch": do_track_cargo_fetch,
-    "/api/track/note": do_track_note,
-    "/api/track/hide": do_track_hide,
-    "/api/track/session/update": do_track_session_update,
-    "/api/track/session/delete": do_track_session_delete,
+    "/api/track/start": do_track_start,  # noqa: F821
+    "/api/track/pause": do_track_pause,  # noqa: F821
+    "/api/track/resume": do_track_resume,  # noqa: F821
+    "/api/track/stop": do_track_stop,  # noqa: F821
+    "/api/track/scanned": do_track_scanned,  # noqa: F821
+    "/api/track/cargo": do_track_cargo,  # noqa: F821
+    "/api/track/cargo/fetch": do_track_cargo_fetch,  # noqa: F821
+    "/api/track/note": do_track_note,  # noqa: F821
+    "/api/track/hide": do_track_hide,  # noqa: F821
+    "/api/track/session/update": do_track_session_update,  # noqa: F821
+    "/api/track/session/delete": do_track_session_delete,  # noqa: F821
     "/api/ind/builds/save": do_ind_builds_save,
     "/api/ind/builds/delete": do_ind_builds_delete,
     "/api/ind/builds/archive": do_ind_builds_archive,
@@ -7815,7 +7815,7 @@ def main():
     threading.Thread(target=get_npc_corps, daemon=True).start()
     threading.Thread(target=_sweep_loop, daemon=True).start()
     threading.Thread(target=_bg_char_refresh_loop, daemon=True).start()
-    threading.Thread(target=_bg_location_poll_loop, daemon=True).start()
+    threading.Thread(target=_bg_location_poll_loop, daemon=True).start()  # noqa: F821
     threading.Thread(target=_bg_mining_poll_loop, daemon=True, name="mining-poll").start()
     threading.Thread(target=_bg_mining_sites_loop, daemon=True, name="mining-sites").start()
     threading.Thread(target=_bg_combat_poll_loop, daemon=True, name="combat-poll").start()

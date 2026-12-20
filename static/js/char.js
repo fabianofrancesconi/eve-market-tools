@@ -2047,7 +2047,7 @@ function fallbackCopy(text, done){
 }
 
 function loadIndGroups(){
-  fetch("/api/ind/groups").then(r=>r.json()).then(d=>{
+  return fetch("/api/ind/groups").then(r=>r.json()).then(d=>{
     if(!d.groups) return;
     const sel=$("#ind-group");
     // The saved category can't be applied until the option list exists (it's

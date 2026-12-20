@@ -241,16 +241,15 @@
 </div>
 <div id="indColPicker" class="col-picker hidden"></div>
 
-<!-- Contract market controls: the public-contract price signal (no login —
-     it's public ESI data). Feeds the Industry tab's contract-exit column. -->
+<!-- Contracts tab controls. Nothing scans on its own: the user's Scan pulls
+     Jita's public contracts, then re-runs their Industry scan so the craft list
+     is computed on fresh costs and the new contract prices. -->
 <div id="contract-controls" class="ctrlbar hidden">
-  <div class="field" data-tip="Region whose public contracts are tracked. Jita (The Citadel) is the default — the region's public-contract feed is scanned every 30 minutes.">
-    <label>Region</label>
-    <select id="contract-region">
-      <option value="10000042" selected>The Citadel (Jita)</option>
-    </select>
+  <div class="field" data-tip="Public contracts in The Forge, the region around Jita 4-4, where nearly all of EVE's public contract trade happens.">
+    <label>Market</label>
+    <span class="ct-market">Jita · The Forge</span>
   </div>
-  <div class="field" data-tip="How far back to count contracts that were listed. ESI only keeps ~30 days of public contracts, so 30 is the full history.">
+  <div class="field" data-tip="How far back to count contract sales and asks. ESI only lists contracts for ~30 days.">
     <label>Window</label>
     <select id="contract-window">
       <option value="7">7 days</option>
@@ -259,16 +258,12 @@
     </select>
   </div>
   <div class="btn-group">
-    <button id="contract-go" class="primary" data-tip="Load the current signal (fast — reads the server's cached scan).">Load</button>
-    <button id="contract-refresh" class="secondary" data-tip="Rescan the region's public contracts now (fetches ESI live; a first scan of a region takes a while).">⟳ Rescan</button>
+    <button id="contract-refresh" class="primary" data-tip="1) Snapshot every public contract in Jita (the first scan pulls ~30k item lists and takes a few minutes; later scans only fetch new contracts). 2) Re-run your Industry scan with the Industry tab's current settings, so costs are fresh and the new contract prices feed its Contract column.">⟳ Scan contracts + Industry</button>
   </div>
-  <span class="ctrl-note" data-tip="What this is: every public contract a player listed in the region for the last ~30 days. Single-item contracts give a clean per-unit ASK — a reference exit price for items the market can't price well (T2 blueprint copies, rigs, ships). It is an ask, not a fill: treat it like an instant dump, not a guaranteed sale.">
-    Public-contract price signal · asks, not fills · 1% fee (cap 500K) · no market tax
+  <span class="ctrl-note" data-tip="An ask is not a sale. A contract that was listed at one scan and gone at the next, before it expired, was bought: that is how this tab learns what Jita actually pays. The more scans, spread over hours or days, the better the evidence.">
+    Sales = contracts gone between two scans before expiry · 1% fee (cap 500K), no market tax
   </span>
 </div>
-
-<!-- Contract craft strip: "Best to craft now" — realistic opportunities ranked by margin -->
-<div id="contract-craft-strip" class="contract-craft-strip hidden"></div>
 
 <!-- Mining modes: same segmented bar, same place, as Industry's. -->
 <div id="mine-modebar" class="exp-modebar hidden">
@@ -336,15 +331,18 @@
       <div id="research-body" class="stats-body"></div>
     </div>
   </div>
-  <!-- Contracts tab: per-type price signal table + recent contracts list -->
+  <!-- Contracts tab: scan progress, "What to craft now", then the evidence
+       (per-item contract sales table + the contracts behind a clicked row). -->
   <div id="contract-tablewrap" class="tablewrap hidden">
-    <div id="contract-progress" class="hidden">
-      <div class="prog-label" id="contract-prog-label">Loading…</div>
-      <div class="prog-track"><div class="prog-fill" id="contract-prog-fill"></div></div>
-      <div class="prog-sub" id="contract-prog-sub"></div>
+    <div id="contract-scanbox" class="ct-scanbox hidden"></div>
+    <section id="contract-craft" class="ct-craft"></section>
+    <div class="ct-section-head">
+      <span class="ct-section-title">What Jita contracts are paying</span>
+      <span id="contract-table-sub" class="ct-section-sub"></span>
+      <input id="contract-filter" type="text" placeholder="filter items…" class="ct-filter">
     </div>
     <table id="contract-tbl"><colgroup id="contract-cg"></colgroup><thead></thead><tbody></tbody></table>
-    <div id="contract-recent" class="contract-recent"></div>
+    <div id="contract-evidence" class="ct-evidence"></div>
   </div>
   <div id="char-tablewrap" class="tablewrap hidden">
     <div id="char-empty" class="char-empty">

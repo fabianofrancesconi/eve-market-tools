@@ -124,13 +124,13 @@ const IND_COLS = [
   {k:"_timer",             t:"⏱ Timer",        w: 84, tip:"Live countdown for your running manufacturing job on this blueprint, pulled from EVE (refreshed every 5 min). Log in with EVE to populate.", raw:true},
   {k:"isk_per_hour_patient",t:"ISK/hr list",   w:110, tip:"Profit per hour when selling at the lowest ask (patient list order).", f:fmtISK, pn:true},
   {k:"isk_per_hour_instant",t:"ISK/hr instant",w:110, tip:"Profit per hour when selling instantly at the highest bid.", f:fmtISK, pn:true},
-  {k:"isk_per_hour_contract",t:"ISK/hr contract",w:110, tip:"Profit per hour selling via a public contract at the median public-contract ask (1% fee, cap 500K, no market tax). A reference exit for items the market can't price well — the Contracts tab signal (Jita). — = no contract signal for this item.", f:fmtISK, pn:true},
+  {k:"isk_per_hour_contract",t:"ISK/hr contract",w:110, tip:"Profit per hour selling via a Jita public contract at the realistic contract exit: what contracts for this item actually sold for (seen vanishing between Contracts-tab scans), capped at the cheapest one still listed. 1% fee (cap 500K), no market tax. — = no contract sale seen yet.", f:fmtISK, pn:true},
   {k:"profit_patient",     t:"Profit list",    w:105, tip:"Profit per run selling at the lowest ask (patient list order).", f:fmtISK, pn:true},
   {k:"profit_instant",     t:"Profit instant", w:105, tip:"Profit per run selling instantly at the highest bid.", f:fmtISK, pn:true},
-  {k:"profit_contract",    t:"Profit contract",w:105, tip:"Profit per run selling via a public contract at the median public-contract ask. — = no contract signal for this item.", f:fmtISK, pn:true},
+  {k:"profit_contract",    t:"Profit contract",w:105, tip:"Profit per run selling via a Jita public contract at the realistic contract exit (Contracts tab). — = no contract sale seen yet.", f:fmtISK, pn:true},
   {k:"margin_patient",     t:"Margin list",    w: 75, tip:"Profit as % of cost when selling at the lowest ask.", f:fmtPct1, pn:true},
   {k:"margin_instant",     t:"Margin instant", w: 75, tip:"Profit as % of cost when selling instantly at the highest bid.", f:fmtPct1, pn:true},
-  {k:"margin_contract",    t:"Margin contract",w: 75, tip:"Profit as % of cost when selling via a public contract at the median contract ask.", f:fmtPct1, pn:true},
+  {k:"margin_contract",    t:"Margin contract",w: 75, tip:"Profit as % of cost when selling via a Jita public contract at the realistic contract exit.", f:fmtPct1, pn:true},
   {k:"build_time",         t:"Build time",     w: 72, tip:"Time for one run after TE + skills.", f:fmtDur},
   {k:"total_cost",         t:"Cost/run",       w: 98, tip:"Materials + job install + blueprint, per run.", f:fmtISK},
   {k:"bp_price",           t:"BP price",       w:108, tip:"For blueprints you own: the type — BPO (green) or BPC (cyan, with its remaining runs in parentheses). Current BPO ME/TE levels appear under the item name. If only another of your characters owns it, their name is shown below the type. Otherwise the cheapest BPO sell price in The Forge (open an item to see WHERE it's sold). 'invent' = T2, obtained by invention.", f:_bpPriceCell},
@@ -768,36 +768,55 @@ function setIndScanning(on){
   if(btn){ btn.disabled=on; btn.innerHTML=on?`${_SPIN} Scanning…`:"Scan"; }
 }
 
-function scanInd(refreshSde){
+// Run a full Industry scan with the current Industry controls. Returns a
+// Promise of the result (null on error), so other tabs can chain on it: the
+// Contracts tab's Scan runs this right after a contract scan, so the craft list
+// is computed against fresh Industry costs and the new contract prices.
+// opts.onProgress(msg, pct) receives progress instead of the global status bar
+// (the caller is showing its own progress).
+function scanInd(refreshSde, opts){
+  opts=opts||{};
   if(IND.es){ IND.es.close(); IND.es=null; }
   IND_FILL_TOKEN++; IND.fillTotal=0; IND._lazyRendered=0;
   setIndScanning(true);
   const p=indParams(refreshSde?{refresh_sde:"1"}:null);
   showIndProgress("Loading blueprint database…","",1);
-  setStatus("Scanning…");
-  const es=new EventSource("/api/ind/scan?"+p); IND.es=es;
-  es.onmessage=e=>{
-    let data; try{ data=JSON.parse(e.data); }catch(err){ return; }
-    if(data.type==="progress"){
-      showIndProgress(data.msg, data.sub||"", data.pct||0);
-      setStatus(data.msg+(data.sub?" — "+data.sub:""));
-    } else if(data.type==="result"){
-      es.close(); IND.es=null; setIndScanning(false);
-      IND.rows=data.rows; IND.lastData=data;
-      computeIndTradeability();
-      hideIndProgress(); renderIndStatus(); renderIndTable();
-      // The server already started scoring the long tail (and saved the scan);
-      // follow its progress.
-      pollIndFill();
-    } else if(data.type==="error"){
-      es.close(); IND.es=null; setIndScanning(false);
-      hideIndProgress(); setStatus(data.error, true);
-    }
+  const report=(msg,pct,isErr)=>{
+    if(opts.onProgress) opts.onProgress(msg,pct,isErr);
+    else setStatus(msg,isErr);
   };
-  es.onerror=()=>{
-    es.close(); IND.es=null; setIndScanning(false);
-    hideIndProgress(); setStatus("Connection error — server may have stopped.", true);
-  };
+  report("Scanning…",0);
+  return new Promise(resolve=>{
+    const es=new EventSource("/api/ind/scan?"+p); IND.es=es;
+    es.onmessage=e=>{
+      let data; try{ data=JSON.parse(e.data); }catch(err){ return; }
+      if(data.type==="progress"){
+        showIndProgress(data.msg, data.sub||"", data.pct||0);
+        report(data.msg+(data.sub?" — "+data.sub:""), data.pct||0);
+      } else if(data.type==="result"){
+        es.close(); IND.es=null; setIndScanning(false);
+        IND.rows=data.rows; IND.lastData=data;
+        computeIndTradeability();
+        hideIndProgress();
+        if(ACTIVE_TAB==="ind" || !opts.onProgress){ renderIndStatus(); }
+        renderIndTable();
+        // The server already started scoring the long tail (and saved the scan);
+        // follow its progress.
+        pollIndFill();
+        resolve(data);
+      } else if(data.type==="error"){
+        es.close(); IND.es=null; setIndScanning(false);
+        hideIndProgress(); report(data.error,0,true);
+        resolve(null);
+      }
+    };
+    es.onerror=()=>{
+      if(IND.es!==es) return;   // superseded by a newer scan
+      es.close(); IND.es=null; setIndScanning(false);
+      hideIndProgress(); report("Connection error — server may have stopped.",0,true);
+      resolve(null);
+    };
+  });
 }
 
 // The scan scores only the head of the rankings inline (to return fast); the
@@ -907,22 +926,26 @@ function closeIndDetail(){
   IND.openDetail=null;
   document.querySelectorAll("#ind-tbl tr.ind-active").forEach(r=>r.classList.remove("ind-active"));
 }
-// Focus a specific product in the Industry tab (called from the Contracts tab's
-// "Best to craft" strip). Switches to Industry, renders the table, finds the
-// matching row and opens its detail panel.
+// Focus a product in the Industry planner and open its detail panel (the
+// Contracts tab's "→ Industry" button). The table renders lazily (60 rows at a
+// time) and applies display filters, so the row is found by narrowing the
+// search box to the item's name, which also bypasses the lazy cut-off.
 function indFocusProduct(productId){
   if(typeof IND==="undefined"||!IND.rows||!IND.rows.length){
-    setStatus("Run an Industry scan first to see craft margins.",true);return;
+    setStatus("Run an Industry scan first.",true); return;
   }
   const row=IND.rows.find(r=>r.product_id===productId);
-  if(!row){ setStatus("Item not found in the Industry scan.",true); return; }
+  if(!row){ setStatus("That item isn't in your last Industry scan.",true); return; }
+  if(IND.mode!=="planner" && typeof indSetMode==="function") indSetMode("planner");
+  const box=$("#ind-search");
+  if(box){ box.value=row.product_name||""; if(typeof updateIndSearchClear==="function") updateIndSearchClear(); }
   renderIndTable();
-  const tr=document.querySelector(`tr[data-pid="${productId}"]`);
+  const tr=document.querySelector(`#ind-tbl tr[data-pid="${productId}"]`);
   if(tr){
-    tr.scrollIntoView({block:"center",behavior:"smooth"});
+    tr.scrollIntoView({block:"center"});
     openIndDetail(row,tr);
   }else{
-    setStatus(`Found ${row.product_name} in Industry — scroll to find it in the table.`);
+    setStatus(`${row.product_name} is hidden by an Industry filter (Buildable only / Hide T2 / Hide BPCs…).`,true);
   }
 }
 
@@ -1008,9 +1031,9 @@ function renderIndDetail(d, container){
   const batchRevI=(effBid!=null&&fillQty)?effBid*fillQty*(1-(d.sales_tax||0)):null;
   const batchProfitL=batchRevL!=null?batchRevL-batchCost:null;
   const batchProfitI=batchRevI!=null?batchRevI-batchCost:null;
-  // Contract reference exit: the region's median public-contract ask for this
-  // item (Contracts tab, Jita). 1% fee capped at 500K, no broker/sales tax.
-  // An ask, not a fill — same epistemic status as the instant dump.
+  // Contract exit: what Jita public contracts actually paid for this item
+  // (inferred sales between Contracts-tab scans), capped at the cheapest ask
+  // still listed. 1% fee capped at 500K, no broker/sales tax.
   const batchRevC=d.revenue_contract!=null?d.revenue_contract*n:null;
   const batchProfitC=batchRevC!=null?batchRevC-batchCost:null;
   // Why this panel's INSTANT profit can differ (often dramatically) from the
@@ -1369,8 +1392,11 @@ function renderIndDetail(d, container){
           listWins)}
         ${sellPath("instant", "② Instant", "Dump now", effBid, "at bid", batchProfitI, marginI,
           instantDepthNote, instWins)}
-        ${d.contract_price!=null?sellPath("contract", "③ Contract", "Sell via public contract", d.contract_price, "at contract ref", batchProfitC, marginC,
-          `${fmtNum(qtyBatchTot)} × ${isk(d.contract_price)}, less 1% contract fee (cap 500K) — no broker, no sales tax. Reference ask from the region's public contracts (Contracts tab) — an ask, not a guaranteed fill.`,
+        ${d.contract_price!=null?sellPath("contract", "③ Contract", "Sell via Jita public contract", d.contract_price, "realistic exit", batchProfitC, marginC,
+          `${fmtNum(qtyBatchTot)} × ${isk(d.contract_price)}, less 1% contract fee (cap 500K) — no broker, no sales tax. `
+          +(d.contract_signal
+            ? `Jita public contracts: ${d.contract_signal.n_sold} sold (≈${(d.contract_signal.units_per_week||0).toFixed(1)} units/week), paid ${isk(d.contract_signal.sold_median)}; cheapest still listed ${isk(d.contract_signal.ask_min)}. The exit is the lower of the two.`
+            : `From the Contracts tab's Jita scan.`),
           contrWins):""}
       </div>
       <div class="ind-d-stats">

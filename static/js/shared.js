@@ -364,7 +364,6 @@ function switchTab(tab, opts){
   $("#lp-controls").classList.toggle("hidden", tab!=="lp");
   $("#arb-controls").classList.toggle("hidden", tab!=="arb");
   $("#contract-controls").classList.toggle("hidden", tab!=="contracts");
-  $("#contract-craft-strip").classList.toggle("hidden", tab!=="contracts");
   $("#contract-tablewrap").classList.toggle("hidden", tab!=="contracts");
   $("#lp-tablewrap").classList.toggle("hidden", tab!=="lp");
   $("#arb-tablewrap").classList.toggle("hidden", tab!=="arb");

@@ -57,24 +57,35 @@ blueprint). Columns are drag-to-reorder. Click any row for a full per-item
 breakdown. Blueprint data comes from a local SQLite copy of the Fuzzwork SDE dump,
 rebuilt on demand.
 
-### Contracts (public-contract price signal)
-No login needed — it reads ESI's public contract feed. Every contract a player
-has marked public in a region (last ~30 days) is a price point the market often
-can't price well: T2 blueprint copies, rigs, ships, PLEX. The tab tracks the
-region's **single-item** contracts per type — median, min/max, count and
-volatility (σ) over a selectable window — plus a recent-contracts list with
-blueprint-copy badges. The server rescans the region in the background every
-30 minutes (matching ESI's cache); **⟳ Rescan** forces a fresh pull.
+### Contracts (what to craft now)
+Answers one question: **given what Jita's public contracts actually pay, and
+what I can build, what should I put in a manufacturing line right now?**
 
-The numbers are **asks, not fills** — someone's listing, not a trade — so treat
-them as a reference exit (same epistemic status as the instant dump). A contract
-sale pays the 1% contract fee (capped at 500,000 ISK) and no market tax or
-broker fee. The signal feeds the **Industry tab**: when the scanner has a clean
-single-item price for a product, the planner shows a third sell path —
-*③ Contract* — next to List and Instant, and the best-profit columns pick the
-highest of the three. It is a decision aid for what to build and at what margin
-to expect, not a way to buy out or bid (EVE's public contract API is read-only;
-execution happens in-game).
+An ask is not a sale, so the tab learns what is *paid*: each scan snapshots
+every public contract in The Forge (Jita), and a contract that was listed at
+one scan and gone at the next, **before its expiry**, was bought. Only
+single-type contracts count (one item type, stacked or unstacked, nothing asked
+in return), priced **per unit**. The realistic exit for a craft is the lower of
+the median paid and the cheapest contract still listed.
+
+**What to craft now** crosses that with your last Industry scan and lists only
+items you can build (skills), have a blueprint for (owned, by you or an alt;
+buyable BPO counted against your wallet; or T2 invention), can afford, and that
+clear a 5% margin after the 1% contract fee (capped at 500K, no market tax).
+Ranking is by the profit of a week's demand (units bought per week, capped by
+one line's build time, your wallet and a copy's runs), not raw margin, so a
+cheap item with a huge % but one sale a month doesn't outrank a steady seller.
+Each line shows exit price, demand, sell-through, price trend, the suggested
+batch and the capital it needs, and **→ Industry** opens it in the planner.
+Items listed but never seen sold are shown apart as speculative. Everything else
+is summarised by why it was left out.
+
+Nothing scans on its own. **⟳ Scan contracts + Industry** scans Jita's
+contracts (the first scan reads ~30k contracts' item lists, a few minutes;
+later scans only read new ones), then re-runs your Industry scan with the
+Industry tab's settings, so costs are fresh and the Industry table's
+*Contract* sell path (and the detail panel's *③ Contract* card) use the new
+prices. Sales need at least two scans: scan again a few hours later.
 
 ### Exploration guide
 A hands-on walkthrough for hacking exploration sites — data/relic sites, ghost
@@ -386,10 +397,30 @@ persist across visits.
 
 ## Contracts tab
 
-No login required; the data is ESI's public contract feed (read-only).
+Public ESI contract data for The Forge (Jita); the craft list needs an EVE login
+and an Industry scan.
 
 | Field | Default | Notes |
 |-------|---------|-------|
+| Window | 30 days | How far back to count contract sales and asks (ESI lists ~30 days) |
+
+**⟳ Scan contracts + Industry** runs (1) the contract scan as a server job the
+page follows (safe to leave the tab; a restart keeps item lines read so far),
+(2) the Industry scan with the Industry tab's current settings, (3) the craft
+list. There is no background scanning.
+
+Below the craft list, **What Jita contracts are paying** is the evidence: per
+item, contracts sold, units/week, median paid, cheapest ask, still listed,
+sell-through (sold vs expired) and a sparkline of each sale. Click a row to
+see the individual contracts (sold / listed / expired) behind it. BPCs are
+priced separately from the item.
+
+Industry tie-in: a product with contract sales gets a *Contract* sell path in
+the Industry table (ISK/hr, profit, margin) and a *③ Contract* card in the
+detail panel, at the same realistic exit price. Profit-best takes the highest
+of List / Instant / Contract.
+
+-------|---------|-------|
 | Region | The Citadel (Jita) | Region whose public contracts are tracked (Jita-first) |
 | Window | 14 days | How far back to count listed contracts (ESI keeps ~30 days) |
 
@@ -437,7 +468,7 @@ All cached data lives in `.eve_scanner_cache/` next to the script (or in the Doc
 | `lp_web_settings.json` | Last-used LP scanner form values |
 | `arb_settings.json` | Last-used Arbitrage form values |
 | `ind_settings.json` | Industry planner form values, build-location profiles, favourites and column order |
-| `contract_market_<region>.json` | Public-contract price-signal store per region (contracts seen, per-type history) |
+| `contract_market_<region>.json` | Contract store (The Forge): every public contract seen, its per-unit item, and when it vanished (inferred sale) |
 
 In local single-user mode these hold the settings; on a hosted multi-user deploy the
 durable state lives in Postgres instead, and only the rebuildable caches stay on

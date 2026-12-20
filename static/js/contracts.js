@@ -1,408 +1,447 @@
 // ══════════════════════════════════════════════════════════════════════════
-// CONTRACTS TAB — public-contract price signal
+// CONTRACTS TAB — "what should I craft right now?"
 // ══════════════════════════════════════════════════════════════════════════
-// Every public contract a player listed in a region (ESI keeps ~30 days).
-// Single-item contracts give a clean per-unit ASK — a reference exit for
-// items the market can't price well (T2 blueprint copies, rigs, ships).
-// It is an ask, not a fill: treat it like an instant dump, not a sale.
-// The Industry tab consumes the median as a third sell channel (1% fee,
-// 500K cap, no market tax).
-let CT = {rows:[], sort:{key:"median", dir:-1}, colw:{}, lastData:null,
-          loaded:false, loading:false, rescanning:false, focusType:null, focusName:null};
+// The question this tab answers: given what Jita's public contracts actually
+// pay, and what I can build (my last Industry scan: skills, blueprints, costs,
+// wallet), what should I put in a manufacturing line now?
+//
+// Evidence: an ask is not a sale. Each user-started scan snapshots every public
+// contract in The Forge; a contract that was listed and is gone at the next
+// scan before its expiry was bought. That is what "paid" means here. The exit
+// price for a craft is the lower of what was paid and the cheapest ask still
+// up (you'd have to match it). All of that is computed server-side
+// (contract_core.py, unit-tested); this file renders and drives the scan.
+//
+// Nothing scans on its own. "⟳ Scan contracts + Industry" runs the contract
+// scan (a server job the page polls), then re-runs the Industry scan with the
+// Industry tab's current settings, so the craft list is computed against fresh
+// costs and the Industry table picks up the new contract prices.
+let CT = {rows:[], data:null, opp:null, sort:{key:"n_sold", dir:-1}, colw:{},
+          loaded:false, loading:false, scanning:false, focusKey:null, filter:""};
 let CT_RESIZING = false;
 
-const CT_REGION_NAMES = {
-  10000042:"The Citadel (Jita)",
-  10000002:"The Forge (Amarr)",
-  10000043:"Domain (Minmatar)",
-  10000032:"Sinq Laison (Gallente)",
-  10000030:"Heimatar (Caldari)",
-};
-
-const CT_COLS = [
-  {k:"name",      t:"Item",       w:250, tip:"Item with public contracts in this region. Single-item contracts only — multi-item bundles carry no attributable price."},
-  {k:"n",         t:"N",          w:52,  tip:"Number of single-item contracts for this item in the window — each is one price point."},
-  {k:"median",    t:"Median ask", w:115, tip:"Median of the contract asks — the reference exit price the Industry tab uses. An ask, not a fill.", f:fmtISK},
-  {k:"min",       t:"Low",        w:100, tip:"Lowest contract ask in the window.", f:fmtISK},
-  {k:"max",       t:"High",       w:100, tip:"Highest contract ask in the window.", f:fmtISK},
-  {k:"sigma_pct", t:"σ %",        w:70,  tip:"Price spread: stdev as % of the median. Low = sellers agree on a price (stable signal); high = the market can't price it.", f:v=>v===null||v===undefined?"—":v.toFixed(0)+"%"},
-  {k:"last_seen", t:"Last seen",  w:95,  tip:"How recently the newest contract for this item was still listed publicly.", f:ctAgo},
-  {k:"trend",     t:"Trend",      w:110, tip:"Asks over time — one dot per contract, placed when we first saw it listed. Click a row to see its individual contracts below.", raw:true},
-];
-
+function ctEsc(s){ return s==null?"":String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
 function ctAgo(iso){
   if(!iso) return "—";
-  const t = Date.parse(iso);
+  const t=typeof iso==="number"?iso*1000:Date.parse(iso);
   if(isNaN(t)) return "—";
   return fmtAgo(Math.round(Date.now()/1000 - t/1000));
 }
-function ctExpiry(iso){
-  if(!iso) return "";
-  const t = Date.parse(iso);
-  if(isNaN(t)) return "";
-  const d = (t - Date.now())/86400000;
-  if(d < 0) return "expired";
-  if(d < 1) return "expires soon";
-  return `expires in ${Math.round(d)}d`;
+function ctPct(v){ return v==null?"—":Math.round(v*100)+"%"; }
+function ctSpan(days){
+  if(!days) return "no sales window yet";
+  if(days<1) return `${Math.max(1,Math.round(days*24))}h`;
+  return `${days.toFixed(days<10?1:0)} days`;
 }
-// Tiny inline SVG sparkline — one dot per contract, positioned by when we
-// first observed it (the server already sorts history by that timestamp).
-function ctSparkline(hist){
-  if(!hist || hist.length===0) return "";
-  const W=96, H=26, P=3;
-  const pts = hist.map(h=>({t:Date.parse(h.ts)||0, p:h.price})).filter(h=>h.t>0);
-  if(pts.length===0) return "";
-  if(pts.length===1)
-    return `<svg width="${W}" height="${H}"><circle cx="${W/2}" cy="${H/2}" r="2.5" fill="var(--cyan)"/></svg>`;
+function ctSigned(v){ return v==null?"—":(v>=0?"+":"−")+fmtISK(Math.abs(v)); }
+function ctISK(v){ return v==null?"—":fmtISK(v); }
+function ctWindow(){ return $("#contract-window").value||"30"; }
+
+// Tiny inline sparkline of what each sale paid, oldest → newest.
+function ctSparkline(hist, W=96, H=24){
+  if(!hist||!hist.length) return "";
+  const pts=hist.map(h=>({t:Date.parse(h.ts)||0, p:h.price})).filter(h=>h.t>0);
   const t0=Math.min(...pts.map(p=>p.t)), t1=Math.max(...pts.map(p=>p.t));
+  // Sales found by one scan share its timestamp: with a single scan's worth of
+  // sales there is no "over time" to draw.
+  if(!pts.length || t0===t1) return "";
+  const P=3;
   const p0=Math.min(...pts.map(p=>p.p)), p1=Math.max(...pts.map(p=>p.p));
-  const x = t => t0===t1 ? W/2 : P + (t-t0)/(t1-t0)*(W-2*P);
-  const y = p => p1===p0 ? H/2 : H-P - (p-p0)/(p1-p0)*(H-2*P);
-  const line = pts.map((p,i)=>`${i?"L":"M"}${x(p.t).toFixed(1)},${y(p.p).toFixed(1)}`).join(" ");
-  const dots = pts.map(p=>`<circle cx="${x(p.t).toFixed(1)}" cy="${y(p.p).toFixed(1)}" r="1.8" fill="var(--cyan2)"/>`).join("");
-  return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block"><path d="${line}" fill="none" stroke="var(--cyan)" stroke-width="1.2" opacity=".7"/>${dots}</svg>`;
+  const x=t=>t0===t1?W/2:P+(t-t0)/(t1-t0)*(W-2*P);
+  const y=p=>p1===p0?H/2:H-P-(p-p0)/(p1-p0)*(H-2*P);
+  const line=pts.map((p,i)=>`${i?"L":"M"}${x(p.t).toFixed(1)},${y(p.p).toFixed(1)}`).join(" ");
+  const dots=pts.map(p=>`<circle cx="${x(p.t).toFixed(1)}" cy="${y(p.p).toFixed(1)}" r="1.7" fill="var(--green2)"/>`).join("");
+  return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block"><path d="${line}" fill="none" stroke="var(--green2)" stroke-width="1.2" opacity=".6"/>${dots}</svg>`;
+}
+function ctTrendLabel(trend, pct){
+  if(!trend) return {txt:"needs more scans", cls:""};
+  const p=pct!=null?` ${pct>0?"+":""}${Math.round(pct*100)}%`:"";
+  if(trend==="up") return {txt:"↑ rising"+p, cls:"up"};
+  if(trend==="down") return {txt:"↓ falling"+p, cls:"down"};
+  return {txt:"→ steady", cls:""};
 }
 
+// ── What to craft now ──────────────────────────────────────────────────────
+function ctOppHtml(o){
+  const badges=(o.requires_invention?'<span class="ct-badge t2" title="T2: the cost includes invention (datacores ÷ success chance)">T2 · invent</span>':"")
+    +(o.bpo_needed?`<span class="ct-badge buy" title="You don't own this blueprint: the BPO purchase is counted against your wallet">buy BPO ${fmtISK(o.bpo_needed)}</span>`:"");
+  const t=ctTrendLabel(o.trend, o.trend_pct);
+  const demand=o.proven
+    ? `<span class="big">${fmtNum(o.n_sold)} sold</span><span class="sub">≈${o.units_per_week>=10?fmtNum(o.units_per_week):o.units_per_week.toFixed(1)} units/wk · ${ctPct(o.sell_through)} sell-through</span>`
+    : `<span class="big" style="color:var(--dim)">no buyer yet</span><span class="sub">${fmtNum(o.n_listed)} listed, none sold</span>`;
+  const plan=`<span class="big ct-pos">${ctSigned(o.expected_profit)}</span>`
+    +`<span class="sub">build ${o.runs} run${o.runs===1?"":"s"} (${fmtNum(o.units)} u) · needs ${fmtISK(o.capital)}</span>`;
+  const note=o.market_better
+    ? `<div class="ct-opp-note">Market pays more: listing on the Jita market nets <b>${ctSigned(o.market_profit_run)}/run</b> vs ${ctSigned(o.profit_run)} by contract.</div>`:"";
+  return `<div class="ct-opp">
+    <div><div class="ct-opp-name" title="${ctEsc(o.name)}">${ctEsc(o.name)}${badges}</div>
+      <span class="sub">cost ${fmtISK(o.unit_cost)}/u${o.out_qty>1?` · ${o.out_qty}/run`:""}</span></div>
+    <div><span class="lbl">Sells at</span><span class="big">${fmtISK(o.exit_price)}</span>
+      <span class="sub" title="${o.proven?`Median paid ${fmtISKFull(o.sold_median)} · cheapest listed ${o.ask_min!=null?fmtISKFull(o.ask_min):"none"}`:"Cheapest contract currently listed — nobody has bought one yet"}">${o.exit_basis}</span></div>
+    <div><span class="lbl">Demand (${ctWindow()}d)</span>${demand}</div>
+    <div><span class="lbl">Paid over time</span>${ctSparkline(o.history)}<span class="ct-trend ${t.cls}">${t.txt}</span></div>
+    <div><span class="lbl">Profit / run</span><span class="big ct-pos">${ctSigned(o.profit_run)}</span><span class="sub">${ctPct(o.margin)} on cost</span></div>
+    <div><span class="lbl">${o.proven?"A week's demand":"One run"}</span>${plan}</div>
+    <button class="ct-go" data-pid="${o.product_id}" title="Open in the Industry planner: materials, live prices, sell paths">→ Industry</button>
+    ${note}
+  </div>`;
+}
+
+// Buy a blueprint copy on contract → build → sell on the market.
+function ctBpcHtml(o){
+  const f=o.offer||{};
+  const t2=o.requires_invention?'<span class="ct-badge t2" title="T2: a bought copy replaces invention">T2</span>':"";
+  const sell=o.days_to_sell!=null
+    ? `${o.days_to_sell<1?"<1 day":o.days_to_sell.toFixed(1)+" days"} of volume`
+    : "volume unknown";
+  return `<div class="ct-opp">
+    <div><div class="ct-opp-name" title="${ctEsc(o.name)}">${ctEsc(o.name)}${t2}</div>
+      <span class="sub">no blueprint owned</span></div>
+    <div><span class="lbl">Buy copy</span><span class="big">${fmtISK(f.price)}</span>
+      <span class="sub" title="In game: search Jita contracts for '${ctEsc(o.name)} Blueprint' (copies). This one: ${f.copies>1?`${f.copies} copies, `:""}${f.runs} runs total, ME${f.me} TE${f.te}. ${fmtNum(o.n_offers)} copies on offer.">${f.runs} run${f.runs===1?"":"s"} · ${fmtISK(f.per_run)}/run · ME${f.me}</span></div>
+    <div><span class="lbl">Build</span><span class="big">${o.runs} run${o.runs===1?"":"s"}</span>
+      <span class="sub" title="${o.out_qty>1?`${fmtNum(o.units)} units · `:""}materials (at the copy's ME) + job cost, per run${o.build_time?` · ${fmtDur(o.build_time)} per run before the copy's TE`:""}">${fmtISK(o.cost_run)}/run inputs${o.out_qty>1?` · ${fmtNum(o.units)} u`:""}</span></div>
+    <div><span class="lbl">Sell on market</span><span class="big">${fmtISK(o.unit_price)}</span>
+      <span class="sub" title="${o.market_exit==="list"?"Listing at the lowest Jita ask (after broker + tax)":"Into Jita buy orders (after tax)"}">${o.market_exit==="list"?"list":"instant"} · ${sell}</span></div>
+    <div><span class="lbl">Profit</span><span class="big ct-pos">${ctSigned(o.profit)}</span><span class="sub">${ctPct(o.margin)} on capital</span></div>
+    <div><span class="lbl">Needs</span><span class="big">${fmtISK(o.capital)}</span><span class="sub">copy + inputs</span></div>
+    <button class="ct-go" data-pid="${o.product_id}" title="Open in the Industry planner: materials, live prices, sell paths">→ Industry</button>
+  </div>`;
+}
+
+function ctExcludedHtml(o){
+  const ex=o.excluded||{}, r=o.reasons||{};
+  const parts=Object.keys(r).filter(k=>ex[k]).map(k=>`<b>${fmtNum(ex[k])}</b> ${ctEsc(r[k])}`);
+  if(!parts.length) return "";
+  return `<div class="ct-excluded">Contract sale: checked <b>${fmtNum(o.checked)}</b> items from your Industry scan. Left out: ${parts.join(" · ")}.</div>`;
+}
+
+function renderCraft(){
+  const el=$("#contract-craft"); if(!el) return;
+  const o=CT.opp, d=CT.data;
+  const head=sub=>`<div class="ct-craft-head"><span class="ct-craft-title">⚒ What to craft now</span>${sub||""}</div>`;
+  if(!o){ el.innerHTML=head()+`<div class="ct-empty">${_SPIN} Loading…</div>`; return; }
+  if(o.state==="login"){
+    el.innerHTML=head()+`<div class="ct-empty">Log in with EVE. The craft list needs what <b>you</b> can build: your skills, blueprints and wallet, from an Industry scan.</div>`;
+    return;
+  }
+  if(o.state==="no_scan"){
+    el.innerHTML=head()+`<div class="ct-empty">No Industry scan yet. Hit <b>⟳ Scan contracts + Industry</b>: it snapshots Jita's contracts, then runs your Industry scan (category and hub from the Industry tab).</div>`;
+    return;
+  }
+  const scans=(d&&d.scans)||o.scans||0;
+  const indAge=o.ind_scanned_at?(Date.now()/1000-o.ind_scanned_at):null;
+  const scope=o.ind_group&&o.ind_group!=="all"?"one category":"all categories";
+  let sub=`<span class="ct-craft-sub">Your Industry scan (<b>${fmtNum(o.ind_count)}</b> items, ${scope}, ${ctAgo(o.ind_scanned_at)}) × Jita contracts (${scans} scan${scans===1?"":"s"}${o.coverage_days?`, sales over <b>${ctSpan(o.coverage_days)}</b>`:""})`
+    +(o.wallet!=null?` · wallet ${fmtISK(o.wallet)}`:" · wallet unknown, affordability not checked")+`</span>`;
+  if(indAge!=null && indAge>12*3600) sub+=`<span class="ct-warn" title="Material prices move; the costs behind this list are from that scan. Scan again to refresh them.">Industry costs ${ctAgo(o.ind_scanned_at)}</span>`;
+  if(o.coverage_days>0 && o.coverage_days<1) sub+=`<span class="ct-warn" title="Weekly demand is extrapolated from less than a day of observation. Scan again later for a steadier estimate.">early estimate</span>`;
+  let html=head(sub);
+  // ① Build & sell on contract: items Jita contract buyers are paying for.
+  let sellSec=`<div class="ct-tier">Build &amp; sell on contract</div>`;
+  if(scans<2){
+    sellSec+=`<div class="ct-empty">Sales are found by comparing scans: a contract listed at one scan and gone at the next, before it expired, was bought.
+      ${scans===0?"No contract scan yet. Hit <b>⟳ Scan contracts + Industry</b>, then scan again in a few hours."
+                 :`One scan so far (${ctAgo(d&&d.updated_at)}). <b>Scan again in a few hours</b> (ESI refreshes Jita's list every 30 min) to see what's actually selling.`}</div>`;
+  }else if(!o.proven.length){
+    sellSec+=`<div class="ct-empty">Nothing you can build is selling on Jita contracts at a profit right now. Few manufactured goods trade on contract (mostly capitals and boosters); the market is the usual exit.</div>`;
+  }else{
+    sellSec+=`<div class="ct-tier-sub">Bought on Jita public contracts while we watched. Ranked by the profit of a week's contract demand.</div>
+      <div class="ct-opps">${o.proven.map(ctOppHtml).join("")}</div>`;
+    if(o.n_proven>o.proven.length) sellSec+=`<div class="ct-tier-sub">+${o.n_proven-o.proven.length} more with smaller expected profit.</div>`;
+  }
+  if(o.unproven.length){
+    sellSec+=`<div class="ct-tier-sub" style="margin-top:10px">Listed on contract with no buyer seen yet: profitable only if one shows up. Speculative.</div>
+      <div class="ct-opps unproven">${o.unproven.map(ctOppHtml).join("")}</div>`;
+  }
+  sellSec+=ctExcludedHtml(o);
+  // ② Buy a blueprint copy on contract, build, sell on the market. Half of
+  // Jita's public contracts are blueprint copies: for a builder the contract
+  // feed is first of all where to get the right to build.
+  const bpc=o.bpc_buys||[];
+  let bpcSec=`<div class="ct-tier">Buy a blueprint copy on contract → build → sell on the market</div>`;
+  if(bpc.length){
+    bpcSec+=`<div class="ct-tier-sub">Items you can build but hold no blueprint for, with a copy listed on Jita contracts right now. Runs capped at a quarter of a week's market volume, one line's week and your wallet. Ranked by profit after paying for the whole copy.</div>
+      <div class="ct-opps">${bpc.map(ctBpcHtml).join("")}</div>`;
+    if(o.n_bpc_buys>bpc.length) bpcSec+=`<div class="ct-tier-sub">+${o.n_bpc_buys-bpc.length} more with smaller profit.</div>`;
+  }else{
+    bpcSec+=`<div class="ct-empty">${scans?"No blueprint copy on Jita contracts turns a profit for what you can build right now.":"Scan to see which blueprint copies on Jita contracts you could build from."}</div>`;
+  }
+  html+= o.proven.length ? sellSec+bpcSec : bpcSec+sellSec;
+  el.innerHTML=html;
+  el.querySelectorAll(".ct-go").forEach(btn=>{
+    btn.onclick=e=>{
+      e.stopPropagation();
+      const pid=parseInt(btn.dataset.pid);
+      switchTab("ind");
+      setTimeout(()=>{ if(typeof indFocusProduct==="function") indFocusProduct(pid); },50);
+    };
+  });
+}
+
+async function loadOpportunities(){
+  const p=new URLSearchParams({window_days:ctWindow()});
+  const w=(typeof indWallet==="function")?indWallet():null;
+  if(w!=null) p.set("wallet", w);
+  try{
+    const r=await fetch("/api/contract_market/opportunities?"+p);
+    const d=await r.json();
+    if(!r.ok||d.error) throw new Error(d.error||("HTTP "+r.status));
+    CT.opp=d;
+  }catch(err){
+    CT.opp={state:"error"};
+    $("#contract-craft").innerHTML=`<div class="ct-empty">Couldn't build the craft list: ${ctEsc(err.message)}</div>`;
+    return;
+  }
+  renderCraft();
+}
+
+// ── Evidence table: what Jita contracts are paying ─────────────────────────
+const CT_COLS = [
+  {k:"name",          t:"Item",          w:260, tip:"Manufacturable items sold on single-type Jita public contracts. Bundles carry no attributable price; abyssal/mutated modules and blueprint copies are left out (each one differs, so their prices don't compare)."},
+  {k:"n_sold",        t:"Sold",          w:64,  tip:"Contracts bought in the window: listed at one scan, gone at the next before expiry.", f:fmtNum},
+  {k:"units_per_week",t:"≈ units/wk",    w:88,  tip:"Units bought per week over the time we've been watching.", f:v=>v?(v>=10?fmtNum(v):v.toFixed(1)):"—"},
+  {k:"sold_median",   t:"Paid",          w:110, tip:"Median per-unit price of those sales (outliers dropped).", f:ctISK},
+  {k:"ask_min",       t:"Cheapest ask",  w:110, tip:"Cheapest per-unit price still listed: the price you'd have to match.", f:ctISK},
+  {k:"n_listed",      t:"Listed",        w:64,  tip:"Contracts for this item still listed (competition).", f:fmtNum},
+  {k:"sell_through",  t:"Sell-through",  w:92,  tip:"Of the contracts that ended, the share that sold rather than expired.", f:ctPct},
+  {k:"trend",         t:"Paid over time",w:120, tip:"Each dot is one sale.", raw:true},
+  {k:"last_sale",     t:"Last sale",     w:90,  tip:"When the most recent sale was seen.", f:ctAgo},
+];
+
 function ctSetColgroup(){
-  $("#contract-cg").innerHTML=CT_COLS.map(c=>{
-    const w=CT.colw[c.k]; return `<col${w?` style="width:${w}px"`:""}>`;
-  }).join("");
+  $("#contract-cg").innerHTML=CT_COLS.map(c=>`<col style="width:${CT.colw[c.k]||c.w}px">`).join("");
 }
 const _CT_RESIZE_CTX={get resizing(){return CT_RESIZING;},set resizing(v){CT_RESIZING=v;},tblSel:'#contract-tbl',get colw(){return CT.colw;},setCg:ctSetColgroup,save:null};
-function startCtResize(e,key){ startResize(e,key,_CT_RESIZE_CTX); }
 
 function renderContractTable(){
   const thead=$("#contract-tbl thead"), tbody=$("#contract-tbl tbody");
-  const haveW=CT_COLS.every(c=>CT.colw[c.k]);
-  $("#contract-tbl").style.tableLayout=haveW?"fixed":"auto";
+  $("#contract-tbl").style.tableLayout="fixed";
   ctSetColgroup();
   thead.innerHTML="<tr>"+CT_COLS.map(c=>{
     const active=CT.sort.key===c.k;
     const arrow=active?(CT.sort.dir<0?" ▼":" ▲"):"";
-    const tip=c.tip?` data-tip="${c.tip.replace(/"/g,'&quot;')}"`: "";
-    return `<th data-k="${c.k}"${tip}${active?' class="sorted"':''}>${c.t}${arrow}<span class="resizer"></span></th>`;
+    return `<th data-k="${c.k}" data-tip="${ctEsc(c.tip)}"${active?' class="sorted"':''}>${c.t}${arrow}<span class="resizer"></span></th>`;
   }).join("")+"</tr>";
   thead.querySelectorAll("th").forEach((th,i)=>{
     th.onclick=()=>{
       if(CT_RESIZING){ CT_RESIZING=false; return; }
-      const k=th.dataset.k;
-      if(CT.sort.key===k) CT.sort.dir*=-1;
-      else CT.sort={key:k, dir:k==="name"?1:-1};
+      const k=th.dataset.k==="trend"?"trend_pct":th.dataset.k;
+      if(CT.sort.key===k) CT.sort.dir*=-1; else CT.sort={key:k, dir:k==="name"?1:-1};
       renderContractTable();
     };
-    th.querySelector(".resizer").addEventListener("mousedown",e=>startCtResize(e,CT_COLS[i].k));
+    th.querySelector(".resizer").addEventListener("mousedown",e=>startResize(e,CT_COLS[i].k,_CT_RESIZE_CTX));
   });
-  if(!haveW){
-    requestAnimationFrame(()=>{
-      thead.querySelectorAll("th").forEach((th,i)=>{
-        const c=CT_COLS[i];
-        CT.colw[c.k]=CT.colw[c.k]||c.w||Math.ceil(th.getBoundingClientRect().width);
-      });
-      $("#contract-tbl").style.tableLayout="fixed"; ctSetColgroup();
-    });
-  }
-  const rows=[...CT.rows].sort((a,b)=>{
+  const f=CT.filter.trim().toLowerCase();
+  const rows=CT.rows.filter(r=>!f||(r.name||"").toLowerCase().includes(f)).sort((a,b)=>{
     const k=CT.sort.key, d=CT.sort.dir;
     let x=a[k], y=b[k];
-    if(typeof x==="string") return x.localeCompare(y)*d;
-    if(x===null||x===undefined) x=-Infinity;
-    if(y===null||y===undefined) y=-Infinity;
-    return (x-y)*d;
+    if(typeof x==="string"||typeof y==="string") return String(x||"").localeCompare(String(y||""))*d;
+    if(x==null) x=-Infinity; if(y==null) y=-Infinity;
+    return (x-y)*d || (b.n_listed-a.n_listed);
   });
-  tbody.innerHTML=rows.map((r,i)=>{
+  tbody.innerHTML=rows.map(r=>{
     const tds=CT_COLS.map(c=>{
-      let v=r[c.k], txt;
-      if(c.raw) txt=c.k==="trend"?ctSparkline(r.history):"-";
-      else txt=c.f?c.f(v):(v===null||v===undefined?"-":v);
-      const focused=CT.focusType===r.type_id;
-      return `<td class="${focused?"ct-focused":""}">${txt}</td>`;
-    }).join("");
-    return `<tr style="cursor:pointer" data-tid="${r.type_id}" class="${CT.focusType===r.type_id?"ct-row-focus":""}">${tds}</tr>`;
-  }).join("");
-  if(!rows.length)
-    tbody.innerHTML=`<tr><td colspan="${CT_COLS.length}" style="text-align:center;color:var(--dim);padding:26px">No single-item contracts in this window yet — the background scan runs every 30 minutes, or hit ⟳ Rescan.</td></tr>`;
-  tbody.querySelectorAll("tr[data-tid]").forEach(tr=>{
-    tr.onclick=()=>{
-      if(CT_RESIZING){CT_RESIZING=false;return;}
-      const tid=tr.dataset.tid;
-      if(CT.focusType===tid){ CT.focusType=null; CT.focusName=null; }
-      else{
-        CT.focusType=tid;
-        CT.focusName=(CT.rows.find(r=>r.type_id===tid)||{}).name||tid;
+      if(c.k==="name") return `<td title="${ctEsc(r.name)}">${ctEsc(r.name)}${r.bpc?'<span class="ct-bpc">BPC</span>':""}</td>`;
+      if(c.k==="trend"){
+        const sp=ctSparkline(r.history);
+        return `<td>${sp||`<span style="color:var(--dim2)">${r.n_sold?"one scan's sales":"no sales"}</span>`}</td>`;
       }
-      renderContractTable(); renderContractRecent();
+      const v=r[c.k];
+      return `<td>${c.f?c.f(v):(v==null?"—":v)}</td>`;
+    }).join("");
+    return `<tr style="cursor:pointer" data-key="${ctEsc(r.key)}" class="${CT.focusKey===r.key?"ct-row-focus":""}">${tds}</tr>`;
+  }).join("");
+  if(!rows.length){
+    const msg=!CT.data||!CT.data.scans
+      ? "No contract scan yet — hit ⟳ Scan contracts + Industry."
+      : (f?"No item matches the filter.":"Nothing in this window.");
+    tbody.innerHTML=`<tr><td colspan="${CT_COLS.length}" style="text-align:center;color:var(--dim);padding:26px">${msg}</td></tr>`;
+  }
+  tbody.querySelectorAll("tr[data-key]").forEach(tr=>{
+    tr.onclick=()=>{
+      if(CT_RESIZING){ CT_RESIZING=false; return; }
+      const key=tr.dataset.key;
+      CT.focusKey=CT.focusKey===key?null:key;
+      renderContractTable(); loadEvidence();
     };
   });
+  const d=CT.data;
+  $("#contract-table-sub").textContent=d&&d.scans
+    ? `${d.craftable_only?"manufacturable products only · ":""}${fmtNum(d.n_proven)} with sales · ${fmtNum(d.n_types)} on contract${d.n_types>CT.rows.length?` · top ${CT.rows.length} shown`:""}`
+    : "";
 }
 
-function renderContractRecent(){
-  const el=$("#contract-recent");
-  const d=CT.lastData;
-  if(!d){ el.innerHTML=""; return; }
-  const names=d.names||{};
-  let recent=d.recent||[];
-  let heading=`Recent public contracts — ${recent.length}`;
-  if(CT.focusType){
-    recent=recent.filter(o=>(o.items||[]).length===1 && String(o.items[0].type_id)===CT.focusType);
-    heading=`${CT.focusName} — ${recent.length} contract${recent.length===1?"":"s"} <span class="ct-clear-hint">(row clicked again clears)</span>`;
-  }
-  if(!recent.length){ el.innerHTML=""; return; }
-  el.innerHTML=`<div class="ct-recent-head">${heading}</div>`+recent.map(o=>{
-    const it=(o.items||[])[0]||{};
-    const name=names[String(it.type_id)]||"Type "+it.type_id;
-    const qty=it.quantity>1?` ×${Math.round(it.quantity)}`:"";
-    const bpc=it.is_blueprint_copy?' <span class="ct-bpc">BPC</span>':"";
-    const kind=o.type==="auction"?"auction":"buyout";
-    const price=o.price!=null?fmtISKFull(o.price):"no price";
-    const meta=[ctAgo(o.date_issued)&&`issued ${ctAgo(o.date_issued)}`,
-                ctExpiry(o.date_expired),
-                o.last_seen?`listed ${ctAgo(o.last_seen)}`:null]
-               .filter(Boolean).join(" · ");
-    return `<div class="ct-recent-row">
-      <span class="ct-r-name">${name}${qty}${bpc}</span>
-      <span class="ct-r-price">${price}</span>
-      <span class="ct-r-kind ct-${kind}">${kind}</span>
-      <span class="ct-r-meta">${meta}</span>
-    </div>`;
-  }).join("");
-}
-
-function renderContractStatus(){
-  const d=CT.lastData; if(!d||ACTIVE_TAB!=="contracts") return;
-  const a=d.analysis||{};
-  const nTypes=Object.keys(a.types||{}).length;
-  const nSingle=Object.values(a.types||{}).reduce((s,t)=>s+t.n,0);
-  const region=CT_REGION_NAMES[d.region_id]||("Region "+d.region_id);
-  const ls=d.last_scan;
-  const scanTxt=ls
-    ? `scan ${ctAgo(ls.scanned_at)} · ${ls.contracts_seen} contracts · ${ls.new_contracts} new · ${ls.elapsed_s}s`
-    : "no scan recorded yet — hit ⟳ Rescan";
-  setStatus(
-    `<span class="pill"><b>${region}</b></span>`
-    +`<span class="pill"><b>${nTypes}</b> types · <b>${nSingle}</b> single-item contracts · <b>${a.n_multi||0}</b> multi-item (no price)</span>`
-    +`<span class="ts">${scanTxt} · window ${d.window_days}d</span>`);
-}
-
-function showContractProgress(msg, sub, pct){
-  $("#contract-tbl").classList.add("hidden");
-  $("#contract-recent").innerHTML="";
-  $("#contract-progress").classList.remove("hidden");
-  $("#contract-prog-label").textContent=msg;
-  $("#contract-prog-sub").textContent=sub||"";
-  $("#contract-prog-fill").style.width=(pct||0)+"%";
-}
-function hideContractProgress(){
-  $("#contract-progress").classList.add("hidden");
-  $("#contract-tbl").classList.remove("hidden");
+async function loadEvidence(){
+  const el=$("#contract-evidence");
+  if(!CT.focusKey){ el.innerHTML=""; return; }
+  const key=CT.focusKey;
+  const row=CT.rows.find(r=>r.key===key)||{};
+  el.innerHTML=`<div class="ct-ev-head">${ctEsc(row.name||key)} ${_SPIN}</div>`;
+  let d;
+  try{ d=await (await fetch("/api/contract_market/type?"+new URLSearchParams({key}))).json(); }
+  catch(e){ el.innerHTML=""; return; }
+  if(CT.focusKey!==key) return;
+  const cs=d.contracts||[];
+  el.innerHTML=`<div class="ct-ev-head">${ctEsc(row.name||key)} — the ${cs.length} contract${cs.length===1?"":"s"} behind this row <span style="text-transform:none;letter-spacing:0;color:var(--dim2);font-weight:400">(click the row again to close)</span></div>`
+    +cs.map(c=>{
+      const when=c.outcome==="sold"?`bought ≈${ctAgo(c.gone_at)}`
+        :c.outcome==="expired"?`expired unsold`
+        :`listed since ${ctAgo(c.observed_at)}`;
+      return `<div class="ct-ev-row"><span class="ct-ev-out ${c.outcome}">${c.outcome}</span>
+        <span class="ct-ev-price">${fmtISKFull(c.unit_price)} /u</span>
+        <span>${c.qty>1?`× ${fmtNum(c.qty)} = ${fmtISK(c.price)}`:""}${c.type==="auction"?" · auction buyout":""}</span>
+        <span class="ct-ev-meta">${when}</span></div>`;
+    }).join("");
 }
 
 async function loadContractMarket(){
-  // Guarded entry point (button / tab-restore). rescanContractMarket calls
-  // _doLoadContractMarket directly — it must NOT hit this guard, because it
-  // runs while CT.rescanning is still true and would silently no-op, leaving
-  // the progress overlay up forever.
-  if(CT.loading||CT.rescanning) return;
-  return _doLoadContractMarket();
-}
-
-async function _doLoadContractMarket(){
   if(CT.loading) return;
   CT.loading=true;
-  const go=$("#contract-go"); go.disabled=true; go.textContent="Loading…";
-  showContractProgress("Loading contract signal…","",30);
-  setStatus("Loading…");
   try{
-    const region=$("#contract-region").value;
-    const windowDays=$("#contract-window").value;
-    const r=await fetch(`/api/contract_market?region=${region}&window_days=${windowDays}`);
-    const d=await r.json().catch(()=>({}));
-    if(!r.ok) throw new Error(d.error||("HTTP "+r.status));
-    CT.lastData=d; CT.loaded=true; CT.focusType=null; CT.focusName=null;
-    CT.rows=Object.entries(d.analysis.types||{}).map(([tid,s])=>({
-      type_id:tid,
-      name:d.names&&d.names[tid]?d.names[tid]:"Type "+tid,
-      n:s.n, min:s.min, median:s.median, max:s.max, sigma_pct:s.sigma_pct,
-      first_seen:s.first_seen, last_seen:s.last_seen, history:s.history||[],
-    }));
-    hideContractProgress();
-    renderContractStatus(); renderContractTable(); renderContractRecent();
-    renderCraftStrip();
+    const r=await fetch("/api/contract_market?"+new URLSearchParams({window_days:ctWindow()}));
+    const d=await r.json();
+    if(!r.ok||d.error) throw new Error(d.error||("HTTP "+r.status));
+    CT.data=d; CT.rows=d.rows||[]; CT.loaded=true;
+    if(CT.focusKey && !CT.rows.some(r=>r.key===CT.focusKey)) CT.focusKey=null;
+    renderContractTable(); renderContractStatus(); loadEvidence();
+    if(d.job&&d.job.status==="running"&&!CT.scanning) followContractScan(false);
   }catch(err){
-    hideContractProgress();
-    setStatus("Contract load failed: "+err.message, true);
-  }finally{
-    CT.loading=false; go.disabled=false; go.textContent="Load";
-  }
+    if(ACTIVE_TAB==="contracts") setStatus("Contract load failed: "+ctEsc(err.message), true);
+  }finally{ CT.loading=false; }
+  await loadOpportunities();
 }
 
-async function rescanContractMarket(){
-  if(CT.loading||CT.rescanning) return;
-  CT.rescanning=true;
-  const btn=$("#contract-refresh"); btn.disabled=true; btn.textContent="Scanning…";
-  const go=$("#contract-go"); go.disabled=true;
-  showContractProgress("Rescanning public contracts…",
-    "Fetches ESI live. A first scan of a region pulls every contract's item list — can take a minute.", 5);
-  setStatus("Rescanning…");
-  try{
-    const region=$("#contract-region").value;
-    const r=await fetch(`/api/contract_market/refresh?region=${region}`,{method:"POST"});
-    const d=await r.json().catch(()=>({}));
-    if(!r.ok) throw new Error(d.error||("HTTP "+r.status));
-    setStatus(`Scan complete — ${d.contracts_seen} contracts, ${d.new_contracts} new, ${d.items_fetched} item-fetches (${d.elapsed_s}s)`);
-    await _doLoadContractMarket();
-  }catch(err){
-    hideContractProgress();
-    setStatus("Rescan failed: "+err.message, true);
-  }finally{
-    CT.rescanning=false;
-    btn.disabled=false; btn.textContent="⟳ Rescan"; go.disabled=false;
-  }
+function renderContractStatus(){
+  const d=CT.data; if(!d||ACTIVE_TAB!=="contracts"||CT.scanning) return;
+  if(!d.scans){ setStatus(`<span class="pill"><b>Jita</b> public contracts</span><span class="ts">no scan yet</span>`); return; }
+  setStatus(`<span class="pill"><b>Jita</b> public contracts</span>`
+    +`<span class="pill"><b>${fmtNum(d.n_proven)}</b> items with sales · <b>${fmtNum(d.n_contracts)}</b> contracts tracked</span>`
+    +`<span class="ts">last scan ${ctAgo(d.updated_at)} · ${d.scans} scan${d.scans===1?"":"s"}`
+    +(d.coverage_days?` · sales seen over ${ctSpan(d.coverage_days)}`:" · scan again later to see what sells")+`</span>`);
 }
 
-// ── Best to craft now ──────────────────────────────────────────────────────
-// Cross-references the contract signal with the Industry scan (IND.rows) to
-// surface realistic craft opportunities: buildable, affordable, profitable
-// via contract, and not requiring T2 invention. Ranked by margin.
-
-function ctCraftLookup(){
-  if(typeof IND==="undefined"||!IND.rows||!IND.rows.length) return new Map();
-  const m=new Map();
-  for(const r of IND.rows){ if(r.product_id!=null) m.set(r.product_id,r); }
-  return m;
-}
-
-function ctCraftable(r,wallet){
-  // Structural filters only — profit is computed live in renderCraftStrip.
-  if(!r.buildable) return false;
-  if(r.requires_invention) return false;
-  if(!r.bp_available && !r.owned_bp_me_te) return false;
-  if(r.missing_price) return false;
-  if(wallet!=null){
-    const owns=r.owned_bp_me_te||(r.other_owners&&r.other_owners.length);
-    if(owns){ if(r.total_cost>wallet) return false; }
-    else if(r.bp_price!=null){ if(r.bp_price+r.total_cost>wallet) return false; }
-  }
-  return true;
-}
-
-// Compute contract profit/margin live from CT data (not the stale scan value).
-function ctContractProfit(indRow,ctRow){
-  const outQty=indRow.out_qty||1;
-  const ask=ctRow.median;
-  if(!ask||ask<=0) return null;
-  // 1% fee capped at 500k per sale, no tax/broker.
-  const fee=Math.min(ask*outQty*0.01,500000);
-  const revenue=ask*outQty-fee;
-  const cost=indRow.total_cost||0;
-  const profit=revenue-cost;
-  if(profit<=0) return null;
-  return {profit,margin:profit/revenue};
-}
-
-function ctTrendLabel(hist){
-  if(!hist||hist.length<2) return {label:"—",cls:""};
-  const first=hist[0].price, last=hist[hist.length-1].price;
-  if(!first||first===0) return {label:"—",cls:""};
-  const ch=(last-first)/first;
-  if(ch>0.05) return {label:"↑ rising",cls:"pos"};
-  if(ch<-0.05) return {label:"↓ falling",cls:"neg"};
-  return {label:"→ flat",cls:""};
-}
-
-function renderCraftStrip(){
-  const el=$("#contract-craft-strip");
-  if(!el) return;
-  const lookup=ctCraftLookup();
-  if(!lookup.size){
-    el.innerHTML=`<div class="ct-craft-head"><span class="ct-craft-title">⚒ Best to craft now</span></div>
-      <div class="ct-craft-empty">Run an <b>Industry scan</b> first — the craft strip cross-references contract prices with your buildable, affordable items.</div>`;
-    el.classList.remove("hidden");
-    return;
-  }
-  const wallet=(typeof indWallet==="function")?indWallet():null;
-  const cands=[];
-  let nNoContract=0,nUnbuildable=0,nUnaffordable=0,nUnprofitable=0;
-  for(const [tid,indRow] of lookup){
-    const ctRow=CT.rows.find(r=>String(r.type_id)===String(tid));
-    if(!ctRow){ nNoContract++; continue; }
-    if(!ctCraftable(indRow,wallet)){
-      if(!indRow.buildable) nUnbuildable++;
-      else if(indRow.missing_price) nUnbuildable++;
-      else nUnaffordable++;
-      continue;
-    }
-    const p=ctContractProfit(indRow,ctRow);
-    if(!p){ nUnprofitable++; continue; }
-    cands.push({
-      type_id:tid, name:indRow.product_name,
-      ask:ctRow.median, trend:ctRow.history||[],
-      margin:p.margin, profit:p.profit,
-      cost:indRow.total_cost, bp:indRow.bp_price,
-      bpId:indRow.blueprint_id,
-    });
-  }
-  cands.sort((a,b)=>(b.margin||0)-(a.margin||0));
-  const top=cands.slice(0,10);
-  if(!top.length){
-    const diag=[];
-    if(nNoContract) diag.push(nNoContract+" have no contract signal");
-    if(nUnbuildable) diag.push(nUnbuildable+" unbuildable/unpriced");
-    if(nUnaffordable) diag.push(nUnaffordable+" unaffordable");
-    if(nUnprofitable) diag.push(nUnprofitable+" unprofitable via contract");
-    const detail=diag.length?" "+diag.join(", ")+".":"";
-    el.innerHTML=`<div class="ct-craft-head"><span class="ct-craft-title">⚒ Best to craft now</span></div>
-      <div class="ct-craft-empty">No realistic craft opportunities right now.${detail} <b>${lookup.size}</b> Industry items checked against <b>${CT.rows.length}</b> contract types.</div>`;
-    el.classList.remove("hidden");
-    return;
-  }
-  el.innerHTML=`<div class="ct-craft-head">
-      <span class="ct-craft-title">⚒ Best to craft now</span>
-      <span class="ct-craft-sub">${top.length} realistic · ranked by margin · contract ask is a reference, not a guaranteed fill</span>
+// ── Scan: contracts, then Industry ─────────────────────────────────────────
+function renderScanBox(step, msg, pct, failed){
+  const box=$("#contract-scanbox");
+  if(!step){ box.classList.add("hidden"); box.innerHTML=""; return; }
+  const order=["contracts","industry","done"];
+  const at=order.indexOf(step);
+  const cls=i=> failed&&i===at?"err":(i<at||step==="done"?"ok":(i===at?"on":""));
+  box.classList.remove("hidden");
+  box.innerHTML=`<div class="ct-scan-steps">
+      <span class="ct-step ${cls(0)}">${cls(0)==="ok"?"✓":"①"} Jita contracts</span>
+      <span class="ct-step ${cls(1)}">${cls(1)==="ok"?"✓":"②"} Industry costs</span>
+      <span class="ct-step ${step==="done"?"ok":""}">${step==="done"?"✓":"③"} Craft list</span>
     </div>
-    <div class="ct-craft-list">`+
-    top.map(c=>{
-      const t=ctTrendLabel(c.trend);
-      const costStr=c.bp!=null?`cost ${fmtISK(c.cost)} + BPO ${fmtISK(c.bp)}`:`cost ${fmtISK(c.cost)}`;
-      return `<div class="ct-craft-item">
-        <span class="ct-craft-name">${c.name}</span>
-        <span class="ct-craft-ask">ask ${fmtISK(c.ask)}</span>
-        <span class="ct-craft-trend ${t.cls}">${t.label}</span>
-        <span class="ct-craft-margin pos">+${fmtISK(c.profit)} · ${(c.margin*100).toFixed(1)}%</span>
-        <span class="ct-craft-cost">${costStr}</span>
-        <button class="ct-craft-go" data-pid="${c.type_id}" data-bp="${c.bpId}" title="Open in Industry tab">→ Industry</button>
-      </div>`;
-    }).join("")+"</div>";
-  el.classList.remove("hidden");
-  el.querySelectorAll(".ct-craft-go").forEach(btn=>{
-    btn.onclick=(e)=>{
-      e.stopPropagation();
-      const pid=parseInt(btn.dataset.pid);
-      switchTab("ind");
-      setTimeout(()=>{ if(typeof indFocusProduct==="function") indFocusProduct(pid); },150);
-    };
-  });
+    ${pct!=null&&step!=="done"?`<div class="prog-track"><div class="prog-fill" style="width:${Math.max(2,Math.min(100,pct))}%"></div></div>`:""}
+    <div class="ct-scan-msg">${msg||""}</div>`;
 }
 
-// First entry into the tab: load once; afterwards the user drives it via
-// Load / Rescan (the background loop keeps the server-side store fresh).
+function ctJobMsg(j){
+  if(j.phase==="list") return [`Listing Jita public contracts… page ${j.done||0}${j.total?" of "+j.total:""}`, j.total?5*j.done/j.total:2];
+  if(j.phase==="items"){
+    const pct=j.total?5+90*(j.done||0)/j.total:50;
+    return [`Reading item lines of new contracts… ${fmtNum(j.done||0)} / ${fmtNum(j.total||0)}`
+      +(j.total>3000?" (a first scan reads every contract once: a few minutes)":""), pct];
+  }
+  if(j.phase==="save") return ["Working out what sold since the last scan…", 97];
+  return ["Starting…", 1];
+}
+
+// Poll the contract job until it ends. Returns true when it completed.
+async function followContractScan(chained){
+  CT.scanning=true;
+  setCtButtons();
+  for(;;){
+    let j=null;
+    try{ j=(await (await fetch("/api/contract_market/status")).json()).job; }catch(e){}
+    if(j && j.status==="running"){
+      const [msg,pct]=ctJobMsg(j);
+      renderScanBox("contracts", msg, pct);
+    }else if(j && j.status==="error"){
+      renderScanBox("contracts", "Contract scan failed: "+ctEsc(j.error||"unknown error")+". Nothing was marked sold.", null, true);
+      CT.scanning=false; setCtButtons();
+      return false;
+    }else if(j && j.status!=="done"){
+      // "idle": the server restarted mid-scan. Progress up to the last
+      // checkpoint is kept; nothing was marked sold.
+      renderScanBox("contracts", "The contract scan was interrupted (server restart). Scan again to finish it; items already read are kept.", null, true);
+      CT.scanning=false; setCtButtons();
+      return false;
+    }else if(j){
+      const r=j.result||{};
+      renderScanBox(chained?"industry":"done",
+        `Contracts: ${fmtNum(r.contracts_seen)} listed · ${fmtNum(r.new_contracts)} new · ${fmtNum(r.gone)} gone since the last scan (${r.elapsed_s}s)`, chained?0:null);
+      if(!chained){ CT.scanning=false; setCtButtons(); await loadContractMarket(); }
+      return true;
+    }
+    await new Promise(res=>setTimeout(res,1500));
+  }
+}
+
+async function scanContractsAndIndustry(){
+  if(CT.scanning) return;
+  CT.scanning=true; setCtButtons();
+  renderScanBox("contracts","Starting…",1);
+  setStatus("Scanning Jita contracts…");
+  try{
+    const r=await fetch("/api/contract_market/refresh",{method:"POST"});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok||d.error) throw new Error(d.error||("HTTP "+r.status));
+  }catch(err){
+    renderScanBox("contracts","Couldn't start the scan: "+ctEsc(err.message),null,true);
+    CT.scanning=false; setCtButtons(); return;
+  }
+  const ok=await followContractScan(true);
+  if(!ok){ setStatus("Contract scan failed.", true); return; }
+  CT.scanning=true; setCtButtons();
+  await loadContractMarket();   // the table refreshes while Industry runs
+
+  if(typeof AUTH!=="undefined" && AUTH.loggedIn && typeof scanInd==="function"){
+    const contractsMsg=$("#contract-scanbox .ct-scan-msg").innerHTML;
+    renderScanBox("industry", "Re-running your Industry scan with the Industry tab's settings…", 1);
+    // The Industry category list loads lazily; wait for it so the scan uses
+    // the category saved on the Industry tab, not the placeholder.
+    if(!IND.groupsLoaded && typeof loadIndGroups==="function"){ try{ await loadIndGroups(); }catch(e){} }
+    const res=await scanInd(false, {onProgress:(msg,pct,isErr)=>
+      renderScanBox("industry", ctEsc(msg), pct, isErr)});
+    if(!res){
+      CT.scanning=false; setCtButtons();
+      setStatus("Industry scan failed; the craft list uses your previous Industry scan.", true);
+      await loadOpportunities();
+      return;
+    }
+    renderScanBox("done", `${contractsMsg} · Industry: ${fmtNum(res.count)} items priced at ${ctEsc(res.station_name||"")}`);
+  }else{
+    renderScanBox("done", "Contracts scanned. Log in with EVE to refresh your Industry costs and get a craft list.");
+  }
+  CT.scanning=false; setCtButtons();
+  await loadOpportunities();
+  renderContractStatus();
+  setTimeout(()=>{ if(!CT.scanning) renderScanBox(null); }, 20000);
+}
+
+function setCtButtons(){
+  const btn=$("#contract-refresh"); if(!btn) return;
+  btn.disabled=CT.scanning;
+  btn.innerHTML=CT.scanning?`${_SPIN} Scanning…`:"⟳ Scan contracts + Industry";
+}
+
+// Entering the tab reads what the server already has (cheap; no ESI). Scans
+// happen only on the button.
 function contractsOnEnterTab(){
-  if(!CT.loaded && !CT.loading && !CT.rescanning) loadContractMarket();
-  else { renderContractStatus(); renderCraftStrip(); }
+  if(!CT.loaded) loadContractMarket();
+  else { renderContractStatus(); loadOpportunities(); }
 }
 
 // ── Wiring ─────────────────────────────────────────────────────────────────
 (function initContractTab(){
-  // Restore prefs (server-side dotted keys, like the arb tab).
-  const region=getPref('ct.region','10000042');
-  const windowDays=getPref('ct.window','30');
-  $("#contract-region").value=region;
-  $("#contract-window").value=windowDays;
-  $("#contract-go").onclick=()=>loadContractMarket();
-  $("#contract-refresh").onclick=()=>rescanContractMarket();
-  const saveCtPrefs=()=>{
-    setPref('ct.region', $("#contract-region").value);
+  $("#contract-window").value=getPref('ct.window','30');
+  $("#contract-refresh").onclick=()=>scanContractsAndIndustry();
+  $("#contract-window").addEventListener("change",()=>{
     setPref('ct.window', $("#contract-window").value);
-  };
-  $("#contract-region").addEventListener("change",()=>{ saveCtPrefs(); if(CT.loaded) loadContractMarket(); });
-  $("#contract-window").addEventListener("change",()=>{ saveCtPrefs(); if(CT.loaded) loadContractMarket(); });
+    if(CT.loaded) loadContractMarket();
+  });
+  $("#contract-filter").addEventListener("input",e=>{ CT.filter=e.target.value; renderContractTable(); });
 })();

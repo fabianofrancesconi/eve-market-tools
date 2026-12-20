@@ -53,6 +53,7 @@ from urllib3.util.retry import Retry
 
 import arb_core
 import contract_core
+import lp_core
 import ind_core
 import ind_track
 import ind_research
@@ -6279,19 +6280,11 @@ def do_ind_scan(q, emit=None):
                       if v.get("sell_min")}
 
         _emit({"type": "progress", "pct": 78, "msg": "Computing profitability…", "sub": ""})
-        # Public-contract reference prices for this region (the third sell
-        # channel): median single-item ask per type over the last 14 days.
-        # No signal → empty map → rows simply carry no contract figures.
-        try:
-            _cstore = _contract_load(region_id)
-            _ctypes = {o["items"][0]["type_id"]
-                       for o in _cstore.get("contracts", {}).values()
-                       if contract_core.is_single_item(o) and o.get("price") is not None}
-            params["contract_prices"] = {
-                _t: _p for _t in _ctypes
-                if (_p := contract_core.reference_price(_t, _cstore)) is not None}
-        except Exception:  # noqa: BLE001
-            params["contract_prices"] = {}
+        # Contract sell channel: the realistic per-unit exit price (what Jita
+        # public contracts actually paid, capped at the cheapest live ask) for
+        # items with inferred sales. Jita is the contract hub whatever the
+        # pricing hub. No evidence yet → empty map → no contract figures.
+        params["contract_prices"] = contract_reference_prices()
         params.update({"bpo_prices": bpo_prices, "volumes": volumes})
         rows = ind_core.evaluate_industry(bps, prices, adjusted, params)
         # Training time for unbuildable items (direct skills only, fast).
@@ -6708,14 +6701,16 @@ def do_ind_detail(q):
         prices = {**prices, pid: {**prices[pid], "sell_min": ask_cap}}
     # Public-contract reference price for the product (third sell channel) so
     # the panel's profit_best agrees with the table's.
-    try:
-        _cp = contract_core.reference_price(pid, _contract_load(region_id))
-        params["contract_prices"] = {pid: _cp} if _cp is not None else {}
-    except Exception:  # noqa: BLE001
-        params["contract_prices"] = {}
+    _cp = contract_reference_prices().get(pid)
+    params["contract_prices"] = {pid: _cp} if _cp is not None else {}
     detail = ind_core.build_industry_detail(bp, prices, names, volumes, params)
     detail["hist_high"] = hist_high
     detail["spike"] = spike
+    # The evidence behind the contract exit, for the ③ Contract card's note.
+    _sig = _contract_signals().get(contract_core.signal_key(pid)) if _cp is not None else None
+    detail["contract_signal"] = ({k: _sig[k] for k in (
+        "n_sold", "n_listed", "units_per_week", "sold_median", "ask_min", "sell_through")}
+        if _sig else None)
     detail["ask_live"] = live_ask if ask_cap is not None else None
     detail["ask_capped"] = ask_cap is not None
     detail["product"]["tech_level"] = bp.get("tech_level")
@@ -6858,22 +6853,28 @@ def do_notes_delete(q):
     return {"ok": True}
 
 
-# ── Contract market — public-contract price signal ─────────────────────────
-# EVE's public contract endpoints (no auth) list every contract a player has
-# marked public in a region for the last ~30 days. For single-item contracts
-# the contract-level price is a clean per-unit ask for items the market often
-# can't price well (T2 BPCs, rigs, ships) — a price signal that feeds the
-# Industry module. The web layer here does the fetching + persistence; all the
-# analysis lives in contract_core (pure, unit-tested).
+# ── Contract market — "what to craft now" ──────────────────────────────────
+# EVE's public contract endpoints (no auth) list every outstanding public
+# contract in a region. Each USER-STARTED scan snapshots that list; contracts
+# that vanish between two scans before their expiry are inferred sales (the
+# only public evidence of what the market actually pays). contract_core holds
+# all the analysis (pure, unit-tested); this layer fetches, persists and runs
+# the scan as a job the page polls. There is deliberately no background loop:
+# the user decides when to spend the ESI calls (a first Jita scan pulls the
+# item list of ~30k contracts).
 
-CONTRACT_REGIONS = [10000042]          # The Citadel (Jita) — first region
-CONTRACT_SCAN_INTERVAL = 1800          # 30 min: ESI caches the endpoints 30 min
-CONTRACT_ITEM_FETCH_DELAY = 0.05       # polite throttle between items calls
-CONTRACT_RECENT_LIMIT = 50             # recent contracts returned to the UI
-CONTRACT_PRUNE_DAYS = 45               # ESI keeps ~30; beyond that it's gone
+CONTRACT_REGION = lp_core.JITA_REGION_ID   # The Forge: Jita is the contract hub
+CONTRACT_REGIONS = [CONTRACT_REGION]
+CONTRACT_ITEM_WORKERS = max(1, int(os.environ.get("CONTRACT_ITEM_WORKERS", "8") or 8))
+CONTRACT_CHECKPOINT_EVERY = 5000       # item fetches between partial saves
+CONTRACT_TABLE_LIMIT = 600             # types returned to the price table
+CONTRACT_WINDOWS = (7, 14, 30)
 
-_CONTRACT_LOCK = threading.Lock()      # one scan at a time (any region)
-_CONTRACT_STATE = {}                   # region_id -> last scan summary (for UI)
+_CONTRACT_LOCK = threading.Lock()      # one scan at a time
+_CONTRACT_STORE_LOCK = threading.Lock()  # guards the in-memory store cache
+_CONTRACT_STORES = {}                  # region -> store (loaded once per process)
+_CONTRACT_SIGNALS = {}                 # (region, window, updated_at, hour) -> signals
+_CONTRACT_JOB = {"status": "idle"}     # the running / last scan, for the page
 
 
 def _contract_kv(region):
@@ -6882,160 +6883,331 @@ def _contract_kv(region):
 
 
 def _contract_load(region):
-    key, path = _contract_kv(region)
-    store = _glob_kv_load(key, path, {"contracts": {}})
-    if not isinstance(store, dict):
-        store = {"contracts": {}}
-    store.setdefault("contracts", {})
-    store["region_id"] = region
-    return store
+    """The region's store, cached in memory: the Forge blob is several MB, so it
+    is read from Postgres once per process and written back after each scan."""
+    with _CONTRACT_STORE_LOCK:
+        store = _CONTRACT_STORES.get(region)
+        if store is None:
+            key, path = _contract_kv(region)
+            store = _glob_kv_load(key, path, None)
+            if not isinstance(store, dict):
+                store = {}
+            store.setdefault("contracts", {})
+            store["region_id"] = region
+            _CONTRACT_STORES[region] = store
+        return store
 
 
 def _contract_save(region, store):
     key, path = _contract_kv(region)
+    with _CONTRACT_STORE_LOCK:
+        _CONTRACT_STORES[region] = store
+        _CONTRACT_SIGNALS.clear()
     _glob_kv_save(key, path, store)
 
 
+def _contract_signals(region=CONTRACT_REGION, window_days=30):
+    """contract_core.type_signals for the region, memoised until the store
+    changes (or the hour turns, so window edges and expiries move on)."""
+    store = _contract_load(region)
+    ck = (region, window_days, store.get("updated_at"), int(time.time() // 3600))
+    sig = _CONTRACT_SIGNALS.get(ck)
+    if sig is None:
+        with _CONTRACT_STORE_LOCK:
+            sig = contract_core.type_signals(store, window_days=window_days)
+        _CONTRACT_SIGNALS[ck] = sig
+    return sig
+
+
+def contract_reference_prices():
+    """{type_id: realistic contract exit price} for the Industry planner's
+    contract sell channel. Empty (no channel) until two scans have run."""
+    try:
+        return contract_core.reference_prices(_contract_signals())
+    except Exception as e:  # noqa: BLE001
+        print(f"[contracts] reference prices failed: {type(e).__name__}: {e}",
+              file=sys.stderr)
+        return {}
+
+
 def _fetch_contract_rows(region):
-    """All public contracts in the region (paginated by ?page + X-Pages),
-    filtered to the sellable types (item_exchange, auction)."""
+    """Every public contract in the region (all pages), sellable types only.
+    Any page failure raises: a partial listing must never be mistaken for a
+    complete one, or every contract on the missing page would read as sold."""
     rows = []
     page, pages = 1, 1
     while page <= pages:
         r = SESSION.get(f"{ESI}/v1/contracts/public/{region}/",
                         params={"page": page}, headers=HEADERS, timeout=30)
+        lp_core.check_esi_rate_limit(r)
         r.raise_for_status()
         pages = int(r.headers.get("X-Pages") or 1)
         rows.extend(r.json())
+        _CONTRACT_JOB.update(phase="list", done=page, total=pages)
         page += 1
     return [c for c in rows if c.get("type") in contract_core.SELLABLE_TYPES]
 
 
 def _fetch_contract_items(cid):
-    r = SESSION.get(f"{ESI}/v1/contracts/public/items/{cid}/",
-                    headers=HEADERS, timeout=30)
-    r.raise_for_status()
-    return r.json()
-
-
-def _contract_prune(store, now_iso):
-    """Drop contracts not re-seen within CONTRACT_PRUNE_DAYS — ESI only keeps
-    ~30, so anything older is gone for good and the store stays bounded."""
-    now = contract_core._parse_ts(now_iso)
-    if now is None:
-        return 0
-    cutoff = now - datetime.timedelta(days=CONTRACT_PRUNE_DAYS)
-    contracts = store.get("contracts") or {}
-    stale = [cid for cid, obs in contracts.items()
-             if (contract_core._parse_ts(obs.get("last_seen"))
-                 or contract_core._parse_ts(obs.get("observed_at")) or now) < cutoff]
-    for cid in stale:
-        del contracts[cid]
-    return len(stale)
+    """(item, n_lines) for one contract, or None on a transient failure (the
+    next scan retries it). A contract that is already gone (204/403/404) comes
+    back as an empty, unpriceable summary so it is not asked for again."""
+    try:
+        r = SESSION.get(f"{ESI}/v1/contracts/public/items/{cid}/",
+                        headers=HEADERS, timeout=30)
+        lp_core.check_esi_rate_limit(r)
+    except (requests.RequestException, LPError) as e:
+        print(f"[contracts] items {cid}: {type(e).__name__}: {e}", file=sys.stderr)
+        return None
+    if r.status_code in (204, 403, 404):
+        return (None, 0)
+    if not r.ok:
+        return None
+    try:
+        data = r.json() or []
+    except ValueError:
+        return None
+    item, n_lines = contract_core.summarize_items(data)
+    if int(r.headers.get("X-Pages") or 1) > 1:
+        item = None            # hundreds of lines: a bundle in all but name
+    return (item, n_lines)
 
 
 def _contract_scan_region(region):
-    """One scan: list the region's public contracts, fetch items for the new
-    ones (items carry no price — they tell us WHICH item the ask is for),
-    merge into the store, prune the dead, persist. Returns a summary dict."""
+    """One user-started scan: list the region, fetch item lines for contracts
+    we haven't seen (in parallel, checkpointing so a restart keeps progress),
+    fold into the store (complete → vanished contracts become inferred sales),
+    prune, save. Returns a summary dict."""
     started = time.time()
-    store = _contract_load(region)
+    _CONTRACT_JOB.update(phase="list", done=0, total=0)
     rows = _fetch_contract_rows(region)
-    new_obs, n_items_fetched = [], 0
+    store = _contract_load(region)
+    known = store.get("contracts") or {}
+    known_before = set(known)
+    listed, todo = [], []
     for c in rows:
         obs = contract_core.normalize_contract(c, region_id=region)
-        if obs is None:
+        # Unpriced contracts (gifts, item swaps, bid-only auctions) can never
+        # be a price point: not stored, not fetched.
+        if obs is None or obs["price"] is None:
             continue
-        prev = store["contracts"].get(str(obs["contract_id"]))
-        if prev is not None and prev.get("items"):
-            obs["items"] = prev["items"]       # already fetched — skip the call
+        prev = known.get(str(obs["contract_id"]))
+        if prev is not None and not contract_core.needs_items(prev):
+            obs["item"] = contract_core.item_of(prev)
+            obs["n_lines"] = prev.get("n_lines") or len(prev.get("items") or [])
         else:
-            try:
-                obs["items"] = contract_core.normalize_items(
-                    _fetch_contract_items(obs["contract_id"]))
-                n_items_fetched += 1
-                time.sleep(CONTRACT_ITEM_FETCH_DELAY)
-            except requests.RequestException as e:
-                print(f"[contracts] items {obs['contract_id']} failed: "
-                      f"{type(e).__name__}: {e}", file=sys.stderr)
-        new_obs.append(obs)
-    store, added = contract_core.merge_observations(store, new_obs)
-    pruned = _contract_prune(store, store.get("updated_at"))
+            todo.append(obs)
+        listed.append(obs)
+    n_new = sum(1 for o in listed if str(o["contract_id"]) not in known_before)
+
+    _CONTRACT_JOB.update(phase="items", done=0, total=len(todo))
+    fetched = 0
+    pending_ck = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=CONTRACT_ITEM_WORKERS) as pool:
+        futs = {pool.submit(_fetch_contract_items, o["contract_id"]): o for o in todo}
+        for fut in concurrent.futures.as_completed(futs):
+            o = futs[fut]
+            got = fut.result()
+            if got is not None:
+                o["item"], o["n_lines"] = got
+                fetched += 1
+                pending_ck.append(o)
+            _CONTRACT_JOB["done"] = _CONTRACT_JOB.get("done", 0) + 1
+            if len(pending_ck) >= CONTRACT_CHECKPOINT_EVERY:
+                with _CONTRACT_STORE_LOCK:
+                    contract_core.merge_scan(store, pending_ck, complete=False)
+                _contract_save(region, store)
+                pending_ck = []
+
+    _CONTRACT_JOB.update(phase="save")
+    with _CONTRACT_STORE_LOCK:
+        store, stats = contract_core.merge_scan(store, listed, complete=True)
+        pruned = contract_core.prune(store)
     _contract_save(region, store)
-    info = {
+    return {
         "region_id": region,
         "contracts_seen": len(rows),
-        "new_contracts": added,
-        "items_fetched": n_items_fetched,
+        "new_contracts": n_new,
+        "gone": stats["gone"],
+        "items_fetched": fetched,
         "pruned": pruned,
         "scanned_at": store.get("updated_at"),
         "elapsed_s": round(time.time() - started, 1),
     }
-    _CONTRACT_STATE[region] = info
-    return info
 
 
-def _bg_contract_loop():
-    """Background loop: keep the public-contract price signal fresh on a 30-min
-    cadence (ESI's own cache for these endpoints is 30 min, so scanning faster
-    buys nothing)."""
-    time.sleep(90)                            # let the server settle first
-    while True:
-        for region in CONTRACT_REGIONS:
-            try:
-                with _CONTRACT_LOCK:
-                    _contract_scan_region(region)
-            except Exception as e:            # noqa: BLE001
-                print(f"[contracts] scan {region} failed: "
-                      f"{type(e).__name__}: {e}", file=sys.stderr)
-        time.sleep(CONTRACT_SCAN_INTERVAL)
-
-
-def do_contract_market(q):
-    """The Contracts tab payload: per-type price signal + recent contracts.
-    Params: region (default 10000042), window_days (default 30)."""
+def _contract_job_run(region):
     try:
-        region = int((q.get("region") or [10000042])[0])
-    except (ValueError, TypeError):
-        region = 10000042
-    try:
-        window = int((q.get("window_days") or [30])[0])
-    except (ValueError, TypeError):
-        window = 30
-    store = _contract_load(region)
-    analysis = contract_core.analyze_series(store, window_days=window)
-    recent = sorted(
-        (o for o in store.get("contracts", {}).values() if o.get("items")),
-        key=lambda o: o.get("last_seen") or "", reverse=True)[:CONTRACT_RECENT_LIMIT]
-    # Resolve type names once for the UI (bulk /universe/names/, cached).
-    name_ids = {int(t) for t in analysis.get("types", {})}
-    for o in recent:
-        for it in o.get("items") or []:
-            if it.get("type_id") is not None:
-                name_ids.add(int(it["type_id"]))
-    names = resolve_names(sorted(name_ids), SESSION, CACHE_DIR) if name_ids else {}
-    return {
-        "region_id": region,
-        "window_days": window,
-        "analysis": analysis,
-        "recent": recent,
-        "names": {str(k): v for k, v in names.items()},
-        "last_scan": _CONTRACT_STATE.get(region),
-        "regions": CONTRACT_REGIONS,
-    }
+        info = _contract_scan_region(region)
+        _CONTRACT_JOB.update(status="done", phase=None, result=info,
+                             finished_at=time.time(), error=None)
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        _CONTRACT_JOB.update(status="error", phase=None, finished_at=time.time(),
+                             error=f"{type(e).__name__}: {e}")
+    finally:
+        _CONTRACT_LOCK.release()
+
+
+def _contract_job_state():
+    j = dict(_CONTRACT_JOB)
+    j.pop("thread", None)
+    return j
 
 
 def do_contract_market_refresh(q):
-    """Manual rescan. Shares the background loop's lock, so it can never
-    double-fetch; it queues behind an in-flight scan and then runs."""
+    """Start a scan (the user's click). Returns at once; the page polls
+    /api/contract_market/status. A second click while one runs just reports
+    the running scan."""
+    if not _CONTRACT_LOCK.acquire(blocking=False):
+        return {"started": False, "job": _contract_job_state()}
+    _CONTRACT_JOB.clear()
+    _CONTRACT_JOB.update(status="running", phase="list", done=0, total=0,
+                         started_at=time.time(), region_id=CONTRACT_REGION)
+    threading.Thread(target=_contract_job_run, args=(CONTRACT_REGION,),
+                     daemon=True, name="contract-scan").start()
+    return {"started": True, "job": _contract_job_state()}
+
+
+def do_contract_market_status(q):
+    return {"job": _contract_job_state()}
+
+
+def _contract_window(q):
     try:
-        region = int((q.get("region") or [10000042])[0])
+        w = int((q.get("window_days") or [30])[0])
     except (ValueError, TypeError):
-        region = 10000042
-    if region not in CONTRACT_REGIONS:
-        raise LPError(f"region {region} is not scanned; known: {CONTRACT_REGIONS}")
-    with _CONTRACT_LOCK:
-        return _contract_scan_region(region)
+        w = 30
+    return w if w in CONTRACT_WINDOWS else 30
+
+
+_CRAFTABLE_IDS = {}                    # SDE built_at -> (product ids, blueprint ids)
+
+
+def _craftable_ids():
+    """(manufacturable product type_ids, their blueprint type_ids) from the
+    local SDE, or None when no SDE has been built yet (the contracts tab never
+    triggers that download: the Industry scan does)."""
+    if ind_core.sde_age_seconds(CACHE_DIR) is None:
+        return None
+    try:
+        conn = ind_core.connect_sde(CACHE_DIR)
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        stamp = ind_core.sde_meta(conn).get("built_at")
+        got = _CRAFTABLE_IDS.get(stamp)
+        if got is None:
+            prods, bps = set(), set()
+            for r in conn.execute("SELECT blueprint_id, product_id FROM products "
+                                  "WHERE activity_id = ?", [ind_core.ACT_MANUFACTURING]):
+                prods.add(r["product_id"])
+                bps.add(r["blueprint_id"])
+            got = _CRAFTABLE_IDS[stamp] = (prods, bps)
+        return got
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        conn.close()
+
+
+def do_contract_market(q):
+    """The price table: per-type evidence (what sold, for how much, how fast)
+    for the most-evidenced types, plus scan metadata. Limited to things a
+    player can manufacture: Jita's contract
+    feed is dominated by abyssal/mutated modules, whose rolls share one type
+    id, so their prices aren't comparable, and nobody can build them."""
+    window = _contract_window(q)
+    store = _contract_load(CONTRACT_REGION)
+    signals = _contract_signals(CONTRACT_REGION, window)
+    # Blueprint copies are left out too: a 1-run and a 10-run copy share a
+    # type id, so per-copy prices aren't comparable, and they aren't what you
+    # sell after a build.
+    signals = {k: s for k, s in signals.items() if not s["bpc"]}
+    craftable = _craftable_ids()
+    if craftable is not None:
+        prods = craftable[0]
+        signals = {k: s for k, s in signals.items() if s["type_id"] in prods}
+    ranked = sorted(signals.items(),
+                    key=lambda kv: (kv[1]["n_sold"], kv[1]["n_listed"]), reverse=True)
+    rows = []
+    for key, s in ranked[:CONTRACT_TABLE_LIMIT]:
+        rows.append({"key": key, **s})
+    ids = sorted({r["type_id"] for r in rows})
+    names = resolve_names(ids, SESSION, CACHE_DIR) if ids else {}
+    for r in rows:
+        r["name"] = names.get(r["type_id"]) or f"Type {r['type_id']}"
+    contracts = store.get("contracts") or {}
+    return {
+        "region_id": CONTRACT_REGION,
+        "window_days": window,
+        "scans": int(store.get("scans") or 0),
+        "since": store.get("since"),
+        "updated_at": store.get("updated_at"),
+        "coverage_days": contract_core.coverage_days(store, window_days=window),
+        "n_contracts": len(contracts),
+        "n_types": len(signals),
+        "n_proven": sum(1 for s in signals.values() if s["proven"]),
+        "craftable_only": craftable is not None,
+        "rows": rows,
+        "job": _contract_job_state(),
+    }
+
+
+def do_contract_market_type(q):
+    """Evidence behind one row: that type's contracts (listed / sold / expired)."""
+    key = (q.get("key") or [""])[0]
+    store = _contract_load(CONTRACT_REGION)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    out = []
+    with _CONTRACT_STORE_LOCK:
+        for o in (store.get("contracts") or {}).values():
+            it = contract_core.item_of(o)
+            if it is None or contract_core.signal_key(it["type_id"], it.get("bpc")) != key:
+                continue
+            up = contract_core.unit_price(o)
+            if up is None:
+                continue
+            out.append({"contract_id": o["contract_id"], "type": o.get("type"),
+                        "qty": it["qty"], "unit_price": up, "price": o["price"],
+                        "outcome": contract_core.outcome(o, now),
+                        "observed_at": o.get("observed_at"), "gone_at": o.get("gone_at"),
+                        "date_expired": o.get("date_expired")})
+    out.sort(key=lambda c: c.get("gone_at") or c.get("observed_at") or "", reverse=True)
+    return {"key": key, "contracts": out[:100]}
+
+
+def do_contract_opportunities(q):
+    """What to craft now: the account's last Industry scan × the contract
+    signal. ``wallet`` comes from the page (the Industry character's wallet,
+    the same figure the Industry tab's affordability filter uses)."""
+    acct = current_account()
+    if acct is None or not acct.characters:
+        return {"state": "login"}
+    scan = _load_last_scan(acct, "ind")
+    if not scan or not scan.get("rows") or scan.get("favorites_only") or scan.get("owned_only"):
+        return {"state": "no_scan"}
+    window = _contract_window(q)
+    try:
+        wallet = float((q.get("wallet") or [""])[0])
+    except (ValueError, TypeError):
+        wallet = None
+    store = _contract_load(CONTRACT_REGION)
+    signals = _contract_signals(CONTRACT_REGION, window)
+    res = contract_core.craft_opportunities(scan["rows"], signals, wallet=wallet)
+    res.update({
+        "state": "ok",
+        "wallet": wallet,
+        "window_days": window,
+        "scans": int(store.get("scans") or 0),
+        "coverage_days": contract_core.coverage_days(store, window_days=window),
+        "ind_scanned_at": scan.get("scanned_at"),
+        "ind_station": scan.get("station_name"),
+        "ind_group": scan.get("market_group"),
+        "ind_count": len(scan.get("rows") or []),
+        "reasons": contract_core.EXCLUDE_REASONS,
+    })
+    return res
 
 
 # ── HTTP handler ────────────────────────────────────────────────────────────
@@ -7073,6 +7245,9 @@ _GET_ROUTES = {
     "/api/mining/sites": do_mining_sites,
     "/api/combat/sites": do_combat_sites,
     "/api/contract_market": do_contract_market,
+    "/api/contract_market/status": do_contract_market_status,
+    "/api/contract_market/type": do_contract_market_type,
+    "/api/contract_market/opportunities": do_contract_opportunities,
     "/api/ui/pilots": do_ui_pilots,
     "/api/settings": do_settings,
     # Auth login/status/logout are handled explicitly in do_GET so they can
@@ -7600,7 +7775,6 @@ def main():
     threading.Thread(target=_bg_mining_poll_loop, daemon=True, name="mining-poll").start()
     threading.Thread(target=_bg_mining_sites_loop, daemon=True, name="mining-sites").start()
     threading.Thread(target=_bg_combat_poll_loop, daemon=True, name="combat-poll").start()
-    threading.Thread(target=_bg_contract_loop, daemon=True, name="contracts").start()
     print(f"EVE Market Tools running at {url}", file=sys.stderr)
     print("Press Ctrl+C to stop.", file=sys.stderr)
     if not args.no_browser:

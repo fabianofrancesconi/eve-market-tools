@@ -3551,48 +3551,75 @@
     font-size:11.5px; color:var(--dim); white-space:nowrap;
     overflow:hidden; text-overflow:ellipsis; max-width:46%;
   }
-  .contract-recent { padding:0 18px 18px; }
-  .ct-recent-head { font-size:12px; text-transform:uppercase; letter-spacing:.8px; color:var(--dim); font-weight:700; margin:14px 0 6px; }
-  .ct-clear-hint { text-transform:none; letter-spacing:0; color:var(--dim2); font-weight:400; }
-  .ct-recent-row {
-    display:flex; gap:12px; align-items:baseline;
-    background:var(--panel); border:1px solid var(--line); border-radius:6px;
-    padding:6px 10px; margin-bottom:4px; font-size:12.5px;
-  }
-  .ct-r-name { color:var(--fg); font-weight:600; min-width:0; }
-  .ct-bpc { font-size:10px; color:var(--cyan); border:1px solid var(--line2); border-radius:3px; padding:0 4px; margin-left:4px; vertical-align:1px; }
-  .ct-r-price { color:var(--green2); font-weight:700; font-variant-numeric:tabular-nums; }
-  .ct-r-kind { font-size:10px; text-transform:uppercase; letter-spacing:.6px; padding:1px 6px; border-radius:3px; border:1px solid var(--line2); color:var(--dim); }
-  .ct-buyout { color:var(--cyan); }
-  .ct-auction { color:var(--violet); }
-  .ct-r-meta { margin-left:auto; color:var(--dim); font-size:11.5px; white-space:nowrap; }
-  #contract-tbl tr.ct-row-focus { background:rgba(79,195,247,.08); }
-  #contract-tbl td.ct-focused { color:var(--cyan); }
+  .ct-market { font-size:13px; color:var(--fg); font-weight:600; padding:5px 0; display:inline-block; }
 
-  /* ── Contract craft strip: "Best to craft now" ── */
-  .contract-craft-strip { padding:0 18px 12px; }
-  .ct-craft-head { display:flex; align-items:baseline; gap:10px; margin-bottom:8px; flex-wrap:wrap; }
-  .ct-craft-title { font-size:13px; font-weight:700; color:var(--fg); }
-  .ct-craft-sub { font-size:11px; color:var(--dim); }
-  .ct-craft-empty { font-size:12.5px; color:var(--dim); padding:8px 0; }
-  .ct-craft-empty b { color:var(--cyan); }
-  .ct-craft-list { display:flex; flex-direction:column; gap:4px; }
-  .ct-craft-item {
-    display:flex; gap:10px; align-items:baseline; flex-wrap:wrap;
-    background:var(--panel); border:1px solid var(--line); border-radius:6px;
-    padding:7px 10px; font-size:12.5px;
+  /* Scan progress (non-blocking: the page stays usable underneath). */
+  .ct-scanbox { margin:12px 18px 0; padding:10px 14px; border:1px solid var(--line2);
+    border-radius:6px; background:var(--panel); }
+  .ct-scan-steps { display:flex; gap:18px; flex-wrap:wrap; font-size:12.5px; }
+  .ct-step { color:var(--dim2); }
+  .ct-step.on { color:var(--cyan); font-weight:600; }
+  .ct-step.ok { color:var(--green2); }
+  .ct-step.err { color:var(--red); }
+  .ct-scan-msg { font-size:11.5px; color:var(--dim); margin-top:6px; min-height:14px; }
+  .ct-scanbox .prog-track { margin-top:6px; }
+
+  /* What to craft now */
+  .ct-craft { padding:14px 18px 6px; }
+  .ct-craft-head { display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; margin-bottom:4px; }
+  .ct-craft-title { font-size:16px; font-weight:700; color:var(--fg); }
+  .ct-craft-sub { font-size:12px; color:var(--dim); }
+  .ct-craft-sub b { color:var(--fg); font-weight:600; }
+  .ct-warn { font-size:11.5px; color:var(--yellow); border:1px solid rgba(240,192,64,.35);
+    border-radius:3px; padding:1px 7px; }
+  .ct-empty { font-size:13px; color:var(--dim); padding:14px 16px; margin:8px 0;
+    border:1px dashed var(--line2); border-radius:6px; line-height:1.55; }
+  .ct-empty b { color:var(--fg); }
+  .ct-opps { display:flex; flex-direction:column; gap:6px; margin-top:10px; }
+  .ct-opp {
+    display:grid; align-items:center; gap:14px;
+    grid-template-columns: minmax(180px,1.5fr) minmax(130px,1fr) minmax(130px,1fr) minmax(130px,1fr) minmax(110px,.9fr) minmax(140px,1.1fr) auto;
+    background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:9px 12px;
   }
-  .ct-craft-name { color:var(--fg); font-weight:600; min-width:0; }
-  .ct-craft-ask { color:var(--green2); font-weight:600; font-variant-numeric:tabular-nums; }
-  .ct-craft-trend { font-size:11px; padding:1px 6px; border-radius:3px; border:1px solid var(--line2); color:var(--dim); }
-  .ct-craft-trend.pos { color:var(--green2); border-color:rgba(105,240,174,.3); }
-  .ct-craft-trend.neg { color:var(--red); border-color:rgba(255,107,107,.3); }
-  .ct-craft-margin { font-weight:700; font-variant-numeric:tabular-nums; }
-  .ct-craft-margin.pos { color:var(--green2); }
-  .ct-craft-cost { color:var(--dim); font-size:11.5px; font-variant-numeric:tabular-nums; }
-  .ct-craft-go {
-    margin-left:auto; font-size:11.5px; font-weight:600;
-    color:var(--cyan); background:transparent; border:1px solid var(--line2);
-    border-radius:4px; padding:2px 8px; cursor:pointer; white-space:nowrap;
+  .ct-opp:hover { border-color:var(--line2); }
+  .ct-opp .lbl { display:block; font-size:10px; text-transform:uppercase; letter-spacing:.7px; color:var(--dim2); margin-bottom:2px; }
+  .ct-opp .big { font-size:14px; font-weight:700; font-variant-numeric:tabular-nums; }
+  .ct-opp .sub { display:block; font-size:11.5px; color:var(--dim); font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .ct-opp-name { font-size:14px; font-weight:600; color:var(--fg); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .ct-badge { font-size:10px; border:1px solid var(--line2); border-radius:3px; padding:0 5px; margin-left:6px; color:var(--dim); vertical-align:1px; font-weight:600; }
+  .ct-badge.t2 { color:var(--violet); border-color:rgba(176,133,245,.4); }
+  .ct-badge.buy { color:var(--yellow); border-color:rgba(240,192,64,.35); }
+  .ct-pos { color:var(--green2); }
+  .ct-neg { color:var(--red); }
+  .ct-trend { display:flex; align-items:center; gap:6px; font-size:11.5px; color:var(--dim); }
+  .ct-trend.up { color:var(--green2); } .ct-trend.down { color:var(--red); }
+  .ct-opp-note { grid-column:1 / -1; font-size:11.5px; color:var(--dim); margin-top:-6px; }
+  .ct-opp-note b { color:var(--cyan); font-weight:600; }
+  .ct-go {
+    font-size:12px; font-weight:600; color:var(--cyan); background:transparent;
+    border:1px solid var(--line2); border-radius:4px; padding:4px 10px; cursor:pointer; white-space:nowrap;
   }
-  .ct-craft-go:hover { background:rgba(79,195,247,.1); border-color:var(--cyan); }
+  .ct-go:hover { background:rgba(79,195,247,.1); border-color:var(--cyan); }
+  .ct-tier { font-size:12px; text-transform:uppercase; letter-spacing:.8px; color:var(--dim); font-weight:700; margin:16px 0 2px; }
+  .ct-tier-sub { font-size:12px; color:var(--dim2); margin-bottom:4px; }
+  .ct-opps.unproven .ct-opp { background:transparent; border-style:dashed; }
+  .ct-excluded { font-size:12px; color:var(--dim); margin:12px 0 4px; line-height:1.6; }
+  .ct-excluded b { color:var(--fg); font-weight:600; }
+
+  /* Evidence: price table + the contracts behind a row */
+  .ct-section-head { display:flex; align-items:baseline; gap:12px; padding:18px 18px 8px; flex-wrap:wrap; }
+  .ct-section-title { font-size:13px; text-transform:uppercase; letter-spacing:.8px; color:var(--dim); font-weight:700; }
+  .ct-section-sub { font-size:12px; color:var(--dim2); }
+  .ct-filter { margin-left:auto; width:170px; }
+  .ct-bpc { font-size:10px; color:var(--cyan); border:1px solid var(--line2); border-radius:3px; padding:0 4px; margin-left:4px; vertical-align:1px; }
+  #contract-tbl tr.ct-row-focus { background:rgba(79,195,247,.08); }
+  #contract-tbl tr.ct-row-focus td:first-child { color:var(--cyan); }
+  .ct-evidence { padding:0 18px 18px; }
+  .ct-ev-head { font-size:12px; text-transform:uppercase; letter-spacing:.8px; color:var(--dim); font-weight:700; margin:14px 0 6px; }
+  .ct-ev-row { display:flex; gap:14px; align-items:baseline; padding:5px 10px; border-bottom:1px solid var(--line); font-size:12.5px; font-variant-numeric:tabular-nums; }
+  .ct-ev-out { font-size:10px; text-transform:uppercase; letter-spacing:.6px; padding:1px 6px; border-radius:3px; border:1px solid var(--line2); min-width:54px; text-align:center; }
+  .ct-ev-out.sold { color:var(--green2); border-color:rgba(102,187,106,.4); }
+  .ct-ev-out.listed { color:var(--cyan); }
+  .ct-ev-out.expired { color:var(--dim2); }
+  .ct-ev-price { color:var(--fg); font-weight:600; min-width:120px; }
+  .ct-ev-meta { color:var(--dim); margin-left:auto; }

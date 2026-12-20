@@ -12,7 +12,7 @@ Three apps in one local server:
     python lp-web.py            # opens http://localhost:8765
     python lp-web.py --port 9000 --no-browser
 """
-__version__ = "1.173.8"
+__version__ = "1.173.9"
 
 import argparse
 import base64
@@ -6722,6 +6722,16 @@ def do_ind_detail(q):
         if _sig else None)
     detail["contract_asks"] = (_open_contract_asks(pid)
                                if _sig and _sig.get("n_listed") else [])
+    # Buy-side contracts: somebody is *asking* for this product. Display-only
+    # (a bid is not a sale); absent when no buy contract is still listed.
+    try:
+        _bids = _buy_contract_bids(pid)
+    except Exception as e:  # noqa: BLE001
+        print(f"[ind] buy contract bids for {pid} failed: {type(e).__name__}: {e}",
+              file=sys.stderr)
+        _bids = None
+    if _bids:
+        detail["buy_bids"] = _bids
     detail["ask_live"] = live_ask if ask_cap is not None else None
     detail["ask_capped"] = ask_cap is not None
     detail["product"]["tech_level"] = bp.get("tech_level")
@@ -6957,6 +6967,21 @@ def _open_contract_asks(type_id, limit=5):
     return out[:limit]
 
 
+def _buy_contract_bids(type_id, limit=5):
+    """Still-listed pure buy contracts asking for one type (items, not BPCs),
+    highest bid first. Display-only: a bid is not a sale, so this feeds no
+    profit maths and needs no proven sale to show. ``None`` when there are
+    no bids, so the caller can omit the field entirely."""
+    store = _contract_load(CONTRACT_REGION)
+    with _CONTRACT_STORE_LOCK:
+        got = contract_core.buy_bids(store, limit=limit).get(
+            contract_core.signal_key(type_id))
+    if not got:
+        return None
+    return {"n_bids": got["n_bids"], "best_bid": got["best_bid"],
+            "total_qty": got["total_qty"], "bids": got["bids"]}
+
+
 def contract_reference_prices():
     """{type_id: realistic contract exit price} for the Industry planner's
     contract sell channel. Empty (no channel) until two scans have run."""
@@ -6987,9 +7012,14 @@ def _fetch_contract_rows(region):
 
 
 def _fetch_contract_items(cid):
-    """(item, n_lines) for one contract, or None on a transient failure (the
-    next scan retries it). A contract that is already gone (204/403/404) comes
-    back as an empty, unpriceable summary so it is not asked for again."""
+    """(item, buy_item, n_lines, checked) for one contract, or None on a
+    transient failure (the next scan retries it). A contract that is already
+    gone (204/403/404) comes back as an empty, unpriceable summary so it is
+    not asked for again. Pure buy contracts (every line
+    ``is_included: false``) carry their wanted type in ``buy_item`` only —
+    never ``item`` — so no sell-side consumer can mistake a bid for an
+    offer. ``checked`` marks that the buy side was examined, so records
+    stored before buy capture existed get one re-fetch and then settle."""
     try:
         r = SESSION.get(f"{ESI}/v1/contracts/public/items/{cid}/",
                         headers=HEADERS, timeout=30)
@@ -6998,7 +7028,7 @@ def _fetch_contract_items(cid):
         print(f"[contracts] items {cid}: {type(e).__name__}: {e}", file=sys.stderr)
         return None
     if r.status_code in (204, 403, 404):
-        return (None, 0)
+        return (None, None, 0, True)
     if not r.ok:
         return None
     try:
@@ -7006,9 +7036,10 @@ def _fetch_contract_items(cid):
     except ValueError:
         return None
     item, n_lines = contract_core.summarize_items(data)
+    buy_item, _ = contract_core.summarize_buy_items(data)
     if int(r.headers.get("X-Pages") or 1) > 1:
-        item = None            # hundreds of lines: a bundle in all but name
-    return (item, n_lines)
+        item = buy_item = None  # hundreds of lines: a bundle in all but name
+    return (item, buy_item, n_lines, True)
 
 
 def _contract_scan_region(region):
@@ -7032,7 +7063,9 @@ def _contract_scan_region(region):
         prev = known.get(str(obs["contract_id"]))
         if prev is not None and not contract_core.needs_items(prev):
             obs["item"] = contract_core.item_of(prev)
+            obs["buy_item"] = contract_core.buy_item_of(prev)
             obs["n_lines"] = prev.get("n_lines") or len(prev.get("items") or [])
+            obs["buy_item_checked"] = True
         else:
             todo.append(obs)
         listed.append(obs)
@@ -7047,7 +7080,7 @@ def _contract_scan_region(region):
             o = futs[fut]
             got = fut.result()
             if got is not None:
-                o["item"], o["n_lines"] = got
+                o["item"], o["buy_item"], o["n_lines"], o["buy_item_checked"] = got
                 fetched += 1
                 pending_ck.append(o)
             _CONTRACT_JOB["done"] = _CONTRACT_JOB.get("done", 0) + 1

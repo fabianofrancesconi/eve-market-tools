@@ -176,7 +176,9 @@ def normalize_contract(c, region_id=None):
         "date_issued": c.get("date_issued"),
         "date_expired": c.get("date_expired"),
         "item": None,
+        "buy_item": None,
         "n_lines": None,
+        "buy_item_checked": False,
     }
 
 
@@ -217,6 +219,43 @@ def summarize_items(items):
     return {"type_id": tid, "qty": qty, "bpc": False}, n_lines
 
 
+def summarize_buy_items(items):
+    """Raw ESI contract-items rows → ``(buy_item, n_lines)`` for a pure *buy*
+    contract: every line is requested from the buyer (``is_included: false``)
+    and all lines are the same type with the same blueprint-copy flag.
+
+    This is the mirror of :func:`summarize_items` for the issuer asking *for*
+    an item instead of offering one. Mixed contracts (some lines included,
+    some requested — an exchange) and bundles return ``None``: the price
+    can't be attributed to a single wanted item. ``buy_item`` is kept in a
+    field separate from ``item`` so every sell-side consumer (``item_of``,
+    ``unit_price``, ``type_signals``, ``reference_prices``) ignores it by
+    construction — a buy contract is a bid, never a sale."""
+    items = [it for it in (items or []) if it.get("type_id") is not None]
+    n_lines = len(items)
+    if not items or any(it.get("is_included") is not False for it in items):
+        return None, n_lines
+    tid = items[0]["type_id"]
+    bpc = bool(items[0].get("is_blueprint_copy"))
+    qty = 0.0
+    for it in items:
+        if it["type_id"] != tid or bool(it.get("is_blueprint_copy")) != bpc:
+            return None, n_lines
+        qty += float(it.get("quantity") or 0.0)
+    if bpc:
+        qty = float(n_lines)
+        out = {"type_id": tid, "qty": qty, "bpc": True}
+        runs = [it.get("runs") for it in items]
+        if all(isinstance(r, (int, float)) and r > 0 for r in runs):
+            out["runs"] = int(sum(runs))
+        out["me"] = min(int(it.get("material_efficiency") or 0) for it in items)
+        out["te"] = min(int(it.get("time_efficiency") or 0) for it in items)
+        return out, n_lines
+    if qty <= 0:
+        return None, n_lines
+    return {"type_id": tid, "qty": qty, "bpc": False}, n_lines
+
+
 def item_of(obs):
     """The single-type item of an observation (``None`` for bundles/unknown).
     Reads the legacy ``items`` list shape too."""
@@ -242,11 +281,31 @@ def unit_price(obs):
     return obs["price"] / it["qty"]
 
 
+def buy_item_of(obs):
+    """The single type a pure buy contract is asking for (``None`` for
+    sell contracts, exchanges, bundles and unknown lines). Deliberately
+    separate from :func:`item_of`: a wanted item is not an offer."""
+    return obs.get("buy_item")
+
+
+def buy_unit_price(obs):
+    """Per-unit bid of a pure buy contract, or ``None``."""
+    it = buy_item_of(obs)
+    if it is None or obs.get("price") is None or not it.get("qty"):
+        return None
+    return obs["price"] / it["qty"]
+
+
 # ── folding scans into the store ─────────────────────────────────────────────
 
 def needs_items(obs):
-    """True until we've fetched this contract's item lines once."""
-    return obs.get("n_lines") is None and not obs.get("items")
+    """True until we've fetched this contract's item lines once — and until
+    its buy side has been checked. Records stored before buy capture existed
+    have ``n_lines`` but no ``buy_item_checked`` flag, so they are re-fetched
+    exactly once to see whether they are bids; after that the flag (not the
+    mere presence of ``n_lines``) is what keeps them out of the fetch queue."""
+    return (obs.get("n_lines") is None and not obs.get("items")) \
+        or not obs.get("buy_item_checked")
 
 
 def merge_scan(store, listed, now_iso=None, complete=True):
@@ -286,7 +345,9 @@ def merge_scan(store, listed, now_iso=None, complete=True):
                 prev[f] = obs[f]
         if needs_items(prev) and not needs_items(obs):
             prev["item"] = obs.get("item")
+            prev["buy_item"] = obs.get("buy_item")
             prev["n_lines"] = obs.get("n_lines")
+            prev["buy_item_checked"] = True
             prev.pop("items", None)
     gone = 0
     if complete:
@@ -567,6 +628,39 @@ def reference_prices(signals):
     observed sale are not an exit."""
     return {s["type_id"]: s["exit_price"] for s in signals.values()
             if not s["bpc"] and s["proven"] and s["exit_price"]}
+
+
+def buy_bids(store, now=None, limit=5):
+    """Still-listed pure buy contracts per type, highest bid first.
+
+    Returns ``{signal_key: {...}}`` with ``type_id``/``bpc``, ``n_bids``,
+    ``best_bid`` (highest per-unit bid), ``total_qty`` and ``bids`` — the
+    top ``limit`` still-listed buys, each ``{contract_id, qty, unit_price,
+    price, date_expired, observed_at}``. Display-only: a bid is not a sale,
+    so this never feeds ``type_signals`` or ``reference_prices`` and needs
+    no proven sale to show."""
+    now = _parse_ts(now) or _now()
+    acc = {}
+    for obs in (store.get("contracts") or {}).values():
+        it = buy_item_of(obs)
+        up = buy_unit_price(obs)
+        if it is None or up is None or outcome(obs, now) != "listed":
+            continue
+        key = signal_key(it["type_id"], it.get("bpc"))
+        a = acc.setdefault(key, {"type_id": it["type_id"], "bpc": bool(it.get("bpc")),
+                                 "bids": [], "total_qty": 0.0})
+        a["bids"].append({"contract_id": obs.get("contract_id"), "qty": it["qty"],
+                          "unit_price": up, "price": obs["price"],
+                          "date_expired": obs.get("date_expired"),
+                          "observed_at": obs.get("observed_at")})
+        a["total_qty"] += it["qty"]
+    out = {}
+    for key, a in acc.items():
+        bids = sorted(a["bids"], key=lambda b: b["unit_price"], reverse=True)
+        out[key] = {"type_id": a["type_id"], "bpc": a["bpc"],
+                    "n_bids": len(bids), "best_bid": bids[0]["unit_price"],
+                    "total_qty": a["total_qty"], "bids": bids[:limit]}
+    return out
 
 
 # ── crafting opportunities ───────────────────────────────────────────────────

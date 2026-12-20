@@ -679,3 +679,40 @@ assert.equal(r.contractPrice, null);
         assert "Sell via contracts" in fn
         assert "contractProfit!=null" in fn
         assert "_contractRevenue(qty, cPrice, cLot)" in fn
+
+
+class TestBuyBidsSurfacing:
+    """Buy-side contracts (somebody asking *for* the product) show up in the
+    tracker as a display-only note — a bid is not a sale, so it never enters
+    profit maths or counts as an exit."""
+
+    def test_live_fetch_keeps_buy_bids(self):
+        assert "buy_bids:fresh.buy_bids" in _sim_fn("_fetchDeciderLive")
+
+    def test_shell_has_a_note_slot(self):
+        shell = _sim_fn("_insightShell")
+        assert "note" in shell.split("{")[1]  # destructured parameter
+        assert 'ind-ins-note' in shell
+
+    def test_buy_bids_note_is_display_only(self):
+        note = _sim_fn("_buyBidsNote")
+        assert "st.live.buy_bids" in note
+        assert "best_bid" in note and "A bid is not a sale" in note
+        code = "\n".join(ln for ln in note.splitlines()
+                         if not ln.strip().startswith("//"))
+        # No profit maths: no exit/profit variables, no revenue computation.
+        for token in ("profitC", "profitL", "listProfit", "instProfit",
+                      "contractRevenue", "revenue"):
+            assert token not in code
+
+    def test_note_rendered_in_planned_built_and_listed(self):
+        fn = _sim_fn("_insightInner")
+        assert fn.count("note:_buyBidsNote(b)") >= 6  # planned×2, built×3, listed×2, ready×1
+        for stage in ('stage==="planned"', 'stage==="built"',
+                      'stage==="listed"', 'stage==="building"'):
+            assert stage in fn
+
+    def test_ready_outlook_carries_the_note(self):
+        fn = _sim_fn("_insightInner")
+        ready = fn[fn.index('stage==="building"'):fn.index('stage==="built"')]
+        assert "note:_buyBidsNote(b)" in ready

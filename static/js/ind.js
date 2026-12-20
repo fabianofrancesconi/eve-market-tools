@@ -1460,6 +1460,23 @@ function renderIndDetail(d, container){
           +rows
           +`<div class="ind-asks-note">Asks, not sales — nobody has bought these yet, so they may expire unsold. They are <b>not</b> used as a sell price unless a sale is proven${d.contract_price!=null?" (see ③ Contract above)":" — none yet"}.</div></div>`;
       })()}
+      ${(()=>{
+        // Buy contracts asking for this item: somebody is *offering* to buy.
+        // Bids, not sales — shown for awareness only, never a sell price.
+        const bb=d.buy_bids;
+        if(!bb||!(bb.bids||[]).length) return "";
+        const rows=bb.bids.map(a=>{
+          const ms=a.date_expired?new Date(a.date_expired).getTime()-Date.now():null;
+          const when=ms==null?"":(ms>0?`expires in ${fmtDur(ms/1000)}`:"expired");
+          return `<div class="ind-ask-row"><span class="ind-ask-price">${isk(a.unit_price)}<em>/unit bid</em></span>`
+            +`<span>${fmtNum(a.qty)}×</span><span class="num">${isk(a.price)} total</span>`
+            +`<span class="ind-ask-meta">${when}</span></div>`;
+        }).join("");
+        return `<div class="ind-asks ind-bids"><div class="ind-asks-head">Buy contracts asking for this item`
+          +`<span>${fmtNum(bb.n_bids)} contract${bb.n_bids>1?"s":""} · best bid ${isk(bb.best_bid)} · ${fmtNum(bb.total_qty)} units wanted</span></div>`
+          +rows
+          +`<div class="ind-asks-note">Bids, not sales — nobody has sold to these yet, so they may expire unfilled. They are <b>not</b> used as a sell price and do not change the profit above.</div></div>`;
+      })()}
       <div class="ind-d-stats">
       <div class="ind-sell-rail">
         ${minPriceList!=null?`<span class="ind-rail-cell"><i>Break-even</i><b>${isk(minPriceList)}</b><em>/unit to list</em></span>`:""}
@@ -2910,7 +2927,7 @@ function _beWarn(ctx, price, lead){
     +(n>1?`, ${fmtISK(per*n)} on the ${n.toLocaleString()} left.`:".");
 }
 // The shared shell every stage fills — the single source of the insight layout.
-function _insightShell({eyebrow, title, titleCls, sub, outlook, warn, bar, stats, actions}){
+function _insightShell({eyebrow, title, titleCls, sub, outlook, warn, note, bar, stats, actions}){
   const stat=x=>`<div class="ind-ins-stat"${x.tip?` title="${String(x.tip).replace(/"/g,"&quot;")}"`:""}>
       <span class="ind-ins-k">${x.k}</span><span class="ind-ins-v ${x.cls||""}">${x.v}</span></div>`;
   const list=(stats||[]).filter(Boolean);
@@ -2922,8 +2939,22 @@ function _insightShell({eyebrow, title, titleCls, sub, outlook, warn, bar, stats
     ${sub?`<div class="ind-ins-sub">${sub}</div>`:""}
     ${outlook?`<div class="ind-ins-sub ind-ins-outlook">${outlook}</div>`:""}
     ${warn?`<div class="ind-ins-warn">⚠ ${warn}</div>`:""}
+    ${note?`<div class="ind-ins-note">${note}</div>`:""}
     ${bar!=null?`<div class="ind-ins-bar"><i style="width:${Math.max(0,Math.min(100,bar)).toFixed(1)}%"></i></div>`:""}
     ${list.length?`<div class="ind-ins-stats">${list.map(stat).join("")}</div>`:""}`;
+}
+// Buy-side contracts asking for this build's product, from the live decider
+// cache (do_ind_detail's buy_bids). Display-only: a bid is not a sale, so it
+// never feeds profit maths or counts as an exit — it only says someone is
+// waiting to buy. Empty until a live quote lands (or when none are listed).
+function _buyBidsNote(b){
+  const st=_deciderState(b);
+  const bb=st&&st.live&&st.live.buy_bids;
+  if(!bb||!(bb.bids||[]).length||bb.best_bid==null) return "";
+  const qty=Math.round(bb.total_qty||0);
+  return `📥 Buy contract${bb.n_bids>1?"s":""}: someone is offering <b>${fmtISKFull(bb.best_bid)}/unit</b>`
+    +` for ${qty.toLocaleString()} units (${bb.n_bids} contract${bb.n_bids>1?"s":""}).`
+    +` A bid is not a sale and doesn't change the profit above — accept it in EVE if you want a faster exit.`;
 }
 function _insightInner(b, stage, close){
   const isk=v=>v==null?"—":fmtISK(v);
@@ -2960,11 +2991,11 @@ function _insightInner(b, stage, close){
       const cn=close.runs;
       return _insightShell({eyebrow:"Next step", title:`A ${cn.toLocaleString()}× job is already running`,
         sub:`No exact ${n.toLocaleString()}× job, but this blueprint is in production${close.character_name?" on "+_indEsc(close.character_name):""}. Link it to re-base this build onto ${cn.toLocaleString()} run${cn===1?"":"s"}.`,
-        warn:planWarn, stats, actions:`<button class="ind-build-linkclose" data-job="${close.job_id}" data-runs="${cn}" title="Link this build to that job and re-base it onto ${cn.toLocaleString()} run(s)">Link to ${cn.toLocaleString()}× job</button>`});
+        warn:planWarn, note:_buyBidsNote(b), stats, actions:`<button class="ind-build-linkclose" data-job="${close.job_id}" data-runs="${cn}" title="Link this build to that job and re-base it onto ${cn.toLocaleString()} run(s)">Link to ${cn.toLocaleString()}× job</button>`});
     }
     return _insightShell({eyebrow:"Next step", title:`Start ${n.toLocaleString()} run${n===1?"":"s"} in EVE`,
       sub:AUTH.loggedIn?"It links to this build automatically once the job appears.":"Log in with EVE to link the job automatically.",
-      warn:planWarn, stats});
+      warn:planWarn, note:_buyBidsNote(b), stats});
   }
 
   if(stage==="building"){
@@ -2996,7 +3027,7 @@ function _insightInner(b, stage, close){
     if(ready){
       const o=_readyOutlook(b);
       return _insightShell({eyebrow:"In production", title, titleCls:"pos",
-        sub:meta||"Manufacturing job finished.", outlook:o.text, warn:o.warn||warn, bar:100,
+        sub:meta||"Manufacturing job finished.", outlook:o.text, warn:o.warn||warn, note:_buyBidsNote(b), bar:100,
         stats:o.stats.concat([drift]), actions:o.actions});
     }
     return _insightShell({eyebrow:"In production", title, titleCls:ready?"pos":"live",
@@ -3036,15 +3067,15 @@ function _insightInner(b, stage, close){
       ? `Dumping is under break-even (${full(eveSnapUp(r.be.instant))} after tax) — it loses ${isk(-r.instProfit)} on the batch.`:"";
     if(r.dump && r.price==null) return _insightShell({eyebrow:"Ready to sell", title:"No sell orders to list against", titleCls:"warn",
       sub:`Nobody's listing this right now — buy orders pay ${full(r.bid)}/unit for the whole batch.`,
-      warn:dumpWarn, stats, actions:copyBtn(r.bid, "Copy bid")});
+      warn:dumpWarn, note:_buyBidsNote(b), stats, actions:copyBtn(r.bid, "Copy bid")});
     if(r.dump) return _insightShell({eyebrow:"Ready to sell", title:"Dump into buy orders", titleCls:"warn",
       sub:`Buy orders pay ${full(r.bid)}/unit — at least what a listing at ${full(r.price)} would net after the broker fee.`,
-      warn:dumpWarn, stats, actions:copyBtn(r.bid, "Copy bid")});
+      warn:dumpWarn, note:_buyBidsNote(b), stats, actions:copyBtn(r.bid, "Copy bid")});
     const listWarn=(r.price!=null && r.be.list!=null && r.price<r.be.list-0.005)
       ? _beWarn(r.ctx, r.price, "The market is under your break-even"):"";
     return _insightShell({eyebrow:"Ready to sell", title:`List at ${full(r.price)}`,
       sub:(r.bestAsk!=null?"Just under the current best ask":"At your planned ask — no live quote")+driftTxt+".",
-      warn:listWarn, stats, actions:copyBtn(r.price)});
+      warn:listWarn, note:_buyBidsNote(b), stats, actions:copyBtn(r.price)});
   }
 
   if(stage==="listed"){
@@ -3076,7 +3107,7 @@ function _insightInner(b, stage, close){
       return _insightShell({eyebrow:"On the market", title:loading?"Reading the market…":"Selling",
         sub:loading?"Checking your place in the queue and recent demand."
           :`${rz.units.toLocaleString()} of ${target.toLocaleString()} sold — sales accrue from your wallet automatically.`,
-        warn, bar, stats});
+        warn, note:_buyBidsNote(b), bar, stats});
     }
     const v=lr.v, rp=lr.reprice||{};
     const units=x=>x==null?"?":`~${Math.round(x).toLocaleString()}`;
@@ -3123,7 +3154,7 @@ function _insightInner(b, stage, close){
     }
     // A "good" hold isn't good while every sale loses money — tone it down.
     const titleCls=(under && v.recCls==="good")?"warn":v.recCls;
-    return _insightShell({eyebrow:"On the market", title:v.rec, titleCls, sub, warn, bar, stats, actions});
+    return _insightShell({eyebrow:"On the market", title:v.rec, titleCls, sub, warn, note:_buyBidsNote(b), bar, stats, actions});
   }
 
   if(stage==="stopped"){
@@ -3521,7 +3552,7 @@ function _fetchDeciderLive(b, quiet){
     // buy_book comes along so "Dump now" can honour each buy order's min_volume:
     // a 60k-min buyer can't take a 4.2k batch, so its bid mustn't set the dump
     // price/profit. The decider gates against it in _updateBuildDecider.
-    st.live=ok?{ask:fresh.ask, bid:fresh.bid, buy_book:fresh.buy_book, contract_price:fresh.contract_price, contract_signal:fresh.contract_signal}:null;
+    st.live=ok?{ask:fresh.ask, bid:fresh.bid, buy_book:fresh.buy_book, contract_price:fresh.contract_price, contract_signal:fresh.contract_signal, buy_bids:fresh.buy_bids}:null;
     st.liveState="done";
     _renderDeciderDrift(b); _deciderRepaintBody(b); _renderBuildWatch(b); _renderTileFlag(b); _renderInsight(b);
   }).catch(()=>{ const st=IND.decider[b.id]; if(!st) return;

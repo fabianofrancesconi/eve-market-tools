@@ -370,3 +370,69 @@ class TestOpenContractAsks:
         block = js[js.index('<div class="ind-asks">'):]
         block = block[:block.index('</div></div>`;')]
         assert "profit" not in block.lower() and "contractRevenue" not in block
+
+
+def _buy_rec(cid, price, qty=1, type_id=34, gone_at=None,
+             expired="2099-01-01T00:00:00Z"):
+    return {"contract_id": cid, "price": price, "date_expired": expired,
+            "gone_at": gone_at, "observed_at": "2026-12-20T00:00:00Z",
+            "buy_item": {"type_id": type_id, "qty": qty, "bpc": False}}
+
+
+class TestBuyContractBids:
+    """_buy_contract_bids: still-listed pure buy contracts asking for one
+    type, highest bid first — display-only, never a sell price."""
+
+    def _bids(self, monkeypatch, recs, type_id=34, limit=5):
+        monkeypatch.setattr(lp_web, "_contract_load",
+                            lambda region: {"contracts": {str(r["contract_id"]): r
+                                                          for r in recs}})
+        return lp_web._buy_contract_bids(type_id, limit=limit)
+
+    def test_highest_first_with_aggregates(self, monkeypatch):
+        got = self._bids(monkeypatch, [_buy_rec(1, 1800.0, qty=2),
+                                       _buy_rec(2, 100.0), _buy_rec(3, 500.0)])
+        assert got["n_bids"] == 3 and got["best_bid"] == 900.0
+        assert got["total_qty"] == 4
+        assert [b["contract_id"] for b in got["bids"]] == [1, 3, 2]
+        assert got["bids"][0]["unit_price"] == 900.0
+
+    def test_unit_price_divides_by_qty(self, monkeypatch):
+        got = self._bids(monkeypatch, [_buy_rec(1, 500.0, qty=5)])
+        assert got["bids"][0]["unit_price"] == 100.0
+
+    def test_gone_expired_other_types_and_sells_excluded(self, monkeypatch):
+        recs = [_buy_rec(1, 100.0, gone_at="2026-12-19T00:00:00Z"),  # gone
+                _buy_rec(2, 100.0, expired="2020-01-01T00:00:00Z"),  # expired
+                _buy_rec(3, 100.0, type_id=35),                      # other type
+                _rec(4, 9999.0),                                     # a sell offer
+                _buy_rec(5, 700.0)]                                  # the only bid
+        got = self._bids(monkeypatch, recs)
+        assert [b["contract_id"] for b in got["bids"]] == [5]
+
+    def test_no_bids_is_none(self, monkeypatch):
+        assert self._bids(monkeypatch, []) is None
+        assert self._bids(monkeypatch, [_buy_rec(1, 100.0)], type_id=35) is None
+        assert self._bids(monkeypatch, [_rec(1, 100.0)]) is None
+
+    def test_fetch_returns_buy_item_separately_from_item(self):
+        src = (_ROOT / "lp-web.py").read_text(encoding="utf-8")
+        assert "buy_item, _ = contract_core.summarize_buy_items(data)" in src
+        assert 'o["item"], o["buy_item"], o["n_lines"], o["buy_item_checked"] = got' in src
+        assert 'obs["buy_item"] = contract_core.buy_item_of(prev)' in src
+
+    def test_detail_payload_carries_buy_bids(self):
+        src = (_ROOT / "lp-web.py").read_text(encoding="utf-8")
+        assert '_bids = _buy_contract_bids(pid)' in src
+        assert 'detail["buy_bids"] = _bids' in src
+
+    def test_tracker_and_detail_render_buy_bids_display_only(self):
+        js = (_ROOT / "static" / "js" / "ind.js").read_text(encoding="utf-8")
+        assert "buy_bids:fresh.buy_bids" in js
+        assert "function _buyBidsNote(b)" in js
+        assert "note:_buyBidsNote(b)" in js
+        assert "ind-bids" in js and "Buy contracts asking for this item" in js
+        note = js[js.index("function _buyBidsNote"):]
+        note = note[:note.index("function _insightInner")]
+        assert "profitC" not in note and "contractRevenue" not in note
+        assert "not a sale" in note.lower()

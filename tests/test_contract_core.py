@@ -125,6 +125,110 @@ class TestSummarizeItems:
         assert cc.unit_price(o) == 5.0
 
 
+class TestSummarizeBuyItems:
+    """Pure buy contracts (every line requested) are captured as bids, never
+    as offers: summarize_items still says no, summarize_buy_items says yes."""
+
+    def test_pure_buy_single_line(self):
+        rows = [{"type_id": 5, "quantity": 3, "is_included": False}]
+        it, n = cc.summarize_buy_items(rows)
+        assert it == {"type_id": 5, "qty": 3.0, "bpc": False} and n == 1
+        assert cc.summarize_items(rows)[0] is None  # still not an offer
+
+    def test_unstacked_same_type_lines_sum(self):
+        rows = [{"type_id": 5, "quantity": 1, "is_included": False}] * 6
+        it, n = cc.summarize_buy_items(rows)
+        assert it["qty"] == 6.0 and n == 6
+
+    def test_mixed_exchange_has_no_buy_item(self):
+        rows = [{"type_id": 5, "quantity": 1, "is_included": True},
+                {"type_id": 5, "quantity": 1, "is_included": False}]
+        assert cc.summarize_buy_items(rows)[0] is None
+
+    def test_two_types_have_no_buy_item(self):
+        rows = [{"type_id": 5, "quantity": 1, "is_included": False},
+                {"type_id": 6, "quantity": 1, "is_included": False}]
+        assert cc.summarize_buy_items(rows)[0] is None
+
+    def test_bpc_buy_counts_copies_runs_and_worst_me(self):
+        it, _ = cc.summarize_buy_items([
+            {"type_id": 9, "quantity": 1, "is_blueprint_copy": True,
+             "is_included": False, "runs": 10, "material_efficiency": 10,
+             "time_efficiency": 20},
+            {"type_id": 9, "quantity": 1, "is_blueprint_copy": True,
+             "is_included": False, "runs": 5, "material_efficiency": 8,
+             "time_efficiency": 16}])
+        assert it == {"type_id": 9, "qty": 2.0, "bpc": True, "runs": 15,
+                      "me": 8, "te": 16}
+
+    def test_missing_is_included_is_not_a_pure_buy(self):
+        assert cc.summarize_buy_items([{"type_id": 5, "quantity": 1}])[0] is None
+
+    def test_empty(self):
+        assert cc.summarize_buy_items([]) == (None, 0)
+
+
+def _buy_obs(cid, price, type_id=100, qty=1.0, expired="2026-12-30T00:00:00Z",
+             gone=None, observed=T0):
+    return {"contract_id": cid, "type": "item_exchange", "price": price,
+            "date_issued": "2026-12-01T00:00:00Z", "date_expired": expired,
+            "buy_item": {"type_id": type_id, "qty": qty, "bpc": False},
+            "n_lines": 1, "observed_at": observed, "last_seen": observed,
+            "gone_at": gone}
+
+
+class TestBuyBids:
+    """buy_bids aggregates still-listed pure buy contracts, highest bid
+    first, and stays out of every sell-side signal."""
+
+    def test_highest_first_and_aggregates(self):
+        store = _store(_buy_obs(1, 200.0, qty=2.0), _buy_obs(2, 150.0))
+        got = cc.buy_bids(store, now=T1)["100"]
+        assert got["n_bids"] == 2 and got["best_bid"] == 150.0
+        assert got["total_qty"] == 3.0
+        assert [b["contract_id"] for b in got["bids"]] == [2, 1]
+        assert got["bids"][0]["unit_price"] == 150.0
+
+    def test_gone_and_expired_excluded(self):
+        store = _store(_buy_obs(1, 100.0, gone="2026-12-19T00:00:00Z"),
+                       _buy_obs(2, 100.0, expired="2020-01-01T00:00:00Z"),
+                       _buy_obs(3, 700.0))
+        got = cc.buy_bids(store, now=T1)["100"]
+        assert [b["contract_id"] for b in got["bids"]] == [3]
+
+    def test_sell_contracts_and_others_excluded(self):
+        store = _store(_obs(1, 100.0), _buy_obs(2, 100.0, type_id=101))
+        assert set(cc.buy_bids(store, now=T1)) == {"101"}
+
+    def test_limit_caps_bids_but_not_counts(self):
+        store = _store(*[_buy_obs(i, 100.0 + i) for i in range(1, 8)])
+        got = cc.buy_bids(store, now=T1, limit=5)["100"]
+        assert got["n_bids"] == 7 and len(got["bids"]) == 5
+        assert got["best_bid"] == 107.0
+
+    def test_buy_only_store_feeds_no_sell_signal(self):
+        store = _store(_buy_obs(1, 100.0), _buy_obs(2, 120.0))
+        assert cc.buy_item_of(_buy_obs(1, 100.0))["type_id"] == 100
+        assert cc.buy_unit_price(_buy_obs(1, 200.0, qty=2.0)) == 100.0
+        assert cc.item_of(_buy_obs(1, 100.0)) is None
+        assert "100" not in cc.type_signals(store, now=T1)
+        assert cc.reference_prices(cc.type_signals(store, now=T1)) == {}
+
+    def test_merge_scan_copies_buy_item_on_first_items_fetch(self):
+        s = {}
+        first = cc.normalize_contract({"contract_id": 1, "type": "item_exchange",
+                                       "price": 100.0,
+                                       "date_expired": "2026-12-30T00:00:00Z"})
+        cc.merge_scan(s, [first], T0)
+        second = dict(first)
+        second.update(buy_item={"type_id": 5, "qty": 2.0, "bpc": False},
+                      n_lines=1, buy_item_checked=True)
+        cc.merge_scan(s, [second], T1)
+        rec = s["contracts"]["1"]
+        assert rec["buy_item"] == {"type_id": 5, "qty": 2.0, "bpc": False}
+        assert rec["item"] is None  # a bid never becomes an offer
+
+
 # ── store folding ────────────────────────────────────────────────────────────
 
 class TestMergeScan:
@@ -170,9 +274,30 @@ class TestMergeScan:
         cc.merge_scan(s, [self._listed(1)], T0, complete=False)
         assert cc.needs_items(s["contracts"]["1"])
         cc.merge_scan(s, [self._listed(1, item={"type_id": 5, "qty": 1.0, "bpc": False},
-                                       n_lines=1)], T1)
+                                       n_lines=1, buy_item_checked=True)], T1)
         assert not cc.needs_items(s["contracts"]["1"])
         assert s["contracts"]["1"]["item"]["type_id"] == 5
+
+    def test_legacy_record_without_buy_flag_is_refetched_once(self):
+        # Records stored before buy capture have n_lines but no
+        # buy_item_checked: they must be re-fetched exactly once so a pure
+        # buy contract already in the store can surface as a bid.
+        s = {}
+        legacy = self._listed(1, item=None, n_lines=1)
+        legacy.pop("buy_item_checked", None)
+        cc.merge_scan(s, [legacy], T0, complete=False)
+        assert cc.needs_items(s["contracts"]["1"])
+        cc.merge_scan(s, [self._listed(1, buy_item={"type_id": 5, "qty": 2.0,
+                                                    "bpc": False},
+                                       n_lines=1, buy_item_checked=True)], T1)
+        rec = s["contracts"]["1"]
+        assert rec["buy_item"] == {"type_id": 5, "qty": 2.0, "bpc": False}
+        assert not cc.needs_items(rec)
+        # A checked record that is neither sell nor buy (bundle/exchange)
+        # stays settled: no endless re-fetch.
+        settled = self._listed(2, item=None, buy_item=None, n_lines=3,
+                               buy_item_checked=True)
+        assert not cc.needs_items(settled)
 
 
 class TestPrune:

@@ -1984,6 +1984,8 @@
   .ind-ins-outlook { margin-top:4px; color:var(--fg); }
   .ind-ins-warn { font-size:12px; line-height:1.45; color:var(--red); font-weight:600;
     background:color-mix(in srgb, var(--red) 10%, transparent); border-radius:4px; padding:5px 8px; }
+  .ind-ins-note { font-size:12px; line-height:1.45; color:var(--dim); margin-top:4px; }
+  .ind-ins-note b { color:var(--fg); font-weight:600; }
   .ind-ins-bar { height:4px; border-radius:99px; background:var(--panel3); overflow:hidden; }
   .ind-ins-bar i { display:block; height:100%; border-radius:99px; background:var(--stg); }
   .ind-ins-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); gap:0;

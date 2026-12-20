@@ -12,7 +12,7 @@ Three apps in one local server:
     python lp-web.py            # opens http://localhost:8765
     python lp-web.py --port 9000 --no-browser
 """
-__version__ = "1.173.6"
+__version__ = "1.173.7"
 
 import argparse
 import base64
@@ -6712,12 +6712,16 @@ def do_ind_detail(q):
     detail["hist_high"] = hist_high
     detail["spike"] = spike
     # The evidence behind the contract exit, for the ③ Contract card's note.
-    _sig = _contract_signals().get(contract_core.signal_key(pid)) if _cp is not None else None
+    # Returned even with no proven sale: n_listed / ask_min / ask_median are
+    # what the open-asks section shows, and asks alone are not an exit.
+    _sig = _contract_signals().get(contract_core.signal_key(pid))
     detail["contract_signal"] = ({k: _sig[k] for k in (
-        "n_sold", "n_listed", "units_per_week", "sold_median", "ask_min", "sell_through",
-        "stability", "stability_why", "sale_days", "watched_days", "days_to_sell",
-        "price_spread")}
+        "n_sold", "n_listed", "units_per_week", "sold_median", "ask_min", "ask_median",
+        "sell_through", "stability", "stability_why", "sale_days", "watched_days",
+        "days_to_sell", "price_spread", "proven")}
         if _sig else None)
+    detail["contract_asks"] = (_open_contract_asks(pid)
+                               if _sig and _sig.get("n_listed") else [])
     detail["ask_live"] = live_ask if ask_cap is not None else None
     detail["ask_capped"] = ask_cap is not None
     detail["product"]["tech_level"] = bp.get("tech_level")
@@ -6924,6 +6928,33 @@ def _contract_signals(region=CONTRACT_REGION, window_days=30):
             sig = contract_core.type_signals(store, window_days=window_days)
         _CONTRACT_SIGNALS[ck] = sig
     return sig
+
+
+def _open_contract_asks(type_id, limit=5):
+    """Cheapest still-listed public contracts for one type (items, not BPCs).
+
+    These are *asks*: somebody is offering to buy at this price, but nobody
+    has bought yet — unlike ``reference_prices``, which requires a proven
+    sale. Sorted cheapest first, so the first entry is the live ``ask_min``.
+    """
+    store = _contract_load(CONTRACT_REGION)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    key = contract_core.signal_key(type_id)
+    out = []
+    with _CONTRACT_STORE_LOCK:
+        for o in (store.get("contracts") or {}).values():
+            it = contract_core.item_of(o)
+            if it is None or contract_core.signal_key(it["type_id"], it.get("bpc")) != key:
+                continue
+            up = contract_core.unit_price(o)
+            if up is None or contract_core.outcome(o, now) != "listed":
+                continue
+            out.append({"contract_id": o["contract_id"], "qty": it["qty"],
+                        "unit_price": up, "price": o["price"],
+                        "date_expired": o.get("date_expired"),
+                        "observed_at": o.get("observed_at")})
+    out.sort(key=lambda c: c["unit_price"])
+    return out[:limit]
 
 
 def contract_reference_prices():

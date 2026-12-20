@@ -307,3 +307,66 @@ class TestCraftableFilter:
         monkeypatch.setattr(lp_web, "_craftable_ids", lambda: None)
         d = lp_web.do_contract_market({})
         assert [r["key"] for r in d["rows"]] == ["47000"] and d["craftable_only"] is False
+
+
+def _rec(cid, price, qty=1, type_id=34, bpc=False, gone_at=None,
+         expired="2099-01-01T00:00:00Z"):
+    return {"contract_id": cid, "price": price, "date_expired": expired,
+            "gone_at": gone_at, "observed_at": "2026-12-20T00:00:00Z",
+            "item": {"type_id": type_id, "qty": qty, "bpc": bpc}}
+
+
+class TestOpenContractAsks:
+    """_open_contract_asks: still-listed buyer offers for one item, cheapest
+    first — independent of whether any sale has ever been proven."""
+
+    def _asks(self, monkeypatch, recs, type_id=34, limit=5):
+        monkeypatch.setattr(lp_web, "_contract_load",
+                            lambda region: {"contracts": {str(r["contract_id"]): r
+                                                          for r in recs}})
+        return lp_web._open_contract_asks(type_id, limit=limit)
+
+    def test_cheapest_first_capped(self, monkeypatch):
+        prices = [900.0, 100.0, 500.0, 200.0, 800.0, 300.0, 400.0]
+        asks = self._asks(monkeypatch, [_rec(i + 1, p) for i, p in enumerate(prices)])
+        assert [a["unit_price"] for a in asks] == [100.0, 200.0, 300.0, 400.0, 500.0]
+        assert [a["contract_id"] for a in asks] == [2, 4, 6, 7, 3]
+
+    def test_unit_price_divides_by_qty(self, monkeypatch):
+        (a,) = self._asks(monkeypatch, [_rec(1, 500.0, qty=5)])
+        assert a["unit_price"] == 100.0 and a["qty"] == 5 and a["price"] == 500.0
+
+    def test_sold_expired_bpc_and_other_types_excluded(self, monkeypatch):
+        recs = [_rec(1, 100.0, gone_at="2026-12-19T00:00:00Z"),        # sold
+                _rec(2, 100.0, gone_at="2099-01-01T00:00:00Z"),        # gone at expiry
+                _rec(3, 100.0, expired="2020-01-01T00:00:00Z"),        # expired unseen
+                _rec(4, 100.0, bpc=True),                              # BPC of same type
+                _rec(5, 100.0, type_id=35),                            # other type
+                _rec(6, 700.0)]                                        # the only ask
+        (a,) = self._asks(monkeypatch, recs)
+        assert a["contract_id"] == 6 and a["unit_price"] == 700.0
+
+    def test_no_contracts(self, monkeypatch):
+        assert self._asks(monkeypatch, []) == []
+        assert self._asks(monkeypatch, [_rec(1, 100.0)], type_id=35) == []
+
+    def test_detail_payload_carries_asks_without_a_proven_sale(self):
+        src = (_ROOT / "lp-web.py").read_text(encoding="utf-8")
+        # contract_signal is no longer gated on a reference price, and the
+        # payload gains the cheapest asks whenever any are still listed.
+        assert '_sig = _contract_signals().get(contract_core.signal_key(pid))' in src
+        assert 'detail["contract_asks"] = (_open_contract_asks(pid)' in src
+        assert '"ask_median"' in src and '"proven"' in src
+        # The proven gate itself is untouched.
+        assert 'if not s["bpc"] and s["proven"] and s["exit_price"]' in (
+            _ROOT / "contract_core.py").read_text(encoding="utf-8")
+
+    def test_item_detail_renders_open_asks(self):
+        js = (_ROOT / "static" / "js" / "ind.js").read_text(encoding="utf-8")
+        assert "Open contracts asking for this item" in js
+        assert "const asks=d.contract_asks||[];" in js
+        assert "if(!asks.length) return \"\";" in js
+        # Asks are display-only: they never feed the sell-path profit maths.
+        block = js[js.index('<div class="ind-asks">'):]
+        block = block[:block.index('</div></div>`;')]
+        assert "profit" not in block.lower() and "contractRevenue" not in block

@@ -1441,6 +1441,25 @@ function renderIndDetail(d, container){
             : `From the Contracts tab's Jita scan.`),
           contrWins):""}
       </div>
+      ${(()=>{
+        // Open contracts asking for this item: live asks, cheapest first.
+        // Shown even with no proven sale (no ③ Contract card) — but an ask is
+        // not an exit: nobody has bought yet, so it never feeds profit maths.
+        const asks=d.contract_asks||[];
+        if(!asks.length) return "";
+        const sig=d.contract_signal||{};
+        const rows=asks.map(a=>{
+          const ms=a.date_expired?new Date(a.date_expired).getTime()-Date.now():null;
+          const when=ms==null?"":(ms>0?`expires in ${fmtDur(ms/1000)}`:"expired");
+          return `<div class="ind-ask-row"><span class="ind-ask-price">${isk(a.unit_price)}<em>/unit</em></span>`
+            +`<span>${fmtNum(a.qty)}×</span><span class="num">${isk(a.price)} total</span>`
+            +`<span class="ind-ask-meta">${when}</span></div>`;
+        }).join("");
+        return `<div class="ind-asks"><div class="ind-asks-head">Open contracts asking for this item`
+          +`<span>${sig.n_listed!=null?fmtNum(sig.n_listed)+" still listed":""}${sig.ask_min!=null?` · cheapest ${isk(sig.ask_min)}`:""}${sig.ask_median!=null?` · median ask ${isk(sig.ask_median)}`:""}</span></div>`
+          +rows
+          +`<div class="ind-asks-note">Asks, not sales — nobody has bought these yet, so they may expire unsold. They are <b>not</b> used as a sell price unless a sale is proven${d.contract_price!=null?" (see ③ Contract above)":" — none yet"}.</div></div>`;
+      })()}
       <div class="ind-d-stats">
       <div class="ind-sell-rail">
         ${minPriceList!=null?`<span class="ind-rail-cell"><i>Break-even</i><b>${isk(minPriceList)}</b><em>/unit to list</em></span>`:""}

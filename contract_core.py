@@ -89,13 +89,17 @@ MAX_SCAN_TIMES = 400
 # Demand stability. A verdict needs sales watched over at least this many days
 # (days on which a scan was taken, after the first one).
 STABLE_MIN_DAYS = 3
-# "steady": sold on at least this share of watched days, paid prices within
-# this half-spread of the median, and not trending down.
-STEADY_DAY_SHARE = 0.5
-STEADY_MAX_SPREAD = 0.25
+# "regular": people keep buying it at about the same price. Bought on at least
+# REGULAR_MIN_SALE_DAYS different days, in both the earlier and the later half
+# of the watched days (so it is still being bought, not a burst that ended),
+# paid prices within ±REGULAR_MAX_SPREAD of the median, not trending down.
+# Volume is NOT part of it: an item bought every third day is as regular as
+# one bought daily; how much sells is the ranking's job.
+REGULAR_MIN_SALE_DAYS = 3
+REGULAR_MAX_SPREAD = 0.15
 # Ranking weight per verdict: a one-off burst of sales is a poor reason to
 # start a long build.
-STABILITY_WEIGHT = {"steady": 1.0, "early": 0.7, "patchy": 0.6, "one-off": 0.3}
+STABILITY_WEIGHT = {"regular": 1.0, "early": 0.7, "irregular": 0.6, "one-off": 0.3}
 
 # BPC offers kept per blueprint (cheapest per run first).
 BPC_OFFERS = 8
@@ -416,11 +420,13 @@ def _stability(sold, sold_prices, sold_median, trend, watched, ask_units,
       bought (issue date → the scan that saw it gone, so an upper bound).
     * ``units_ahead`` / ``weeks_ahead``: units already listed at or below the
       exit price, i.e. sold before yours, in weeks of the current pace.
-    * ``stability``: ``steady`` | ``patchy`` | ``one-off`` | ``early`` (not
-      watched long enough to tell) | ``None`` (no sales)."""
+    * ``stability``: ``regular`` (people keep buying it at about the same
+      price, see REGULAR_*) | ``irregular`` | ``one-off`` (every sale on one
+      day) | ``early`` (not watched long enough to tell) | ``None`` (no sales);
+      ``stability_why`` lists what an ``irregular`` item missed."""
     out = {"sale_days": 0, "watched_days": len(watched), "price_spread": None,
            "days_to_sell": None, "units_ahead": 0.0, "weeks_ahead": None,
-           "stability": None}
+           "stability": None, "stability_why": []}
     if exit_price:
         ahead = sum(q for p, q in ask_units if p <= exit_price)
         out["units_ahead"] = ahead
@@ -439,14 +445,26 @@ def _stability(sold, sold_prices, sold_median, trend, watched, ask_units,
         out["days_to_sell"] = float(statistics.median(waits))
     if len(watched) < STABLE_MIN_DAYS:
         out["stability"] = "early"
-    elif len(sale_days) <= 1:
+        return out
+    if len(sale_days) <= 1:
         out["stability"] = "one-off"
-    elif (len(sale_days) / len(watched) >= STEADY_DAY_SHARE
-          and (out["price_spread"] or 0) <= STEADY_MAX_SPREAD
-          and trend != "down"):
-        out["stability"] = "steady"
-    else:
-        out["stability"] = "patchy"
+        return out
+    why = []
+    if len(sale_days) < REGULAR_MIN_SALE_DAYS:
+        why.append(f"bought on only {len(sale_days)} days")
+    days = sorted(watched)
+    mid = days[len(days) // 2]
+    if not any(d < mid for d in sale_days):
+        why.append("no sales early in the watch: demand may be new")
+    if not any(d >= mid for d in sale_days):
+        why.append("no sales lately: demand may have dried up")
+    spread = out["price_spread"] or 0
+    if spread > REGULAR_MAX_SPREAD:
+        why.append(f"prices paid vary ±{round(spread * 100)}%")
+    if trend == "down":
+        why.append("prices paid are falling")
+    out["stability"] = "irregular" if why else "regular"
+    out["stability_why"] = why
     return out
 
 
@@ -553,9 +571,17 @@ def reference_prices(signals):
 
 # ── crafting opportunities ───────────────────────────────────────────────────
 
+# Ship groups whose hulls can only be built in a low/null-sec Upwell structure
+# (an NPC station or high-sec structure can't): titans, dreadnoughts (incl.
+# navy and lancer dreads), carriers, supercarriers, force auxiliaries and the
+# Rorqual. Freighters, jump freighters and the Orca/Porpoise build in high-sec.
+STRUCTURE_ONLY_GROUPS = frozenset({30, 485, 547, 659, 1538, 883, 4594})
+
 EXCLUDE_REASONS = {
     "no_contracts": "never seen on a public contract",
+    "needs_structure": "capital ship: built only in a low/null-sec structure",
     "missing_skills": "you lack the manufacturing skills",
+    "cant_invent": "T2 you'd have to invent, and you lack the invention skills",
     "no_blueprint": "no blueprint you own or can buy",
     "unpriced_inputs": "an input has no market price",
     "unprofitable": f"would not clear a {int(MIN_MARGIN * 100)}% margin",
@@ -591,7 +617,7 @@ def _bpc_runs_cap(row):
 
 
 def craft_opportunities(rows, signals, wallet=None, min_margin=MIN_MARGIN,
-                        limit=10, unproven_limit=5):
+                        limit=10, unproven_limit=5, structure_only=None):
     """Rank what to craft now for a contract sale.
 
     ``rows`` are Industry-scan rows (ind_core.evaluate_industry, per run:
@@ -600,9 +626,13 @@ def craft_opportunities(rows, signals, wallet=None, min_margin=MIN_MARGIN,
     ownership fields, ``missing_price``, market ``profit_patient`` /
     ``profit_instant``). ``signals`` from :func:`type_signals`. ``wallet`` is the
     builder's ISK (``None`` = unknown → affordability not checked).
+    ``structure_only``: product ids that can only be built in a low/null-sec
+    structure (capital ships); they are excluded (pass an empty set if you
+    have access to one).
 
     Gates, in order (first failure is the reason counted in ``excluded``): seen
-    on a contract → skills → blueprint access (owned, buyable BPO, or invented)
+    on a contract → buildable where you are → manufacturing skills → blueprint
+    access (owned, buyable BPO, or invented with your invention skills)
     → priced inputs → margin ≥ ``min_margin`` at the exit price → wallet covers
     the first run (+ BPO purchase if needed).
 
@@ -634,11 +664,19 @@ def craft_opportunities(rows, signals, wallet=None, min_margin=MIN_MARGIN,
         if sig is None:
             excluded["no_contracts"] += 1
             continue
+        if structure_only and pid in structure_only:
+            excluded["needs_structure"] += 1
+            continue
         if not r.get("buildable"):
             excluded["missing_skills"] += 1
             continue
         owns = _owns_blueprint(r)
         invent = bool(r.get("requires_invention"))
+        # A T2 copy you don't hold has to be invented: that's your skills too.
+        # (None = a scan from before this was recorded: not known, not blocked.)
+        if invent and not owns and r.get("can_invent") is False:
+            excluded["cant_invent"] += 1
+            continue
         bpo_needed = 0.0
         if not owns and not invent:
             if r.get("bp_price") is None:
@@ -721,6 +759,7 @@ def craft_opportunities(rows, signals, wallet=None, min_margin=MIN_MARGIN,
             # build it on one line, wait behind the cheaper listings, then the
             # usual listing time.
             "stability": sig.get("stability"),
+            "stability_why": sig.get("stability_why") or [],
             "sale_days": sig.get("sale_days"),
             "watched_days": sig.get("watched_days"),
             "price_spread": sig.get("price_spread"),
@@ -733,12 +772,13 @@ def craft_opportunities(rows, signals, wallet=None, min_margin=MIN_MARGIN,
         (proven if is_proven else unproven).append(opp)
 
     # Rank by profit, discounted by how dependable the demand is: a long build
-    # aimed at a one-off burst of sales is a worse bet than a steady seller.
+    # aimed at a one-off burst of sales is a worse bet than a regular seller.
     for o in proven:
         o["rank_score"] = o["expected_profit"] * STABILITY_WEIGHT.get(o["stability"], 0.6)
     proven.sort(key=lambda o: o["rank_score"], reverse=True)
     unproven.sort(key=lambda o: o["profit_run"], reverse=True)
-    bpc = bpc_opportunities(rows, signals, wallet=wallet, min_margin=min_margin)
+    bpc = bpc_opportunities(rows, signals, wallet=wallet, min_margin=min_margin,
+                            structure_only=structure_only)
     return {
         "proven": proven[:limit],
         "unproven": unproven[:unproven_limit],
@@ -758,7 +798,8 @@ def _eff_scale(new_pct, used_pct):
     return (1 - (new_pct or 0) / 100.0) / (1 - used / 100.0)
 
 
-def bpc_opportunities(rows, signals, wallet=None, min_margin=MIN_MARGIN):
+def bpc_opportunities(rows, signals, wallet=None, min_margin=MIN_MARGIN,
+                      structure_only=None):
     """Buy a blueprint copy on contract, build it, sell the output on the
     MARKET: for items whose blueprint you don't own.
 
@@ -786,6 +827,8 @@ def bpc_opportunities(rows, signals, wallet=None, min_margin=MIN_MARGIN):
             continue
         seen.add(bp)
         if _owns_blueprint(r) or not r.get("buildable") or r.get("missing_price"):
+            continue
+        if structure_only and r.get("product_id") in structure_only:
             continue
         sig = signals.get(signal_key(bp, True))
         if not sig or not sig.get("offers"):

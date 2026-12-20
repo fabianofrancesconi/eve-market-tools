@@ -227,10 +227,48 @@ class TestEndpoints:
         poor = lp_web.do_contract_opportunities({"wallet": ["100"]})
         assert poor["proven"] == [] and poor["excluded"]["unaffordable"] == 1
 
+    def test_capital_hulls_need_the_structure_opt_in(self, esi, monkeypatch):
+        self._two_scans(esi, monkeypatch)
+        acct = self._login()
+        monkeypatch.setattr(lp_web, "_structure_only_ids", lambda: {34})
+        row = {"product_id": 34, "blueprint_id": 35, "product_name": "Widget",
+               "out_qty": 1, "total_cost": 400.0, "build_time": 3600,
+               "buildable": True, "bp_price": None, "requires_invention": False,
+               "owned_bp_me_te": True, "owned_is_bpo": True, "owned_max_runs": -1,
+               "other_owners": [], "missing_price": False}
+        lp_web._save_last_scan(acct, "ind", {"scanned_at": 1.0, "rows": [row],
+                                             "char_name": "Pilot", "skills_known": True})
+        d = lp_web.do_contract_opportunities({})
+        assert d["proven"] == [] and d["excluded"]["needs_structure"] == 1
+        assert d["ind_char_name"] == "Pilot" and d["capitals"] is False
+        d = lp_web.do_contract_opportunities({"capitals": ["1"]})
+        assert [o["name"] for o in d["proven"]] == ["Widget"]
+
     def test_preview_scan_is_not_a_real_scan(self, esi):
         acct = self._login()
         lp_web._save_last_scan(acct, "ind", {"owned_only": True, "rows": [{"product_id": 1}]})
         assert lp_web.do_contract_opportunities({})["state"] == "no_scan"
+
+
+class TestStructureOnlyIds:
+    def test_capital_groups_from_the_sde(self, monkeypatch, tmp_path):
+        import sqlite3
+        db = tmp_path / "sde.sqlite"
+        c = sqlite3.connect(db)
+        c.execute("CREATE TABLE types (type_id INTEGER, group_id INTEGER)")
+        c.executemany("INSERT INTO types VALUES (?, ?)",
+                      [(19720, 485), (23757, 547), (20185, 513), (587, 25)])
+        c.commit(); c.close()
+
+        def connect(_):
+            conn = sqlite3.connect(db); conn.row_factory = sqlite3.Row
+            return conn
+        monkeypatch.setattr(lp_web.ind_core, "sde_age_seconds", lambda _: 1.0)
+        monkeypatch.setattr(lp_web.ind_core, "connect_sde", connect)
+        monkeypatch.setattr(lp_web.ind_core, "sde_meta", lambda _: {"built_at": "t"})
+        monkeypatch.setattr(lp_web, "_STRUCTURE_ONLY_IDS", {})
+        # dread + carrier only; a freighter (513) and a frigate build anywhere
+        assert lp_web._structure_only_ids() == {19720, 23757}
 
 
 class TestScanAccounting:

@@ -1397,7 +1397,7 @@ function renderIndDetail(d, container){
           +(d.contract_signal
             ? `Jita public contracts: ${d.contract_signal.n_sold} sold (≈${(d.contract_signal.units_per_week||0).toFixed(1)} units/week), paid ${isk(d.contract_signal.sold_median)}; cheapest still listed ${isk(d.contract_signal.ask_min)}. The exit is the lower of the two.`
               +(d.contract_signal.stability
-                ? ` Demand: ${d.contract_signal.stability==="early"?"too early to judge":d.contract_signal.stability} (sold on ${d.contract_signal.sale_days} of ${d.contract_signal.watched_days} days watched${d.contract_signal.days_to_sell!=null?`, usually bought ${d.contract_signal.days_to_sell<1?"within a day":`~${d.contract_signal.days_to_sell.toFixed(1)} days`} after listing`:""}).`
+                ? ` Buyers: ${d.contract_signal.stability==="early"?"too early to judge":d.contract_signal.stability}${(d.contract_signal.stability_why||[]).length?` — ${d.contract_signal.stability_why.join("; ")}`:""} (bought on ${d.contract_signal.sale_days} of ${d.contract_signal.watched_days} days watched${d.contract_signal.days_to_sell!=null?`, usually bought ${d.contract_signal.days_to_sell<1?"within a day":`~${d.contract_signal.days_to_sell.toFixed(1)} days`} after listing`:""}).`
                 : "")
             : `From the Contracts tab's Jita scan.`),
           contrWins):""}

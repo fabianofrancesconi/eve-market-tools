@@ -522,25 +522,47 @@ class TestStability:
         assert cc.watched_days(s, NOW, 30) == {datetime(2026, 12, 14).date(),
                                                datetime(2026, 12, 15).date()}
 
-    def test_steady(self):
+    def test_regular(self):
         sig = cc.type_signals(_stab_store([(15, 100.0), (16, 102.0), (18, 98.0), (19, 100.0)]), NOW)["100"]
         assert sig["sale_days"] == 4 and sig["watched_days"] == 6
-        assert sig["stability"] == "steady"
+        assert sig["stability"] == "regular" and sig["stability_why"] == []
         assert sig["days_to_sell"] == pytest.approx(1.0)
+
+    def test_slow_but_regular_seller_is_regular(self):
+        # One sale every other day at the same price: regular, whatever the volume.
+        sig = cc.type_signals(_stab_store([(15, 100.0), (17, 100.0), (19, 100.0)]), NOW)["100"]
+        assert sig["sale_days"] == 3 and sig["stability"] == "regular"
 
     def test_one_off_burst(self):
         sig = cc.type_signals(_stab_store([(16, 100.0)] * 5), NOW)["100"]
         assert sig["stability"] == "one-off"
 
-    def test_patchy_when_rare(self):
+    def test_too_few_sale_days(self):
         sig = cc.type_signals(_stab_store([(15, 100.0), (19, 100.0)]), NOW)["100"]
-        assert sig["stability"] == "patchy"          # 2 of 6 days
+        assert sig["stability"] == "irregular"
+        assert sig["stability_why"] == ["bought on only 2 days"]
 
-    def test_patchy_when_prices_scatter(self):
-        sales = [(15, 60.0), (16, 140.0), (17, 70.0), (18, 130.0), (19, 100.0)]
+    def test_demand_that_dried_up(self):
+        # Bought daily at first, nothing in the later half of the watch.
+        sig = cc.type_signals(_stab_store([(15, 100.0), (16, 100.0), (17, 100.0)]), NOW)["100"]
+        assert sig["stability"] == "irregular"
+        assert any("dried up" in w for w in sig["stability_why"])
+
+    def test_demand_that_just_started(self):
+        sig = cc.type_signals(_stab_store([(18, 100.0), (19, 100.0), (20, 100.0)]), NOW)["100"]
+        assert any("may be new" in w for w in sig["stability_why"])
+
+    def test_prices_must_be_about_the_same(self):
+        sales = [(15, 80.0), (16, 120.0), (17, 85.0), (18, 115.0), (19, 100.0)]
         sig = cc.type_signals(_stab_store(sales), NOW)["100"]
-        assert sig["price_spread"] > cc.STEADY_MAX_SPREAD
-        assert sig["stability"] == "patchy"
+        assert sig["price_spread"] > cc.REGULAR_MAX_SPREAD
+        assert sig["stability"] == "irregular"
+        assert sig["stability_why"][0].startswith("prices paid vary ±")
+
+    def test_falling_prices_are_not_regular(self):
+        sales = [(15, 110.0), (16, 110.0), (18, 95.0), (19, 95.0)]
+        sig = cc.type_signals(_stab_store(sales), NOW)["100"]
+        assert "prices paid are falling" in sig["stability_why"]
 
     def test_too_early_to_tell(self):
         sig = cc.type_signals(_stab_store([(19, 100.0), (20, 100.0)], scan_days=(18, 19, 20)), NOW)["100"]
@@ -569,9 +591,9 @@ class TestStability:
 
 
 class TestStabilityInCraftList:
-    def test_steady_outranks_a_bigger_one_off(self):
+    def test_regular_outranks_a_bigger_one_off(self):
         steady = {**_sig(type_id=100, units_per_week=5.0), }
-        steady["100"]["stability"] = "steady"
+        steady["100"]["stability"] = "regular"
         burst = _sig(type_id=200, units_per_week=5.0)
         burst["200"]["stability"] = "one-off"
         rows = [_row(pid=100, cost=50.0), _row(pid=200, cost=20.0)]   # 200 earns more
@@ -592,3 +614,40 @@ class TestStabilityInCraftList:
         r = _unowned_row(tradeability=42, spike={"ratio": 1.6})
         (o,) = cc.bpc_opportunities([r], sig)
         assert o["tradeability"] == 42 and o["spike"]["ratio"] == 1.6
+
+
+class TestWhatYouCanBuild:
+    """The list only proposes builds this character can actually do."""
+
+    def test_capital_hulls_need_a_structure(self):
+        res = cc.craft_opportunities([_row()], _sig(), structure_only={100})
+        assert res["proven"] == [] and res["excluded"]["needs_structure"] == 1
+
+    def test_capitals_shown_when_you_have_a_structure(self):
+        assert cc.craft_opportunities([_row()], _sig(), structure_only=set())["proven"]
+
+    def test_t2_you_cannot_invent_is_left_out(self):
+        r = _row(requires_invention=True, owned_bp_me_te=False, can_invent=False)
+        res = cc.craft_opportunities([r], _sig())
+        assert res["proven"] == [] and res["excluded"]["cant_invent"] == 1
+
+    def test_t2_you_can_invent_is_kept(self):
+        r = _row(requires_invention=True, owned_bp_me_te=False, can_invent=True)
+        assert cc.craft_opportunities([r], _sig())["proven"]
+
+    def test_holding_the_t2_copy_needs_no_invention(self):
+        r = _row(requires_invention=True, owned_bp_me_te=True, can_invent=False)
+        assert cc.craft_opportunities([r], _sig())["proven"]
+
+    def test_missing_manufacturing_skills(self):
+        res = cc.craft_opportunities([_row(buildable=False)], _sig())
+        assert res["proven"] == [] and res["excluded"]["missing_skills"] == 1
+
+    def test_wallet_too_small(self):
+        res = cc.craft_opportunities([_row(cost=50.0)], _sig(), wallet=10.0)
+        assert res["proven"] == [] and res["excluded"]["unaffordable"] == 1
+
+    def test_copy_path_skips_capital_hulls(self):
+        sig = cc.type_signals(_store(_bpc_obs(1, 1000.0, runs=10)), NOW)
+        assert cc.bpc_opportunities([_unowned_row()], sig, structure_only={100}) == []
+        assert cc.bpc_opportunities([_unowned_row()], sig)

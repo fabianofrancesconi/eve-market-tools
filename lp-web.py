@@ -6381,6 +6381,11 @@ def do_ind_scan(q, emit=None):
         "scanned_at": time.time(),
         "favorites_only": favorites_only,
         "owned_only": owned_only,
+        # Whose skills the rows were judged against (buildable / can_invent):
+        # the Contracts tab says so next to its list.
+        "char_id": ind_cid,
+        "char_name": (acct.characters.get(ind_cid) or {}).get("name") if ind_cid else None,
+        "skills_known": bool(ind_skill_profile),
         "rows": rows,
     }
 
@@ -6710,7 +6715,8 @@ def do_ind_detail(q):
     _sig = _contract_signals().get(contract_core.signal_key(pid)) if _cp is not None else None
     detail["contract_signal"] = ({k: _sig[k] for k in (
         "n_sold", "n_listed", "units_per_week", "sold_median", "ask_min", "sell_through",
-        "stability", "sale_days", "watched_days", "days_to_sell", "price_spread")}
+        "stability", "stability_why", "sale_days", "watched_days", "days_to_sell",
+        "price_spread")}
         if _sig else None)
     detail["ask_live"] = live_ask if ask_cap is not None else None
     detail["ask_capped"] = ask_cap is not None
@@ -7083,6 +7089,7 @@ def _contract_window(q):
 
 
 _CRAFTABLE_IDS = {}                    # SDE built_at -> (product ids, blueprint ids)
+_STRUCTURE_ONLY_IDS = {}               # SDE built_at -> capital-hull product ids
 
 
 def _craftable_ids():
@@ -7108,6 +7115,32 @@ def _craftable_ids():
         return got
     except Exception:  # noqa: BLE001
         return None
+    finally:
+        conn.close()
+
+
+def _structure_only_ids():
+    """Product type_ids that only build in a low/null-sec structure (capital
+    hulls, see contract_core.STRUCTURE_ONLY_GROUPS), from the local SDE; an
+    empty set without one."""
+    if ind_core.sde_age_seconds(CACHE_DIR) is None:
+        return set()
+    try:
+        conn = ind_core.connect_sde(CACHE_DIR)
+    except Exception:  # noqa: BLE001
+        return set()
+    try:
+        stamp = ind_core.sde_meta(conn).get("built_at")
+        got = _STRUCTURE_ONLY_IDS.get(stamp)
+        if got is None:
+            groups = sorted(contract_core.STRUCTURE_ONLY_GROUPS)
+            marks = ", ".join("?" for _ in groups)
+            got = _STRUCTURE_ONLY_IDS[stamp] = {
+                r["type_id"] for r in conn.execute(
+                    f"SELECT type_id FROM types WHERE group_id IN ({marks})", groups)}
+        return got
+    except Exception:  # noqa: BLE001
+        return set()
     finally:
         conn.close()
 
@@ -7193,11 +7226,16 @@ def do_contract_opportunities(q):
         wallet = float((q.get("wallet") or [""])[0])
     except (ValueError, TypeError):
         wallet = None
+    # Capital hulls only build in a low/null-sec structure: left out unless
+    # the player says they have one.
+    capitals = (q.get("capitals") or ["0"])[0] in ("1", "true", "on")
     store = _contract_load(CONTRACT_REGION)
     signals = _contract_signals(CONTRACT_REGION, window)
-    # More than the page shows (10): its "steady demand only" toggle filters
+    # More than the page shows (10): its "regular buyers only" toggle filters
     # client-side and still needs a full list to pick from.
-    res = contract_core.craft_opportunities(scan["rows"], signals, wallet=wallet, limit=30)
+    res = contract_core.craft_opportunities(
+        scan["rows"], signals, wallet=wallet, limit=30,
+        structure_only=None if capitals else _structure_only_ids())
     res.update({
         "state": "ok",
         "wallet": wallet,
@@ -7208,6 +7246,9 @@ def do_contract_opportunities(q):
         "ind_station": scan.get("station_name"),
         "ind_group": scan.get("market_group"),
         "ind_count": len(scan.get("rows") or []),
+        "ind_char_name": scan.get("char_name"),
+        "ind_skills_known": scan.get("skills_known"),
+        "capitals": capitals,
         "reasons": contract_core.EXCLUDE_REASONS,
     })
     return res

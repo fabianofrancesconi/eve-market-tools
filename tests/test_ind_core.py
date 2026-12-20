@@ -727,7 +727,31 @@ class TestAssembleInvention:
         assert t2["invention"]["probability"] == pytest.approx(0.30)
         assert t2["invention"]["runs_per_bpc"] == 1
         assert t2["invention"]["datacores"] == [(20410, 2)]
+        assert t2["invention"]["skills"] == [(11442, 1)]
         assert t1["invention"] is None
+
+
+class TestCanInvent:
+    """A T2 row says whether the Industry character can run the invention job
+    (the Contracts tab won't suggest a T2 build you'd have to invent but can't)."""
+
+    def _row(self, skills):
+        bp = _bp(invention=_inv(skills=[(11442, 3), (11454, 1)]))
+        merged = _prices(); merged.update(_inv_prices())
+        return ind_core.evaluate_industry([bp], merged, _ADJUSTED,
+                                          _params(skill_profile=skills))[0]
+
+    def test_has_the_invention_skills(self):
+        r = self._row({3380: 5, 3388: 5, 11442: 4, 11454: 1})
+        assert r["can_invent"] is True
+
+    def test_lacks_an_invention_skill(self):
+        r = self._row({3380: 5, 3388: 5, 11442: 2, 11454: 1})
+        assert r["can_invent"] is False
+
+    def test_t1_is_not_invented(self):
+        r = ind_core.evaluate_industry([_bp()], _prices(), _ADJUSTED, _params())[0]
+        assert r["can_invent"] is None
 
 
 # ---------------------------------------------------------------------------

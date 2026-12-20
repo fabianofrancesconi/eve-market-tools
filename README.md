@@ -80,15 +80,26 @@ batch and the capital it needs, and **→ Industry** opens it in the planner.
 Items listed but never seen sold are shown apart as speculative. Everything else
 is summarised by why it was left out.
 
-**Demand stability.** A build takes hours or days, so each contract-sale item
-says whether buyers are likely to still be there when it finishes: **steady**
-(bought on at least half the days watched, paid prices within ±25%, not
-falling), **patchy**, **one-off** (every sale on a single day: maybe one buyer
-stocking up) or **too early** (under 3 days of scans). The card adds a timeline:
+**Only what you can build.** Every suggestion is checked against the Industry
+character's real skills (manufacturing, plus invention for a T2 you'd have to
+invent: a T2 copy you already hold or buy skips that), the blueprints you own
+or can buy, and your wallet. Capital hulls (carriers, dreads, FAX, supers,
+titans, Rorqual) only build in a low/null-sec structure, so they're left out
+unless you tick **I can build capital ships**. The header names the character
+and wallet used; what was left out, and why, is counted under the list.
+
+**Regular buyers.** A build takes hours or days, so each contract-sale item
+says whether people keep buying it at about the same price (any buyer: public
+contracts don't say who): **regular** (bought on 3+ different days, in both the
+earlier and later half of the time watched, paid prices within ±15%, not
+falling; volume doesn't matter, a slow item bought every few days counts),
+**irregular** (the card says which test it missed: too few days, demand new or
+dried up, scattered or falling prices), **one-off** (every sale on a single
+day) or **too early** (under 3 days of scans). The card adds a timeline:
 build time on one line, the cheaper listings already queued ahead of yours (in
 days of sales), and how long past sales stayed listed, so you get a rough
-"batch sold in N days". The ranking discounts patchy and one-off demand, and
-**steady demand only** hides everything else. For copy-to-market builds the
+"batch sold in N days". The ranking discounts irregular and one-off demand, and
+**regular buyers only** hides everything else. For copy-to-market builds the
 market side shows Industry's tradeability score and price-spike warning.
 Stability needs scans spread over several days.
 

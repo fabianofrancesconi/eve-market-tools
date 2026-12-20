@@ -619,10 +619,18 @@ def assemble_invention(conn, bps):
         [ACT_INVENTION, *t1_ids]):
         datacores.setdefault(r["t1"], []).append((r["material_id"], r["quantity"]))
 
+    inv_skills = {}  # t1_bp -> [(skill_id, level)] needed to run the invention job
+    for r in conn.execute(
+        f"SELECT blueprint_id AS t1, skill_id, level FROM skills "
+        f"WHERE activity_id = ? AND blueprint_id IN ({t1_marks})",
+        [ACT_INVENTION, *t1_ids]):
+        inv_skills.setdefault(r["t1"], []).append((r["skill_id"], r["level"]))
+
     for t2, (t1, runs) in inventor.items():
         info = {
             "t1_blueprint_id": t1,
             "datacores": datacores.get(t1, []),
+            "skills": inv_skills.get(t1, []),
             "probability": prob.get(t2),
             "runs_per_bpc": runs,
         }
@@ -1585,6 +1593,10 @@ def evaluate_industry(candidates, prices, adjusted, params):
             "sell_volume": sell_vol,   # live sell-book depth (units) at the hub
             "tradeability": None,   # patched for the top rows by the web layer
             "buildable": _buildable(bp, skill_profile, default_level),
+            # T2: can this character run the invention job itself (encryption +
+            # science skills)? None for items that aren't invented.
+            "can_invent": (_buildable({"skills": inv.get("skills", [])}, skill_profile, default_level)
+                           if inv else None),
             "me_used": bp_me,
             "te_used": bp_te,
             "owned_bp_me_te": bp["blueprint_id"] in owned_me_te,

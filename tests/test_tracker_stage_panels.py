@@ -713,9 +713,9 @@ class TestBuyBidsSurfacing:
 
     def test_buy_bids_read_walks_top_bids_gross_vs_listing_net(self):
         read = _sim_fn("_buyBidsRead")
-        # Highest bid first, capped at the remaining units.
+        # Highest bid first; whole contracts only, within the remaining units.
         assert "(y.unit_price||0)-(x.unit_price||0)" in read
-        assert "cap=ctx.remaining" in read and "cap-covered" in read
+        assert "cap=ctx.remaining" in read and "covered+q>cap" in read
         # Bids pay gross (issuer pays the fee); listing is net of tax+broker.
         assert "gross+=q*bid.unit_price" in read
         assert "(listPrice*(1-stax-bfee)-ctx.cpu)*covered" in read

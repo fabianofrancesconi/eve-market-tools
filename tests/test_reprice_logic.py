@@ -311,3 +311,46 @@ class TestListedRead:
         out = _read(None, book, _series(1_450_000, 1_550_000, 50))
         assert out["r"]["v"]["kind"] == "noorder"
         assert out["flag"] is None
+
+
+def _bids_read(bids, qty, cpu=1_000_000.0, list_price=1_500_000.0):
+    env = {"bids": bids, "qty": qty, "cpu": cpu, "list": list_price}
+    body = """
+const E=%s;
+const bb={n_bids:E.bids.length, best_bid:Math.max(...E.bids.map(x=>x.unit_price)),
+  total_qty:E.bids.reduce((a,x)=>a+x.qty,0), bids:E.bids};
+const IND={decider:{b1:{liveState:"done", live:{buy_bids:bb}}}};
+const fmtISKFull=v=>String(v);
+const stax=0.036, bfee=0.015;
+function _buildStage(){ return "planned"; }
+function _deciderState(b){ return IND.decider[b.id]; }
+function _signIsk(v){ return String(v); }
+function _deciderCtx(b){ return {s:{}, fees:{stax, bfee}, cpu:E.cpu, remaining:E.qty}; }
+process.stdout.write(JSON.stringify(_buyBidsRead({id:"b1"}, E.list)));
+""" % json.dumps(env)
+    return _run(body)
+
+
+class TestBuyBidsRead:
+    """An item-exchange contract is filled whole or not at all: a bid can only
+    take the batch if its quantity fits in the units left."""
+
+    def test_bid_bigger_than_batch_is_not_takeable(self):
+        r = _bids_read([{"unit_price": 4_000_000.0, "qty": 500}], qty=300)
+        assert r["covered"] == 0 and r["tooBig"] is True and r["cap"] == 300
+
+    def test_takes_only_whole_contracts_that_fit(self):
+        # Best bid (600 units) can't fit 300; the next two (200 + 100) can.
+        r = _bids_read([{"unit_price": 3_000_000.0, "qty": 600},
+                        {"unit_price": 2_000_000.0, "qty": 200},
+                        {"unit_price": 1_800_000.0, "qty": 100},
+                        {"unit_price": 1_700_000.0, "qty": 50}], qty=300)
+        assert r["covered"] == 300 and r["taken"] == 2
+        gross = 200 * 2_000_000.0 + 100 * 1_800_000.0
+        assert r["bidProfit"] == pytest.approx(gross - 1_000_000.0 * 300)
+        assert r["listProfit"] == pytest.approx((1_500_000.0 * (1 - 0.036 - 0.015) - 1_000_000.0) * 300)
+        assert r["gain"] > 0
+
+    def test_bid_under_listing_net_has_no_gain(self):
+        r = _bids_read([{"unit_price": 1_300_000.0, "qty": 10}], qty=10)
+        assert r["covered"] == 10 and r["gain"] < 0

@@ -2949,12 +2949,14 @@ function _insightShell({eyebrow, title, titleCls, sub, outlook, warn, note, bar,
     ${bar!=null?`<div class="ind-ins-bar"><i style="width:${Math.max(0,Math.min(100,bar)).toFixed(1)}%"></i></div>`:""}
     ${list.length?`<div class="ind-ins-stats">${list.map(stat).join("")}</div>`:""}`;
 }
-// Walk the buy-contract bids highest-first over the units they actually cover
-// (capped at the batch's remaining units). The issuer pays the contract fee,
-// so a bid pays gross — no tax/broker — against listing the same covered units
-// net of tax+broker. Returns null when there are no bids or no cost basis.
-// Display-only comparison: a bid is not a sale, so this never feeds frozen
-// economics, profitC, or the proven gate.
+// Walk the buy-contract bids highest-first, taking only whole contracts that
+// still fit in the batch's remaining units: an item-exchange contract is
+// all-or-nothing, so a bid for 500 units can't take a 300-unit batch. The
+// issuer pays the contract fee, so a bid pays gross — no tax/broker — against
+// listing the same covered units net of tax+broker. Returns null when there are
+// no bids or no cost basis; covered 0 (with tooBig) when every bid wants more
+// units than the batch has. Display-only comparison: a bid is not a sale, so
+// this never feeds frozen economics, profitC, or the proven gate.
 function _buyBidsRead(b, listPrice){
   const st=_deciderState(b);
   const bb=st&&st.live&&st.live.buy_bids;
@@ -2963,18 +2965,18 @@ function _buyBidsRead(b, listPrice){
   if(ctx.cpu==null||listPrice==null) return null;
   const {stax, bfee}=ctx.fees;
   const cap=ctx.remaining||Infinity;
-  let gross=0, covered=0;
+  let gross=0, covered=0, taken=0;
   const sorted=[...bb.bids].sort((x,y)=>(y.unit_price||0)-(x.unit_price||0));
   for(const bid of sorted){
-    if(covered>=cap) break;
-    const q=Math.min(Math.floor(bid.qty||0), cap-covered);
-    if(q>0 && bid.unit_price!=null){ gross+=q*bid.unit_price; covered+=q; }
+    const q=Math.floor(bid.qty||0);
+    if(q<=0 || bid.unit_price==null || covered+q>cap) continue;  // whole contracts only
+    gross+=q*bid.unit_price; covered+=q; taken++;
   }
-  if(!covered) return null;
+  if(!covered) return {covered:0, tooBig:true, cap};
   const bidProfit=gross-ctx.cpu*covered;
   const listProfit=(listPrice*(1-stax-bfee)-ctx.cpu)*covered;
   return {best_bid:bb.best_bid, n_bids:bb.n_bids, total_qty:bb.total_qty,
-          covered, bidProfit, listProfit, gain:bidProfit-listProfit};
+          covered, taken, avg_bid:gross/covered, bidProfit, listProfit, gain:bidProfit-listProfit};
 }
 // Buy-side contracts asking for this build's product, from the live decider
 // cache (do_ind_detail's buy_bids). Shows the best bid against your listing
@@ -2988,10 +2990,12 @@ function _buyBidsNote(b, listPrice){
   const r=_buyBidsRead(b, listPrice);
   let txt=`📥 Buy contract${bb.n_bids>1?"s":""}: best bid <b>${fmtISKFull(bb.best_bid)}/unit</b>`
     +` for ${qty.toLocaleString()} units (${bb.n_bids} contract${bb.n_bids>1?"s":""})`;
-  if(r){
+  if(r && r.tooBig){
+    txt+=`. Each wants more than the ${r.cap.toLocaleString()} unit${r.cap===1?"":"s"} you have here — a contract must be filled whole, so none can take this batch.`;
+  } else if(r){
     txt+=` — vs your ${fmtISKFull(listPrice)}/unit`;
     if(r.gain>0)
-      txt+=`. Alternative exit: accepting the top bids would bank ${_signIsk(r.bidProfit)} on ${r.covered.toLocaleString()} covered unit${r.covered===1?"":"s"} — ${_signIsk(r.gain)} more than listing them at your price.`;
+      txt+=`. Alternative exit: accepting ${r.taken===1?"that contract":`those ${r.taken} contracts`} whole would bank ${_signIsk(r.bidProfit)} on ${r.covered.toLocaleString()} unit${r.covered===1?"":"s"} — ${_signIsk(r.gain)} more than listing them at your price.`;
     else
       txt+=`, below what listing those units at your price would net.`;
   }
@@ -4243,8 +4247,8 @@ function _tileActionFlag(b){
     const read=stage==="built"?_builtRead(b):stage==="planned"?_plannedContractRead(b):r;
     const listPrice=read?(stage==="listed"?read.curPrice:read.price):null;
     const bb=_buyBidsRead(b, listPrice);
-    if(bb && bb.gain>0) return {action:"buybid",
-      tip:`Buy contracts bid ${fmtISKFull(bb.best_bid)}/unit for ${bb.covered.toLocaleString()} units — ${_signIsk(bb.gain)} more than listing them at ${fmtISKFull(listPrice)}/unit. A bid is not a sale.`};
+    if(bb && bb.covered>0 && bb.gain>0) return {action:"buybid",
+      tip:`Buy contracts bid ${fmtISKFull(bb.avg_bid)}/unit for ${bb.covered.toLocaleString()} units — ${_signIsk(bb.gain)} more than listing them at ${fmtISKFull(listPrice)}/unit. A bid is not a sale.`};
   }
   return null;
 }

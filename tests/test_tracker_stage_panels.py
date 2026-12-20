@@ -581,3 +581,31 @@ class TestContractSurfacing:
         assert "profitC:" in fn
         assert "_contractRevenue(qtyTot, fresh.contract_price" in fn
         assert "d.profit_contract!=null?d.profit_contract*n" in fn
+
+    def test_listed_read_computes_live_contract_profit(self):
+        read = _sim_fn("_listedRead")
+        assert "st.live.contract_price" in read
+        assert "_contractRevenue(qty, cPrice, cLot)" in read
+        assert "contractPrice:cPrice, contractProfit" in read
+
+    def test_listed_insight_shows_contract_only_when_it_beats_holding(self):
+        fn = _sim_fn("_insightInner")
+        listed = fn[fn.index('stage==="listed"'):fn.index('stage==="sold"')]
+        assert 'k:"Profit via contracts"' in listed
+        assert "lr.contractProfit" in listed and "lr.listProfit" in listed
+        assert "live contract reference" in listed
+
+    def test_tile_flag_surfaces_contracts_without_masking_actions(self):
+        fn = _sim_fn("_tileActionFlag")
+        assert "contracts" in fn
+        assert "r.contractProfit>r.listProfit" in fn
+        assert "r.contractProfit>r.instProfit" in fn
+        # Dump / re-price warnings take precedence over the contract flag.
+        assert fn.index("r.v.action") < fn.index("contracts")
+        assert 'contracts:"Contracts"' in _IND_JS
+
+    def test_decider_offers_contract_route_when_live_reference_exists(self):
+        fn = _sim_fn("_updateBuildDecider")
+        assert "Sell via contracts" in fn
+        assert "contractProfit!=null" in fn
+        assert "_contractRevenue(qty, cPrice, cLot)" in fn

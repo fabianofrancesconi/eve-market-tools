@@ -3039,6 +3039,11 @@ function _insightInner(b, stage, close){
       {k:"Your price", v:full(listedAt), cls:under?"neg":"", tip:listedAt==null?"No open sell order of this item found":"Your open sell order for this item"},
       {k:"Break-even", v:full(be), tip:_BE_TIP},
     ];
+    const contractStat=(lr && lr.contractProfit!=null && (lr.listProfit==null || lr.contractProfit>lr.listProfit))
+      ? {k:"Profit via contracts", v:_signIsk(lr.contractProfit), cls:pn(lr.contractProfit),
+         tip:`At the live contract reference ${full(lr.contractPrice)}/unit — 1% fee capped at 500K per run's lot, no tax/broker`}
+      : null;
+    if(contractStat) stats.push(contractStat);
     const bar=target>0?rz.units/target*100:0;
     const warn=under?_beWarn(ctx, listedAt, "Listed under break-even"):"";
     if(!lr){
@@ -3703,6 +3708,11 @@ function _updateBuildDecider(b, price){
   const instProfit=(instNetUnit!=null&&cpu!=null)?(instNetUnit-cpu)*fillQty:null;
   // How much patience buys you — the extra ISK the list route earns over dumping.
   const gain=(listProfit!=null&&instProfit!=null)?listProfit-instProfit:null;
+  // CONTRACT route — sell the remainder through the contract market at the
+  // live reference price, 1% fee capped at 500K per run's lot, no tax/broker.
+  const cPrice=(st.live&&st.live.contract_price!=null)?st.live.contract_price:null;
+  const cLot=(ctx.s.product&&ctx.s.product.quantity!=null)?ctx.s.product.quantity:qty;
+  const contractProfit=(cPrice!=null&&cpu!=null)?_contractRevenue(qty, cPrice, cLot)-cpu*qty:null;
 
   // Flag a dialled price under break-even — it's about the SLIDER price, which on
   // a listed build can differ from your real order (the "Why" block covers that).
@@ -3756,6 +3766,12 @@ function _updateBuildDecider(b, price){
         <div class="ind-dec-route-profit ${pn(instProfit)}">${_signIsk(instProfit)}</div>
         <div class="ind-dec-route-note">${bid==null?(buyBook?`no buy order will take ${qty.toLocaleString()} units (all demand a larger minimum)`:"nobody's buying right now"):fillQty<qty?`only ${fillQty.toLocaleString()} of ${qty.toLocaleString()} fit buy orders — rest unsold`:"into buy orders, immediate"}</div>
       </div>
+      ${contractProfit!=null?`<div class="ind-dec-route contract">
+        <div class="ind-dec-route-top"><span class="ind-dec-route-lbl">Sell via contracts</span>
+          <span class="ind-dec-route-p">${isk(cPrice)}/u</span></div>
+        <div class="ind-dec-route-profit ${pn(contractProfit)}">${_signIsk(contractProfit)}</div>
+        <div class="ind-dec-route-note">contract reference, 1% fee capped at 500K per run's lot — no tax or broker fee</div>
+      </div>`:""}
     </div>`;
 
   // ── Listed-stage "why" ───────────────────────────────────────────────────
@@ -4017,6 +4033,13 @@ function _listedRead(b){
   // from a buyer who can't take the batch.
   const dq=_dumpQuote(st, ctx.s.bid, qty);
   const instProfit=(dq.bid!=null&&cpu!=null)?(dq.bid*(1-stax)-cpu)*dq.fillQty:null;
+  // Contract exit — the third way out for a listed lot: sell the remaining
+  // units through the contract market at the live reference price. Same
+  // per-run-lot fee basis as _builtRead; callers compare it against holding
+  // at your listed price (curListProfit) and dumping (instProfit).
+  const cPrice=(st.live&&st.live.contract_price!=null)?st.live.contract_price:null;
+  const cLot=ctx.s.product&&ctx.s.product.quantity!=null?ctx.s.product.quantity:qty;
+  const contractProfit=(cPrice!=null&&cpu!=null)?_contractRevenue(qty, cPrice, cLot)-cpu*qty:null;
   // Thin spread: the buy orders take the WHOLE remainder within 1% of what your
   // listing would bank per unit — waiting earns next to nothing over dumping now.
   const thinSpread=haveReal && dq.bid!=null && dq.fillQty>=qty && dq.bid>=curPrice*0.99;
@@ -4077,7 +4100,8 @@ function _listedRead(b){
   const v=_callVerdict({noOrder:!haveReal, reprice, offHub:standing, atFront, noHistory:curRate==null,
                         thinSpread, weekAll:curWeekAll});
   return {v, curPrice, haveReal, qty, compAsk, reprice, target:reprice.target, dumpBid:dq.bid,
-          instProfit, listProfit:curListProfit, weekAll:curWeekAll, underBE,
+          instProfit, listProfit:curListProfit, contractPrice:cPrice, contractProfit,
+          weekAll:curWeekAll, underBE,
           be:ctx.be.list, queueLine, queueShort, diag};
 }
 // The board tile's action flag: the same Call the insight shows, from the cached
@@ -4086,12 +4110,17 @@ function _listedRead(b){
 function _tileActionFlag(b){
   const r=_listedRead(b);
   if(r && r.v.action) return {action:r.v.action, tip:`Suggested action: ${r.v.rec}`};
+  if(r && r.contractProfit!=null
+     && (r.listProfit==null || r.contractProfit>r.listProfit)
+     && (r.instProfit==null || r.contractProfit>r.instProfit))
+    return {action:"contracts",
+      tip:`Contracts pay ${fmtISKFull(r.contractProfit)} on the remaining ${r.qty.toLocaleString()} units at ${fmtISKFull(r.contractPrice)}/unit — more than holding or dumping`};
   const u=r?(r.underBE!=null?{price:r.curPrice, be:r.underBE}:null):_listedUnderBE(b);
   if(u) return {action:"underbe", tip:`Listed at ${fmtISKFull(u.price)}, under your break-even of ${fmtISKFull(eveSnapUp(u.be))} — every sale loses money`};
   return null;
 }
 // The label a tile flag shows for each action.
-const _TILE_FLAG_LABEL={dump:"Dump", reprice:"Re-price", underbe:"Below break-even"};
+const _TILE_FLAG_LABEL={dump:"Dump", reprice:"Re-price", underbe:"Below break-even", contracts:"Contracts"};
 // Copy the currently-dialled list price (snapped to a valid EVE price),
 // matching the modal's copy behaviour so a listed order pastes straight in.
 function _deciderCopy(b, btn){

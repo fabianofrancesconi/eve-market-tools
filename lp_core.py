@@ -83,29 +83,52 @@ def load_json(path, default):
         return default
 
 
+# Per-target write locks: do_char_data fetches characters concurrently and
+# several of them write the SAME store file at once (order events, jobs
+# counter, …). While one writer's os.replace() of the target is still
+# settling, Windows can transiently deny ANOTHER writer's replace of the same
+# target (WinError 5), and under enough contention the retry budget below is
+# not always long enough. Serializing same-target writers in-process removes
+# the race entirely; the retry stays as a safety net for cross-process
+# writers / AV / OneDrive transients. One lock per distinct path (bounded by
+# the number of store files).
+_SAVE_LOCKS_GUARD = threading.Lock()
+_SAVE_LOCKS = {}
+
+
+def _save_lock_for(path):
+    key = os.path.normcase(os.path.abspath(os.fspath(path)))
+    with _SAVE_LOCKS_GUARD:
+        lock = _SAVE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _SAVE_LOCKS[key] = lock
+        return lock
+
+
 def save_json(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Unique temp name per write: do_char_data fetches characters concurrently
-    # and several of them can write the SAME store file at once (order events,
-    # jobs counter, …). A shared "<path>.tmp" makes two writers race — the first
-    # os.replace() consumes the temp, the second raises FileNotFoundError and
-    # loses that character's fetch. A pid+thread-suffixed temp keeps them apart;
-    # os.replace stays atomic so readers still see a whole file.
+    # Unique temp name per write: a shared "<path>.tmp" would make two
+    # writers race — the first os.replace() consumes the temp, the second
+    # raises FileNotFoundError and loses that character's fetch. A
+    # pid+thread-suffixed temp keeps them apart; os.replace stays atomic so
+    # readers still see a whole file.
     tmp = Path(f"{path}.{os.getpid()}.{threading.get_ident()}.tmp")
-    with open(tmp, "w") as f:
-        json.dump(data, f)
-    # Windows can transiently deny the replace (WinError 5) while a
-    # concurrent writer's move of the SAME target is still settling — retry
-    # briefly instead of losing the write. On POSIX os.replace is atomic and
-    # this path never triggers.
-    for delay in (0.0, 0.02, 0.1, 0.3):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            if delay >= 0.3:
-                raise
-            time.sleep(delay)
+    with _save_lock_for(path):
+        with open(tmp, "w") as f:
+            json.dump(data, f)
+        # Windows can transiently deny the replace (WinError 5) against a
+        # cross-process writer / AV / OneDrive settling on the same target —
+        # retry briefly instead of losing the write. On POSIX os.replace is
+        # atomic and this path never triggers.
+        for delay in (0.0, 0.02, 0.1, 0.3):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if delay >= 0.3:
+                    raise
+                time.sleep(delay)
 
 
 # --- ESI / market access ---------------------------------------------------

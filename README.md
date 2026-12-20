@@ -406,6 +406,8 @@ detail panel's "Sell this batch" section shows a third *③ Contract* card
 (1% fee capped at 500K, no tax/broker). The profit-best figures take the
 highest of List / Instant / Contract.
 
+**Best to craft now** — above the contract table, a strip cross-references the contract price signal with your last Industry scan. It shows the top 10 craftable items ranked by contract margin, each with a trend indicator (↑ rising / ↓ falling / → flat) and a **→ Industry** button that jumps straight to that item's detail panel. Only realistic opportunities are shown: items you can build (skills + BPO), can afford (wallet), and that are profitable after costs. Contract ask is a reference exit, not a guaranteed fill.
+
 ---
 
 ## Data sources

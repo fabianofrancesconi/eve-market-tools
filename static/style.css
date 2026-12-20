@@ -3568,3 +3568,31 @@
   .ct-r-meta { margin-left:auto; color:var(--dim); font-size:11.5px; white-space:nowrap; }
   #contract-tbl tr.ct-row-focus { background:rgba(79,195,247,.08); }
   #contract-tbl td.ct-focused { color:var(--cyan); }
+
+  /* ── Contract craft strip: "Best to craft now" ── */
+  .contract-craft-strip { padding:0 18px 12px; }
+  .ct-craft-head { display:flex; align-items:baseline; gap:10px; margin-bottom:8px; flex-wrap:wrap; }
+  .ct-craft-title { font-size:13px; font-weight:700; color:var(--fg); }
+  .ct-craft-sub { font-size:11px; color:var(--dim); }
+  .ct-craft-empty { font-size:12.5px; color:var(--dim); padding:8px 0; }
+  .ct-craft-empty b { color:var(--cyan); }
+  .ct-craft-list { display:flex; flex-direction:column; gap:4px; }
+  .ct-craft-item {
+    display:flex; gap:10px; align-items:baseline; flex-wrap:wrap;
+    background:var(--panel); border:1px solid var(--line); border-radius:6px;
+    padding:7px 10px; font-size:12.5px;
+  }
+  .ct-craft-name { color:var(--fg); font-weight:600; min-width:0; }
+  .ct-craft-ask { color:var(--green2); font-weight:600; font-variant-numeric:tabular-nums; }
+  .ct-craft-trend { font-size:11px; padding:1px 6px; border-radius:3px; border:1px solid var(--line2); color:var(--dim); }
+  .ct-craft-trend.pos { color:var(--green2); border-color:rgba(105,240,174,.3); }
+  .ct-craft-trend.neg { color:var(--red); border-color:rgba(255,107,107,.3); }
+  .ct-craft-margin { font-weight:700; font-variant-numeric:tabular-nums; }
+  .ct-craft-margin.pos { color:var(--green2); }
+  .ct-craft-cost { color:var(--dim); font-size:11.5px; font-variant-numeric:tabular-nums; }
+  .ct-craft-go {
+    margin-left:auto; font-size:11.5px; font-weight:600;
+    color:var(--cyan); background:transparent; border:1px solid var(--line2);
+    border-radius:4px; padding:2px 8px; cursor:pointer; white-space:nowrap;
+  }
+  .ct-craft-go:hover { background:rgba(79,195,247,.1); border-color:var(--cyan); }

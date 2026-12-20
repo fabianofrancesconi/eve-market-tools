@@ -402,7 +402,7 @@ function indRowHtml(r, idx){
     if(c.k==="buildable") cls+=v?" pos":" neg";
     return `<td class="${cls.trim()}">${txt}</td>`;
   }).join("");
-  return `<tr style="cursor:pointer" data-ridx="${idx}">${tds}</tr>`;
+  return `<tr style="cursor:pointer" data-ridx="${idx}" data-pid="${r.product_id||''}">${tds}</tr>`;
 }
 
 function renderIndTable(){
@@ -907,6 +907,25 @@ function closeIndDetail(){
   IND.openDetail=null;
   document.querySelectorAll("#ind-tbl tr.ind-active").forEach(r=>r.classList.remove("ind-active"));
 }
+// Focus a specific product in the Industry tab (called from the Contracts tab's
+// "Best to craft" strip). Switches to Industry, renders the table, finds the
+// matching row and opens its detail panel.
+function indFocusProduct(productId){
+  if(typeof IND==="undefined"||!IND.rows||!IND.rows.length){
+    setStatus("Run an Industry scan first to see craft margins.",true);return;
+  }
+  const row=IND.rows.find(r=>r.product_id===productId);
+  if(!row){ setStatus("Item not found in the Industry scan.",true); return; }
+  renderIndTable();
+  const tr=document.querySelector(`tr[data-pid="${productId}"]`);
+  if(tr){
+    tr.scrollIntoView({block:"center",behavior:"smooth"});
+    openIndDetail(row,tr);
+  }else{
+    setStatus(`Found ${row.product_name} in Industry — scroll to find it in the table.`);
+  }
+}
+
 function openIndDetail(row, clickedTr){
   closeIndDetail();
   if(!clickedTr) return;

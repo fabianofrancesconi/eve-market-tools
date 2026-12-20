@@ -226,6 +226,7 @@ async function _doLoadContractMarket(){
     }));
     hideContractProgress();
     renderContractStatus(); renderContractTable(); renderContractRecent();
+    renderCraftStrip();
   }catch(err){
     hideContractProgress();
     setStatus("Contract load failed: "+err.message, true);
@@ -258,11 +259,107 @@ async function rescanContractMarket(){
   }
 }
 
+// ── Best to craft now ──────────────────────────────────────────────────────
+// Cross-references the contract signal with the Industry scan (IND.rows) to
+// surface realistic craft opportunities: buildable, affordable, profitable
+// via contract, and not requiring T2 invention. Ranked by margin.
+
+function ctCraftLookup(){
+  if(typeof IND==="undefined"||!IND.rows||!IND.rows.length) return new Map();
+  const m=new Map();
+  for(const r of IND.rows){ if(r.product_id!=null) m.set(r.product_id,r); }
+  return m;
+}
+
+function ctCraftable(r,wallet){
+  if(!r.buildable) return false;
+  if(r.requires_invention) return false;
+  if(!r.bp_available && !r.owned_bp_me_te) return false;
+  if(r.profit_contract==null || r.profit_contract<=0) return false;
+  if(r.missing_price) return false;
+  if(wallet!=null){
+    const owns=r.owned_bp_me_te||(r.other_owners&&r.other_owners.length);
+    if(owns){ if(r.total_cost>wallet) return false; }
+    else if(r.bp_price!=null){ if(r.bp_price+r.total_cost>wallet) return false; }
+  }
+  return true;
+}
+
+function ctTrendLabel(hist){
+  if(!hist||hist.length<2) return {label:"—",cls:""};
+  const first=hist[0].price, last=hist[hist.length-1].price;
+  if(!first||first===0) return {label:"—",cls:""};
+  const ch=(last-first)/first;
+  if(ch>0.05) return {label:"↑ rising",cls:"pos"};
+  if(ch<-0.05) return {label:"↓ falling",cls:"neg"};
+  return {label:"→ flat",cls:""};
+}
+
+function renderCraftStrip(){
+  const el=$("#contract-craft-strip");
+  if(!el) return;
+  const lookup=ctCraftLookup();
+  if(!lookup.size){
+    el.innerHTML=`<div class="ct-craft-head"><span class="ct-craft-title">⚒ Best to craft now</span></div>
+      <div class="ct-craft-empty">Run an <b>Industry scan</b> first — the craft strip cross-references contract prices with your buildable, affordable items.</div>`;
+    el.classList.remove("hidden");
+    return;
+  }
+  const wallet=(typeof indWallet==="function")?indWallet():null;
+  const cands=[];
+  for(const [tid,indRow] of lookup){
+    if(!ctCraftable(indRow,wallet)) continue;
+    const ctRow=CT.rows.find(r=>String(r.type_id)===String(tid));
+    if(!ctRow) continue;
+    cands.push({
+      type_id:tid, name:indRow.product_name,
+      ask:ctRow.median, trend:ctRow.history||[],
+      margin:indRow.margin_contract, profit:indRow.profit_contract,
+      cost:indRow.total_cost, bp:indRow.bp_price,
+      bpId:indRow.blueprint_id,
+    });
+  }
+  cands.sort((a,b)=>(b.margin||0)-(a.margin||0));
+  const top=cands.slice(0,10);
+  if(!top.length){
+    el.innerHTML=`<div class="ct-craft-head"><span class="ct-craft-title">⚒ Best to craft now</span></div>
+      <div class="ct-craft-empty">No realistic craft opportunities right now — items with a contract signal are either unbuildable for your skills, unaffordable, or unprofitable via contract.</div>`;
+    el.classList.remove("hidden");
+    return;
+  }
+  el.innerHTML=`<div class="ct-craft-head">
+      <span class="ct-craft-title">⚒ Best to craft now</span>
+      <span class="ct-craft-sub">${top.length} realistic · ranked by margin · contract ask is a reference, not a guaranteed fill</span>
+    </div>
+    <div class="ct-craft-list">`+
+    top.map(c=>{
+      const t=ctTrendLabel(c.trend);
+      const costStr=c.bp!=null?`cost ${fmtISK(c.cost)} + BPO ${fmtISK(c.bp)}`:`cost ${fmtISK(c.cost)}`;
+      return `<div class="ct-craft-item">
+        <span class="ct-craft-name">${c.name}</span>
+        <span class="ct-craft-ask">ask ${fmtISK(c.ask)}</span>
+        <span class="ct-craft-trend ${t.cls}">${t.label}</span>
+        <span class="ct-craft-margin pos">+${fmtISK(c.profit)} · ${(c.margin*100).toFixed(1)}%</span>
+        <span class="ct-craft-cost">${costStr}</span>
+        <button class="ct-craft-go" data-pid="${c.type_id}" data-bp="${c.bpId}" title="Open in Industry tab">→ Industry</button>
+      </div>`;
+    }).join("")+"</div>";
+  el.classList.remove("hidden");
+  el.querySelectorAll(".ct-craft-go").forEach(btn=>{
+    btn.onclick=(e)=>{
+      e.stopPropagation();
+      const pid=parseInt(btn.dataset.pid);
+      switchTab("ind");
+      setTimeout(()=>{ if(typeof indFocusProduct==="function") indFocusProduct(pid); },150);
+    };
+  });
+}
+
 // First entry into the tab: load once; afterwards the user drives it via
 // Load / Rescan (the background loop keeps the server-side store fresh).
 function contractsOnEnterTab(){
   if(!CT.loaded && !CT.loading && !CT.rescanning) loadContractMarket();
-  else renderContractStatus();
+  else { renderContractStatus(); renderCraftStrip(); }
 }
 
 // ── Wiring ─────────────────────────────────────────────────────────────────

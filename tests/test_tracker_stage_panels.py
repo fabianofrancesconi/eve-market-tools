@@ -69,6 +69,34 @@ function _tileActionFlag(){ return null; }
     assert out.returncode == 0, out.stderr
 
 
+def _buy_note_js(body):
+    """Execute the real _buyBidsRead/_buyBidsNote/_isInProgressStage in node
+    with stubbed decider state, build table and formatters. ``B`` maps a build
+    id to its {cpu, remaining, bids} decider entry; ``IND.builds`` holds the
+    sibling builds the note scans."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    names = ("_isInProgressStage", "_buyBidsRead", "_buyBidsNote")
+    source = "\n".join("f" + _sim_fn(n) for n in names)
+    script = """
+const assert = require("node:assert/strict");
+const IND = {builds: [], decider: {}};
+function fmtISKFull(v){ return v==null ? "—" : String(v); }
+function _signIsk(v){ return (v>=0?"+":"-") + String(Math.abs(v)); }
+function _buildStage(b){ return b.stage||"planned"; }
+const B = {};
+function _deciderState(b){ const e=B[b.id];
+  return (e&&e.bids)?{live:{buy_bids:e.bids}}:{live:null}; }
+function _deciderCtx(b){ const e=B[b.id]||{};
+  return {cpu:e.cpu==null?0:e.cpu, fees:{stax:0.02, bfee:0.01},
+          remaining:e.remaining==null?1:e.remaining}; }
+"""
+    out = subprocess.run([node, "-e", script + source + "\n" + body],
+                         capture_output=True, text=True, timeout=20, encoding="utf-8")
+    assert out.returncode == 0, out.stderr
+
+
 class TestBpoLevels:
     def test_current_levels_render_under_names_in_planner_and_tracker(self):
         _bpo_js("""
@@ -730,6 +758,89 @@ class TestBuyBidsSurfacing:
         assert "below what listing" in note
         # Alternative-exit wording is inside the gain>0 branch only.
         assert note.index("r.gain>0") < note.index("Alternative exit")
+
+    def test_buy_bids_note_too_big_softened_when_a_small_bid_fits(self):
+        # Every SHOWN bid exceeds the batch, but smallest_bid_qty (spans ALL
+        # bids, pre-truncation) says a fitting bid exists off-window: the note
+        # must soften instead of claiming "none can take this batch".
+        bb = ("{n_bids:2, best_bid:500, total_qty:50, smallest_bid_qty:5, "
+              "bids:[{qty:20,unit_price:500},{qty:30,unit_price:400}]}")
+        _buy_note_js(f"""
+const b={{id:1, product_type_id:100}};
+B[1]={{cpu:0, remaining:10, bids:{bb}}};
+const note=_buyBidsNote(b, 600);
+assert(note.includes("Each of the 2 bids shown wants more than the 10 units"), note);
+assert(note.includes("a smaller bid elsewhere on the board does fit this batch"), note);
+assert(!note.includes("none can take this batch"), note);   // no over-claim
+assert(note.includes("A bid is not a sale"), note);
+""")
+
+    def test_buy_bids_note_too_big_strong_when_all_bids_too_big(self):
+        # smallest_bid_qty > cap: even the smallest lot on the board cannot
+        # fit this batch, so the strong claim is exact.
+        bb = ("{n_bids:2, best_bid:500, total_qty:50, smallest_bid_qty:20, "
+              "bids:[{qty:20,unit_price:500},{qty:30,unit_price:400}]}")
+        _buy_note_js(f"""
+const b={{id:1, product_type_id:100}};
+B[1]={{cpu:0, remaining:10, bids:{bb}}};
+const note=_buyBidsNote(b, 600);
+assert(note.includes("so none can take this batch"), note);
+assert(!note.includes("does fit this batch"), note);
+assert(note.includes("A bid is not a sale"), note);
+""")
+
+    def test_buy_bids_note_too_big_missing_scalar_falls_back_to_strong(self):
+        # Old payloads / harnesses without smallest_bid_qty: keep the strong
+        # claim (typeof guard) rather than silently softening.
+        bb = "{n_bids:1, best_bid:500, total_qty:20, bids:[{qty:20,unit_price:500}]}"
+        _buy_note_js(f"""
+const b={{id:1, product_type_id:100}};
+B[1]={{cpu:0, remaining:10, bids:{bb}}};
+const note=_buyBidsNote(b, 600);
+assert(note.includes("so none can take this batch"), note);
+assert(!note.includes("does fit this batch"), note);
+""")
+
+    def test_buy_bids_note_sibling_builds_sum_in_progress_units(self):
+        # Siblings of the same product still in progress (planned/building)
+        # compete for the same bid demand. Self, finished stages and other
+        # products must not count; a snapshot-only product still matches.
+        bb = "{n_bids:1, best_bid:500, total_qty:5, bids:[{qty:5,unit_price:500}]}"
+        _buy_note_js(f"""
+const b={{id:1, product_type_id:100}};
+B[1]={{cpu:0, remaining:10, bids:{bb}}};
+B[2]={{remaining:7}}; B[3]={{remaining:4}}; B[6]={{remaining:3}};
+IND.builds=[
+  {{id:1, product_type_id:100, stage:"planned"}},          // self → excluded
+  {{id:2, product_type_id:100, stage:"planned"}},          // counted (7)
+  {{id:3, product_type_id:100, stage:"building"}},         // counted (4)
+  {{id:4, product_type_id:100, stage:"listed"}},           // not in progress
+  {{id:5, product_type_id:200, stage:"planned"}},          // other product
+  {{id:6, snapshot:{{product:{{type_id:100}}}}, stage:"building"}}  // fallback (3)
+];
+const note=_buyBidsNote(b, 600);
+assert(note.includes("3 other builds of this product"), note);
+assert(note.includes("14 unsold units between them"), note);
+""")
+
+    def test_buy_bids_note_sibling_singular_and_product_guard(self):
+        bb = "{n_bids:1, best_bid:500, total_qty:5, bids:[{qty:5,unit_price:500}]}"
+        _buy_note_js(f"""
+const b={{id:1, product_type_id:100}};
+B[1]={{cpu:0, remaining:10, bids:{bb}}};
+B[2]={{remaining:1}};
+IND.builds=[{{id:2, product_type_id:100}}];   // stage stub defaults to "planned"
+const note=_buyBidsNote(b, 600);
+assert(note.includes("1 other build of this product"), note);
+assert(note.includes("1 unsold unit between them"), note);
+// Build with no product at all → the sibling block is skipped entirely, even
+// when a product-less sibling exists (undefined product must not match).
+B[9]={{cpu:0, remaining:10, bids:{bb}}};
+IND.builds=[{{id:8, stage:"planned"}}];
+const note2=_buyBidsNote({{id:9}}, 600);
+assert(!note2.includes("Also in progress"), note2);
+assert(note2.includes("A bid is not a sale"), note2);
+""")
 
     def test_note_rendered_in_planned_built_and_listed(self):
         fn = _sim_fn("_insightInner")

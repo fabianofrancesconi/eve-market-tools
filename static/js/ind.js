@@ -2964,7 +2964,7 @@ function _buyBidsRead(b, listPrice){
   const ctx=_deciderCtx(b);
   if(ctx.cpu==null||listPrice==null) return null;
   const {stax, bfee}=ctx.fees;
-  const cap=ctx.remaining||Infinity;
+  const cap=ctx.remaining;   // _deciderCtx guarantees ≥ 1 unit
   let gross=0, covered=0, taken=0;
   const sorted=[...bb.bids].sort((x,y)=>(y.unit_price||0)-(x.unit_price||0));
   for(const bid of sorted){
@@ -2991,13 +2991,36 @@ function _buyBidsNote(b, listPrice){
   let txt=`📥 Buy contract${bb.n_bids>1?"s":""}: best bid <b>${fmtISKFull(bb.best_bid)}/unit</b>`
     +` for ${qty.toLocaleString()} units (${bb.n_bids} contract${bb.n_bids>1?"s":""})`;
   if(r && r.tooBig){
-    txt+=`. Each wants more than the ${r.cap.toLocaleString()} unit${r.cap===1?"":"s"} you have here — a contract must be filled whole, so none can take this batch.`;
+    // Every bid shown wants more than this batch. "None can take it" is only
+    // exact when ALL bids are too big — smallest_bid_qty spans every listed
+    // bid (pre-truncation), so a smallest ≤ cap means a fitting bid exists
+    // outside the shown window; soften instead of over-claiming. Missing
+    // (old payload) falls back to the strong claim.
+    const small=bb.smallest_bid_qty;
+    if(typeof small==="number" && small<=r.cap)
+      txt+=`. Each of the ${bb.bids.length} bid${bb.bids.length===1?"":"s"} shown wants more than the ${r.cap.toLocaleString()} unit${r.cap===1?"":"s"} you have here — a contract must be filled whole, but a smaller bid elsewhere on the board does fit this batch.`;
+    else
+      txt+=`. Each wants more than the ${r.cap.toLocaleString()} unit${r.cap===1?"":"s"} you have here — a contract must be filled whole, so none can take this batch.`;
   } else if(r){
     txt+=` — vs your ${fmtISKFull(listPrice)}/unit`;
     if(r.gain>0)
       txt+=`. Alternative exit: accepting ${r.taken===1?"that contract":`those ${r.taken} contracts`} whole would bank ${_signIsk(r.bidProfit)} on ${r.covered.toLocaleString()} unit${r.covered===1?"":"s"} — ${_signIsk(r.gain)} more than listing them at your price.`;
     else
       txt+=`, below what listing those units at your price would net.`;
+  }
+  // Sibling builds of the same product still in progress (planned/building):
+  // their unsold units compete for the same bid demand. Display-only context —
+  // the profit maths above stays per-build, untouched. Product match on the
+  // top-level product_type_id (set at build creation), snapshot as fallback.
+  const pid=(b.product_type_id!=null)?b.product_type_id:((b.snapshot||{}).product||{}).type_id;
+  if(pid!=null){
+    const sib=(IND.builds||[]).filter(s=>s.id!==b.id
+      &&((s.product_type_id!=null)?s.product_type_id:((s.snapshot||{}).product||{}).type_id)===pid
+      &&_isInProgressStage(_buildStage(s)));
+    if(sib.length){
+      const units=sib.reduce((a,s)=>a+(_deciderCtx(s).remaining||0),0);
+      txt+=` Also in progress: ${sib.length} other build${sib.length===1?"":"s"} of this product — ${units.toLocaleString()} unsold unit${units===1?"":"s"} between them.`;
+    }
   }
   return txt+` A bid is not a sale and doesn't change the profit above — accept it in EVE if you want a faster exit.`;
 }

@@ -1930,8 +1930,8 @@ function indRefreshLiveMarket(){
   IND.builds.forEach(b=>{
     if(b.archived || b.stopped) return;
     const stage=_buildStage(b), focused=b.id===IND.focusedBuild;
-    if(stage==="listed" || (focused && (stage==="built" || stage==="building")))
-      _deciderEnsure(b, stage!=="building" || _buildJobReady(b));
+    if(stage==="listed" || (focused && (stage==="planned" || stage==="built" || stage==="building")))
+      _deciderEnsure(b, stage!=="planned" && (stage!=="building" || _buildJobReady(b)));
   });
 }
 
@@ -2937,10 +2937,16 @@ function _insightInner(b, stage, close){
   if(stage==="planned"){
     // "Is it started yet?" — the only thing that moves a planned build forward is
     // starting the job in game; the economics are the stake, shown as three stats.
-    const contractStat=(econ.profitC!=null && (econ.profitL==null || econ.profitC>econ.profitL))
-      ? {k:"Profit via contracts", v:_signIsk(econ.profitC), cls:pn(econ.profitC),
-         tip:`Forecast at the frozen contract reference ${full(s.contract_price)}/unit — 1% fee capped at 500K per run's lot, no tax/broker`}
-      : null;
+    const liveC=_plannedContractRead(b);
+    const contractStat=(liveC && !liveC.loading)
+      ? (liveC.contractProfit!=null && (liveC.listProfit==null || liveC.contractProfit>liveC.listProfit))
+        ? {k:"Profit via contracts", v:_signIsk(liveC.contractProfit), cls:pn(liveC.contractProfit),
+           tip:`At the live contract reference ${full(liveC.contractPrice)}/unit — 1% fee capped at 500K per run's lot, no tax/broker`}
+        : null
+      : (econ.profitC!=null && (econ.profitL==null || econ.profitC>econ.profitL))
+        ? {k:"Profit via contracts", v:_signIsk(econ.profitC), cls:pn(econ.profitC),
+           tip:`Forecast at the frozen contract reference ${full(s.contract_price)}/unit — 1% fee capped at 500K per run's lot, no tax/broker`}
+        : null;
     const stats=[
       {k:"Batch cost", v:isk(econ.cost), tip:"Materials + job install (+ invention) for the whole batch, at the prices frozen when tracked"},
       {k:"Profit if listed", v:_signIsk(econ.profitL), cls:pn(econ.profitL), tip:"Forecast at the frozen ask — the market can move by delivery"},
@@ -3153,18 +3159,18 @@ function _insightInner(b, stage, close){
 }
 // Re-paint a build's insight from the current decider cache — called as the live
 // quote / order book land. A no-op when the build isn't open or its stage has no
-// async inputs (planned/sold/stopped are fully static).
+// async inputs (sold/stopped are fully static).
 function _renderInsight(b){
   const root=document.querySelector(`.ind-insight[data-id="${CSS.escape(b.id)}"]`);
   if(!root) return;
   const stage=root.dataset.stage;
-  if(stage!=="building"&&stage!=="built"&&stage!=="listed") return;
+  if(stage!=="planned"&&stage!=="building"&&stage!=="built"&&stage!=="listed") return;
   root.innerHTML=_insightInner(b, stage, null);
 }
 // Wire an insight: its copy buttons (delegated on the persistent root, since the
 // inner HTML is replaced as data lands) and the fetches its stage needs — the live
-// quote for building/built/listed, plus the order book for built/listed. Shares
-// the decider's cache so opening Details afterwards costs no extra requests.
+// quote for planned/building/built/listed, plus the order book for built/listed.
+// Shares the decider's cache so opening Details afterwards costs no extra requests.
 function _wireInsight(card, b){
   const root=card.querySelector(`.ind-insight[data-id="${CSS.escape(b.id)}"]`);
   if(!root) return;
@@ -3173,8 +3179,8 @@ function _wireInsight(card, b){
     if(c){ e.preventDefault(); _deciderCopyValue(+c.dataset.price, c); }
   });
   const stage=root.dataset.stage;
-  if(stage!=="building"&&stage!=="built"&&stage!=="listed") return;
-  _deciderEnsure(b, stage!=="building" || _buildJobReady(b));
+  if(stage!=="planned"&&stage!=="building"&&stage!=="built"&&stage!=="listed") return;
+  _deciderEnsure(b, stage!=="planned" && (stage!=="building" || _buildJobReady(b)));
 }
 // A building job whose end time has passed — finished in EVE, awaiting delivery.
 function _buildJobReady(b){
@@ -3238,6 +3244,23 @@ function _contractRevenue(qty, unitPrice, lotQty){
     left-=q;
   }
   return net;
+}
+// Live contract exit for a Planned build: same fee math as _builtRead (per-run
+// lot, 1% fee capped at 500K, no tax/broker) over the whole batch, compared
+// against listing at the live undercut ask. Returns {loading:true} while the
+// live quote is in flight and null on fetch error, so the Planned insight can
+// keep its frozen stat until a live read exists.
+function _plannedContractRead(b){
+  const st=_deciderState(b), ctx=_deciderCtx(b);
+  if(st.liveState==="idle"||st.liveState==="loading") return {loading:true};
+  if(st.liveState!=="done"||!st.live) return null;
+  const {stax, bfee}=ctx.fees, cpu=ctx.cpu, qty=ctx.remaining;
+  const price=(st.live.ask!=null)?eveUndercut(st.live.ask):ctx.s.ask;
+  const listProfit=(price!=null&&cpu!=null)?(price*(1-stax-bfee)-cpu)*qty:null;
+  const cPrice=st.live.contract_price;
+  const cLot=ctx.s.product&&ctx.s.product.quantity!=null?ctx.s.product.quantity:qty;
+  const contractProfit=(cPrice!=null&&cpu!=null)?_contractRevenue(qty, cPrice, cLot)-cpu*qty:null;
+  return {contractPrice:cPrice, contractProfit, listProfit};
 }
 function _builtRead(b){
   const st=_deciderState(b), ctx=_deciderCtx(b);

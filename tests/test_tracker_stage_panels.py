@@ -563,6 +563,76 @@ class TestContractSurfacing:
         assert 'k:"Profit via contracts"' in planned
         assert "econ.profitC" in planned and "econ.profitL" in planned
         assert "frozen contract reference" in planned
+        # ...but only as the fallback until a live read exists.
+        assert "_plannedContractRead(b)" in planned
+        assert "live contract reference" in planned
+
+    def test_planned_live_read_mirrors_built_contract_math(self):
+        read = _sim_fn("_plannedContractRead")
+        assert "st.live.contract_price" in read
+        assert "_contractRevenue(qty, cPrice, cLot)" in read
+        # Compared against listing at the live undercut ask, live fees — the
+        # same basis _builtRead uses, over the whole batch (ctx.remaining).
+        assert "eveUndercut(st.live.ask)" in read
+        assert "(1-stax-bfee)" in read.replace(" ", "")
+        assert "qty=ctx.remaining" in read.replace(" ", "")
+        # No live quote yet / fetch error → no live read, frozen stat stays.
+        assert 'return {loading:true}' in read
+        assert 'if(st.liveState!=="done"||!st.live) return null' in read
+        # Planned insight is win-only on the LIVE numbers too.
+        planned = _sim_fn("_insightInner")
+        planned = planned[planned.index('stage==="planned"'):planned.index('stage==="building"')]
+        assert "liveC.contractProfit>liveC.listProfit" in planned.replace(" ", "")
+
+    def test_planned_insight_fetches_live_quote(self):
+        wire = _sim_fn("_wireInsight")
+        assert 'stage!=="planned"' in wire
+        # Live quote only — no order book for a not-yet-built batch.
+        assert 'stage!=="planned" && (stage!=="building"' in wire
+        assert 'stage!=="planned"' in _sim_fn("_renderInsight")
+        refresh = _sim_fn("indRefreshLiveMarket")
+        assert 'stage==="planned"' in refresh
+
+    def test_planned_contract_read_behaviour(self):
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node not installed")
+        source = "\n".join("f" + _sim_fn(n) for n in ("_contractRevenue", "_plannedContractRead"))
+        script = """
+let _state, _ctx;
+function _deciderState(){ return _state; }
+function _deciderCtx(){ return _ctx; }
+function eveUndercut(p){ return p - 1; }
+const ctx = {fees:{stax:0.06, bfee:0.03}, cpu:100, remaining:10,
+             s:{ask:1500, product:{quantity:5}}};
+const assert = require("node:assert/strict");
+// Still fetching → caller keeps the frozen stat.
+_state = {liveState:"loading", live:null}; _ctx = ctx;
+assert.deepEqual(_plannedContractRead({}), {loading:true});
+// Fetch error → no live read (frozen fallback).
+_state = {liveState:"error", live:null}; _ctx = ctx;
+assert.equal(_plannedContractRead({}), null);
+// Live read: contract 1000/unit vs listing at 1999 (undercut of 2000).
+// Revenue: 2 lots of 5 × 1000 = 10000, fee 1% = 100 → 9900 − cost 1000 = 8900.
+_state = {liveState:"done", live:{ask:2000, contract_price:1000}}; _ctx = ctx;
+let r = _plannedContractRead({});
+assert.equal(r.contractPrice, 1000);
+assert.equal(r.contractProfit, 8900);
+assert.ok(Math.abs(r.listProfit - (1999*0.91 - 100)*10) < 1e-9);
+// A hot contract price beats the listing profit.
+_state = {liveState:"done", live:{ask:2000, contract_price:3000}};
+r = _plannedContractRead({});
+assert.equal(r.contractProfit, 28700);
+assert.ok(r.contractProfit > r.listProfit);
+// No proven contract reference → no contract exit at all.
+_state = {liveState:"done", live:{ask:2000, contract_price:null}};
+r = _plannedContractRead({});
+assert.equal(r.contractProfit, null);
+assert.equal(r.contractPrice, null);
+"""
+        out = subprocess.run([node, "-e", script + "\n" + source],
+                             capture_output=True, text=True, timeout=20, encoding="utf-8")
+        assert out.returncode == 0, out.stderr
 
     def test_built_shows_live_contract_only_when_it_beats_listing(self):
         fn = _sim_fn("_insightInner")

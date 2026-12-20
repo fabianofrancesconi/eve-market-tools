@@ -48,8 +48,9 @@ class TestWiring:
 
     def test_order_book_fetched_only_once_ready(self):
         # The insight wiring and the background sweep both ask for the market
-        # (order book + history) for a building card only when its job is done.
-        assert _IND_JS.count('_deciderEnsure(b, stage!=="building" || _buildJobReady(b))') == 2
+        # (order book + history) for a building card only when its job is done,
+        # and never for a planned card (live quote only).
+        assert _IND_JS.count('_deciderEnsure(b, stage!=="planned" && (stage!=="building" || _buildJobReady(b)))') == 2
         # The countdown hitting zero flips the card and kicks that fetch.
         assert "_deciderEnsure(bb, true)" in _IND_JS
 

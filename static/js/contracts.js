@@ -272,10 +272,10 @@ function ctCraftLookup(){
 }
 
 function ctCraftable(r,wallet){
+  // Structural filters only — profit is computed live in renderCraftStrip.
   if(!r.buildable) return false;
   if(r.requires_invention) return false;
   if(!r.bp_available && !r.owned_bp_me_te) return false;
-  if(r.profit_contract==null || r.profit_contract<=0) return false;
   if(r.missing_price) return false;
   if(wallet!=null){
     const owns=r.owned_bp_me_te||(r.other_owners&&r.other_owners.length);
@@ -283,6 +283,20 @@ function ctCraftable(r,wallet){
     else if(r.bp_price!=null){ if(r.bp_price+r.total_cost>wallet) return false; }
   }
   return true;
+}
+
+// Compute contract profit/margin live from CT data (not the stale scan value).
+function ctContractProfit(indRow,ctRow){
+  const outQty=indRow.out_qty||1;
+  const ask=ctRow.median;
+  if(!ask||ask<=0) return null;
+  // 1% fee capped at 500k per sale, no tax/broker.
+  const fee=Math.min(ask*outQty*0.01,500000);
+  const revenue=ask*outQty-fee;
+  const cost=indRow.total_cost||0;
+  const profit=revenue-cost;
+  if(profit<=0) return null;
+  return {profit,margin:profit/revenue};
 }
 
 function ctTrendLabel(hist){
@@ -307,14 +321,22 @@ function renderCraftStrip(){
   }
   const wallet=(typeof indWallet==="function")?indWallet():null;
   const cands=[];
+  let nNoContract=0,nUnbuildable=0,nUnaffordable=0,nUnprofitable=0;
   for(const [tid,indRow] of lookup){
-    if(!ctCraftable(indRow,wallet)) continue;
     const ctRow=CT.rows.find(r=>String(r.type_id)===String(tid));
-    if(!ctRow) continue;
+    if(!ctRow){ nNoContract++; continue; }
+    if(!ctCraftable(indRow,wallet)){
+      if(!indRow.buildable) nUnbuildable++;
+      else if(indRow.missing_price) nUnbuildable++;
+      else nUnaffordable++;
+      continue;
+    }
+    const p=ctContractProfit(indRow,ctRow);
+    if(!p){ nUnprofitable++; continue; }
     cands.push({
       type_id:tid, name:indRow.product_name,
       ask:ctRow.median, trend:ctRow.history||[],
-      margin:indRow.margin_contract, profit:indRow.profit_contract,
+      margin:p.margin, profit:p.profit,
       cost:indRow.total_cost, bp:indRow.bp_price,
       bpId:indRow.blueprint_id,
     });
@@ -322,8 +344,14 @@ function renderCraftStrip(){
   cands.sort((a,b)=>(b.margin||0)-(a.margin||0));
   const top=cands.slice(0,10);
   if(!top.length){
+    const diag=[];
+    if(nNoContract) diag.push(nNoContract+" have no contract signal");
+    if(nUnbuildable) diag.push(nUnbuildable+" unbuildable/unpriced");
+    if(nUnaffordable) diag.push(nUnaffordable+" unaffordable");
+    if(nUnprofitable) diag.push(nUnprofitable+" unprofitable via contract");
+    const detail=diag.length?" "+diag.join(", ")+".":"";
     el.innerHTML=`<div class="ct-craft-head"><span class="ct-craft-title">⚒ Best to craft now</span></div>
-      <div class="ct-craft-empty">No realistic craft opportunities right now — items with a contract signal are either unbuildable for your skills, unaffordable, or unprofitable via contract.</div>`;
+      <div class="ct-craft-empty">No realistic craft opportunities right now.${detail} <b>${lookup.size}</b> Industry items checked against <b>${CT.rows.length}</b> contract types.</div>`;
     el.classList.remove("hidden");
     return;
   }

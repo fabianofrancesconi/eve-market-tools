@@ -30,6 +30,14 @@ do NOT put `vX.Y.Z:` in every commit message.** Those intermediate commits are j
 work-in-progress; use plain descriptive messages (e.g. `Fix notes autosave data loss`).
 Do run `pytest tests/` as you go — all tests must pass.
 
+⚠️ **A pre-commit hook contradicts this — bypass it for WIP commits.** The repo sets
+`core.hooksPath = .githooks`, and `.githooks/pre-commit` blocks any commit that stages
+`lp-web.py` unless `__version__` differs from HEAD — i.e. it demands a bump per
+*commit*, which is NOT the release model above (one bump per *push*). WIP commits that
+touch `lp-web.py` are expected to carry no bump, so land them with
+`git commit --no-verify`. The single versioned commit you make before a push (it changes
+`__version__`) passes the hook normally — no bypass needed there.
+
 ### When the user asks to push ("push", "ship it"):
 
 Collate everything since the last released tag into a *single* release:

@@ -3008,18 +3008,32 @@ function _buyBidsNote(b, listPrice){
     else
       txt+=`, below what listing those units at your price would net.`;
   }
-  // Sibling builds of the same product still in progress (planned/building):
-  // their unsold units compete for the same bid demand. Display-only context —
-  // the profit maths above stays per-build, untouched. Product match on the
-  // top-level product_type_id (set at build creation), snapshot as fallback.
+  // Sibling builds of the same product at ANY stage but sold: their unsold
+  // units compete for the same bid demand, and the built/listed ones are the
+  // units physically on hand — what a too-big bid could be filled from
+  // together with this batch. Display-only context — the profit maths above
+  // stays per-build, untouched. Product match on the top-level
+  // product_type_id (set at build creation), snapshot as fallback.
   const pid=(b.product_type_id!=null)?b.product_type_id:((b.snapshot||{}).product||{}).type_id;
   if(pid!=null){
     const sib=(IND.builds||[]).filter(s=>s.id!==b.id
       &&((s.product_type_id!=null)?s.product_type_id:((s.snapshot||{}).product||{}).type_id)===pid
-      &&_isInProgressStage(_buildStage(s)));
+      &&_buildStage(s)!=="sold");
     if(sib.length){
       const units=sib.reduce((a,s)=>a+(_deciderCtx(s).remaining||0),0);
-      txt+=` Also in progress: ${sib.length} other build${sib.length===1?"":"s"} of this product — ${units.toLocaleString()} unsold unit${units===1?"":"s"} between them.`;
+      txt+=` Other builds of this product: ${sib.length} — ${units.toLocaleString()} unsold unit${units===1?"":"s"} between them.`;
+      // The "together you could fill it" promise only when this batch alone
+      // can't take a real bid AND the combined units actually cover one:
+      // smallest_bid_qty (spans ALL listed bids, pre-truncation) when known,
+      // else the smallest bid shown. When the batch already fits the smallest
+      // bid the per-batch wording above says so — no promise needed.
+      if(r&&r.tooBig){
+        const shown=bb.bids.map(x=>Math.floor(x.qty||0)).filter(q=>q>0);
+        const known=typeof bb.smallest_bid_qty==="number";
+        const target=known?bb.smallest_bid_qty:(shown.length?Math.min(...shown):0);
+        if(target>r.cap&&r.cap+units>=target)
+          txt+=` Together with this batch's ${r.cap.toLocaleString()} unit${r.cap===1?"":"s"} you could fill ${known?"the smallest bid on the board":"the smallest bid shown"} (${target.toLocaleString()} unit${target===1?"":"s"}).`;
+      }
     }
   }
   return txt+` A bid is not a sale and doesn't change the profit above — accept it in EVE if you want a faster exit.`;

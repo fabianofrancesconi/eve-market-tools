@@ -70,14 +70,14 @@ function _tileActionFlag(){ return null; }
 
 
 def _buy_note_js(body):
-    """Execute the real _buyBidsRead/_buyBidsNote/_isInProgressStage in node
-    with stubbed decider state, build table and formatters. ``B`` maps a build
-    id to its {cpu, remaining, bids} decider entry; ``IND.builds`` holds the
-    sibling builds the note scans."""
+    """Execute the real _buyBidsRead/_buyBidsNote in node with stubbed decider
+    state, build table and formatters. ``B`` maps a build id to its
+    {cpu, remaining, bids} decider entry; ``IND.builds`` holds the sibling
+    builds the note scans."""
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
-    names = ("_isInProgressStage", "_buyBidsRead", "_buyBidsNote")
+    names = ("_buyBidsRead", "_buyBidsNote")
     source = "\n".join("f" + _sim_fn(n) for n in names)
     script = """
 const assert = require("node:assert/strict");
@@ -801,26 +801,30 @@ assert(note.includes("so none can take this batch"), note);
 assert(!note.includes("does fit this batch"), note);
 """)
 
-    def test_buy_bids_note_sibling_builds_sum_in_progress_units(self):
-        # Siblings of the same product still in progress (planned/building)
-        # compete for the same bid demand. Self, finished stages and other
-        # products must not count; a snapshot-only product still matches.
+    def test_buy_bids_note_sibling_builds_count_every_unsold_stage(self):
+        # Siblings of the same product at ANY stage but sold compete for the
+        # same bid demand — the built/listed ones are the units physically on
+        # hand. Self, sold builds and other products must not count; a
+        # snapshot-only product still matches.
         bb = "{n_bids:1, best_bid:500, total_qty:5, bids:[{qty:5,unit_price:500}]}"
         _buy_note_js(f"""
 const b={{id:1, product_type_id:100}};
 B[1]={{cpu:0, remaining:10, bids:{bb}}};
-B[2]={{remaining:7}}; B[3]={{remaining:4}}; B[6]={{remaining:3}};
+B[2]={{remaining:7}}; B[3]={{remaining:4}}; B[4]={{remaining:6}};
+B[5]={{remaining:2}}; B[6]={{remaining:3}};
 IND.builds=[
   {{id:1, product_type_id:100, stage:"planned"}},          // self → excluded
   {{id:2, product_type_id:100, stage:"planned"}},          // counted (7)
   {{id:3, product_type_id:100, stage:"building"}},         // counted (4)
-  {{id:4, product_type_id:100, stage:"listed"}},           // not in progress
-  {{id:5, product_type_id:200, stage:"planned"}},          // other product
-  {{id:6, snapshot:{{product:{{type_id:100}}}}, stage:"building"}}  // fallback (3)
+  {{id:4, product_type_id:100, stage:"built"}},            // counted (6)
+  {{id:5, product_type_id:100, stage:"listed"}},           // counted (2)
+  {{id:6, snapshot:{{product:{{type_id:100}}}}, stage:"building"}},  // fallback (3)
+  {{id:7, product_type_id:200, stage:"planned"}},          // other product
+  {{id:8, product_type_id:100, stage:"sold"}}              // sold → excluded
 ];
 const note=_buyBidsNote(b, 600);
-assert(note.includes("3 other builds of this product"), note);
-assert(note.includes("14 unsold units between them"), note);
+assert(note.includes("Other builds of this product: 5"), note);
+assert(note.includes("22 unsold units between them"), note);
 """)
 
     def test_buy_bids_note_sibling_singular_and_product_guard(self):
@@ -831,15 +835,72 @@ B[1]={{cpu:0, remaining:10, bids:{bb}}};
 B[2]={{remaining:1}};
 IND.builds=[{{id:2, product_type_id:100}}];   // stage stub defaults to "planned"
 const note=_buyBidsNote(b, 600);
-assert(note.includes("1 other build of this product"), note);
+assert(note.includes("Other builds of this product: 1"), note);
 assert(note.includes("1 unsold unit between them"), note);
 // Build with no product at all → the sibling block is skipped entirely, even
 // when a product-less sibling exists (undefined product must not match).
 B[9]={{cpu:0, remaining:10, bids:{bb}}};
 IND.builds=[{{id:8, stage:"planned"}}];
 const note2=_buyBidsNote({{id:9}}, 600);
-assert(!note2.includes("Also in progress"), note2);
+assert(!note2.includes("Other builds"), note2);
 assert(note2.includes("A bid is not a sale"), note2);
+""")
+
+    def test_buy_bids_note_combined_fill_promise_when_too_big_and_covered(self):
+        # Bid too big for this batch + sibling stock that together covers the
+        # smallest real bid → the note promises a combined fill. With
+        # smallest_bid_qty known it names the board-wide target.
+        bb = ("{n_bids:1, best_bid:500, total_qty:20, smallest_bid_qty:20, "
+              "bids:[{qty:20,unit_price:500}]}")
+        _buy_note_js(f"""
+const b={{id:1, product_type_id:100}};
+B[1]={{cpu:0, remaining:10, bids:{bb}}};
+B[2]={{remaining:12}};
+IND.builds=[{{id:2, product_type_id:100, stage:"listed"}}];
+const note=_buyBidsNote(b, 600);
+assert(note.includes("Together with this batch's 10 units"), note);
+assert(note.includes("you could fill the smallest bid on the board (20 units)"), note);
+""")
+        # Old payload without smallest_bid_qty: fall back to the smallest bid
+        # shown, worded as such (the board may hold smaller ones off-window).
+        bb2 = "{n_bids:1, best_bid:500, total_qty:20, bids:[{qty:20,unit_price:500}]}"
+        _buy_note_js(f"""
+const b={{id:1, product_type_id:100}};
+B[1]={{cpu:0, remaining:10, bids:{bb2}}};
+B[2]={{remaining:12}};
+IND.builds=[{{id:2, product_type_id:100, stage:"built"}}];
+const note=_buyBidsNote(b, 600);
+assert(note.includes("you could fill the smallest bid shown (20 units)"), note);
+""")
+
+    def test_buy_bids_note_combined_fill_promise_gated_off(self):
+        # No promise unless the bid is too big for THIS batch AND the combined
+        # units actually cover a real bid — otherwise we'd re-introduce the
+        # over-claims v1.173.12 removed.
+        _buy_note_js("""
+// Combined units short of the target → no fill promise.
+const b={id:1, product_type_id:100};
+B[1]={cpu:0, remaining:10, bids:{n_bids:1, best_bid:500, total_qty:20, smallest_bid_qty:20, bids:[{qty:20,unit_price:500}]}};
+B[2]={remaining:5};
+IND.builds=[{id:2, product_type_id:100, stage:"listed"}];
+let note=_buyBidsNote(b, 600);
+assert(note.includes("Other builds of this product: 1"), note);   // info line stays
+assert(!note.includes("you could fill"), note);
+// The batch alone already fits the smallest bid (soft wording) → no promise.
+B[1]={cpu:0, remaining:10, bids:{n_bids:1, best_bid:500, total_qty:20, smallest_bid_qty:5, bids:[{qty:20,unit_price:500}]}};
+note=_buyBidsNote(b, 600);
+assert(note.includes("does fit this batch"), note);
+assert(!note.includes("you could fill"), note);
+// Batch covers a bid on its own (not tooBig) → no promise.
+B[1]={cpu:0, remaining:10, bids:{n_bids:1, best_bid:500, total_qty:5, bids:[{qty:5,unit_price:500}]}};
+note=_buyBidsNote(b, 600);
+assert(!note.includes("you could fill"), note);
+// No siblings at all → nothing to fill together, even when tooBig.
+IND.builds=[];
+B[1]={cpu:0, remaining:10, bids:{n_bids:1, best_bid:500, total_qty:20, smallest_bid_qty:20, bids:[{qty:20,unit_price:500}]}};
+note=_buyBidsNote(b, 600);
+assert(note.includes("none can take this batch"), note);
+assert(!note.includes("you could fill"), note);
 """)
 
     def test_note_rendered_in_planned_built_and_listed(self):

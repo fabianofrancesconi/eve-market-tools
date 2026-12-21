@@ -204,6 +204,7 @@ class TestSentry:
         assert "SENTRY_DEFAULT_INTERVAL = 1" in src
         assert "SENTRY_INTERVAL_CHOICES = (1, 3, 6, 12, 24)" in src
         assert "_SENTRY_NEXT_TS = 0.0" in src
+        assert "_SENTRY_LOCK = threading.Lock()" in src   # serializes deadline writers
         assert 'name="contract-sentry"' in src
 
     def test_manual_scan_arms_it(self, esi):
@@ -276,6 +277,52 @@ class TestSentry:
         lp_web._sentry_save_cfg(0)                       # ...but it was turned off
         assert lp_web._sentry_tick() is False
         assert lp_web._SENTRY_NEXT_TS == 0.0
+
+    def test_settings_change_mid_tick_is_not_overwritten(self, esi, monkeypatch):
+        # Peer-review race: the tick reads the interval, then a settings change
+        # re-arms the deadline while the tick is still starting its scan. The
+        # tick's final deadline write must not clobber the fresh one with the
+        # stale interval's — _SENTRY_LOCK makes the reschedule wait for the
+        # tick, so the new-interval write lands last and wins.
+        entered, gate = threading.Event(), threading.Event()
+
+        def slow_start(trigger):
+            entered.set()                     # tick is inside the critical section
+            gate.wait(10)                     # ...held until we release it
+            return {"status": "running", "phase": "list", "trigger": trigger}
+
+        monkeypatch.setattr(lp_web, "_contract_scan_start", slow_start)
+        lp_web._SENTRY_NEXT_TS = time.time() - 1     # due at the old 1h interval
+        t = threading.Thread(target=lp_web._sentry_tick)
+        t.start()
+        try:
+            assert entered.wait(5)                   # tick holds _SENTRY_LOCK here
+            lp_web._sentry_save_cfg(3)               # user switches to 3h mid-tick
+            done = threading.Event()
+
+            def resched():
+                lp_web._sentry_reschedule()
+                done.set()
+
+            threading.Thread(target=resched).start()
+            time.sleep(0.2)
+            assert not done.is_set()                 # blocked by the tick's lock
+            gate.set()                               # tick finishes, releases it
+            assert done.wait(5)
+            t.join(5)
+            assert not t.is_alive()
+            # The fresh 3h deadline survived — not the stale 1h one.
+            assert lp_web._SENTRY_NEXT_TS == pytest.approx(time.time() + 3 * 3600,
+                                                           abs=30)
+        finally:
+            gate.set()
+            t.join(5)
+            # The stubbed start never spawns a job thread to release the scan
+            # lock; hand it back so later tests see it free.
+            try:
+                lp_web._CONTRACT_LOCK.release()
+            except RuntimeError:
+                pass
 
     def test_status_and_market_payloads_carry_the_sentry(self, esi):
         st = lp_web.do_contract_market_status({})

@@ -6921,12 +6921,19 @@ SENTRY_CONFIG_PATH = CACHE_DIR / "sentry_config.json"
 SENTRY_INTERVAL_CHOICES = (1, 3, 6, 12, 24)   # hours; 0 = off
 SENTRY_DEFAULT_INTERVAL = 1                   # hourly, the user's pick
 # Epoch of the next automatic scan; 0.0 = off or dormant. Read and written
-# from the loop thread and request handlers alike — float assignment is
-# atomic under the GIL, same discipline as _BG_NEXT_SYNC_TS.
+# from the loop thread and request handlers alike; writers serialize on
+# _SENTRY_LOCK so a settings change landing mid-tick cannot be overwritten
+# by the old interval's deadline.
 _SENTRY_NEXT_TS = 0.0
 # Set by _sentry_reschedule so the loop wakes immediately instead of sleeping
 # past a deadline it just moved (or noticing the sentry was just armed).
 _SENTRY_WAKE = threading.Event()
+# Serializes the two deadline writers: _sentry_tick (read config → decide →
+# write) and _sentry_reschedule (re-arm after a manual scan / settings
+# change). The tick's _CONTRACT_LOCK acquire inside is non-blocking, so
+# there is no lock-order inversion with do_contract_market_refresh, which
+# holds the scan lock while re-arming.
+_SENTRY_LOCK = threading.Lock()
 
 
 def _contract_kv(region):
@@ -7186,10 +7193,13 @@ def _sentry_save_cfg(interval_hours):
 def _sentry_reschedule():
     """(Re)arm the deadline from the current config — call after a manual scan
     or a settings change so both the page and the loop see a fresh deadline.
-    An interval of 0 leaves the sentry dormant (off)."""
+    An interval of 0 leaves the sentry dormant (off). Takes _SENTRY_LOCK so a
+    tick already in flight (which read the interval before this call) cannot
+    overwrite the fresh deadline with the old interval's."""
     global _SENTRY_NEXT_TS
-    hours = _sentry_cfg()["interval_hours"]
-    _SENTRY_NEXT_TS = time.time() + hours * 3600 if hours else 0.0
+    with _SENTRY_LOCK:
+        hours = _sentry_cfg()["interval_hours"]
+        _SENTRY_NEXT_TS = time.time() + hours * 3600 if hours else 0.0
     _SENTRY_WAKE.set()
 
 
@@ -7235,23 +7245,28 @@ def _sentry_tick():
     turning the schedule off — applies without a restart) and, when a scan is
     due and the lock is free, start one. Returns True when a scan was started.
     A due tick that finds the lock busy (a manual scan running) skips and
-    pushes the deadline a full interval out rather than fight for it."""
+    pushes the deadline a full interval out rather than fight for it.
+    The whole read-decide-write sequence runs under _SENTRY_LOCK, so a
+    settings change landing mid-tick cannot be overwritten: _sentry_reschedule
+    takes the same lock, so it either runs before the tick (which then sees
+    the fresh deadline and does nothing) or after (and its write wins)."""
     global _SENTRY_NEXT_TS
-    hours = _sentry_cfg()["interval_hours"]
-    if not hours:
-        _SENTRY_NEXT_TS = 0.0
-        return False
-    if not _SENTRY_NEXT_TS:
-        return False        # dormant: never armed (fresh boot); wait for an arm
-    now = time.time()
-    if _SENTRY_NEXT_TS > now:
-        return False
-    if not _CONTRACT_LOCK.acquire(blocking=False):
+    with _SENTRY_LOCK:
+        hours = _sentry_cfg()["interval_hours"]
+        if not hours:
+            _SENTRY_NEXT_TS = 0.0
+            return False
+        if not _SENTRY_NEXT_TS:
+            return False    # dormant: never armed (fresh boot); wait for an arm
+        now = time.time()
+        if _SENTRY_NEXT_TS > now:
+            return False
+        if not _CONTRACT_LOCK.acquire(blocking=False):
+            _SENTRY_NEXT_TS = now + hours * 3600
+            return False
+        _contract_scan_start("sentry")
         _SENTRY_NEXT_TS = now + hours * 3600
-        return False
-    _contract_scan_start("sentry")
-    _SENTRY_NEXT_TS = now + hours * 3600
-    return True
+        return True
 
 
 def _bg_contract_sentry_loop():

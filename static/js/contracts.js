@@ -5,17 +5,20 @@
 // pay, and what I can build (my last Industry scan: skills, blueprints, costs,
 // wallet), what should I put in a manufacturing line now?
 //
-// Evidence: an ask is not a sale. Each user-started scan snapshots every public
-// contract in The Forge; a contract that was listed and is gone at the next
+// Evidence: an ask is not a sale. Each scan snapshots every public contract
+// in The Forge; a contract that was listed and is gone at the next
 // scan before its expiry was bought. That is what "paid" means here. The exit
 // price for a craft is the lower of what was paid and the cheapest ask still
 // up (you'd have to match it). All of that is computed server-side
 // (contract_core.py, unit-tested); this file renders and drives the scan.
 //
-// Nothing scans on its own. "⟳ Scan contracts + Industry" runs the contract
-// scan (a server job the page polls), then re-runs the Industry scan with the
-// Industry tab's current settings, so the craft list is computed against fresh
-// costs and the Industry table picks up the new contract prices.
+// The store stays fresh on its own: a background "sentry" re-scans Jita on
+// the schedule picked in Settings (Background scans), dormant until the first
+// scan arms it. "⟳ Scan contracts + Industry" runs the contract scan (a
+// server job the page polls) — which also re-arms the sentry — then re-runs
+// the Industry scan with the Industry tab's current settings, so the craft
+// list is computed against fresh costs and the Industry table picks up the
+// new contract prices.
 let CT = {rows:[], data:null, opp:null, sort:{key:"n_sold", dir:-1}, colw:{},
           loaded:false, loading:false, scanning:false, focusKey:null, filter:""};
 let CT_RESIZING = false;
@@ -375,13 +378,24 @@ async function loadContractMarket(){
   await loadOpportunities();
 }
 
+// The sentry's schedule as a status-bar fragment: the interval and when the
+// next scan lands — or why none is scheduled (dormant until something arms
+// it, e.g. a restart or a fresh deploy that never scanned).
+function ctSentryNote(s){
+  if(!s||!s.interval_hours) return " · auto-scan off";
+  const every=s.interval_hours===1?"hourly":`every ${s.interval_hours}h`;
+  return s.next_scan?` · auto-scan ${every} · next in ${fmtUntil(s.next_scan)}`
+                    :` · auto-scan ${every} · dormant until the next scan`;
+}
+
 function renderContractStatus(){
   const d=CT.data; if(!d||ACTIVE_TAB!=="contracts"||CT.scanning) return;
-  if(!d.scans){ setStatus(`<span class="pill"><b>Jita</b> public contracts</span><span class="ts">no scan yet</span>`); return; }
+  if(!d.scans){ setStatus(`<span class="pill"><b>Jita</b> public contracts</span><span class="ts">no scan yet${ctSentryNote(d.sentry)}</span>`); return; }
   setStatus(`<span class="pill"><b>Jita</b> public contracts</span>`
     +`<span class="pill"><b>${fmtNum(d.n_proven)}</b> items with sales · <b>${fmtNum(d.n_contracts)}</b> contracts tracked</span>`
     +`<span class="ts">last scan ${ctAgo(d.updated_at)} · ${d.scans} scan${d.scans===1?"":"s"}`
-    +(d.coverage_days?` · sales seen over ${ctSpan(d.coverage_days)}`:" · scan again later to see what sells")+`</span>`);
+    +(d.coverage_days?` · sales seen over ${ctSpan(d.coverage_days)}`:" · scan again later to see what sells")
+    +ctSentryNote(d.sentry)+`</span>`);
 }
 
 // ── Scan: contracts, then Industry ─────────────────────────────────────────

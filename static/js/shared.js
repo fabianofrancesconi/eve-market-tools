@@ -209,6 +209,17 @@ function fmtAgo(sec){
   if(sec<86400) return `${Math.floor(sec/3600)}h ago`;
   return `${Math.floor(sec/86400)}d ago`;
 }
+// A future epoch → time left as a bare duration ("42m", "3h", "1d 4h") —
+// the contract sentry's next-scan countdown. fmtTs/fmtAgo read backwards.
+function fmtUntil(epoch){
+  if(!epoch) return "unknown";
+  const sec=Math.round(epoch - Date.now()/1000);
+  if(sec<=0) return "now";
+  if(sec<60) return `${sec}s`;
+  if(sec<3600) return `${Math.floor(sec/60)}m`;
+  if(sec<86400) return `${Math.floor(sec/3600)}h`;
+  return `${Math.floor(sec/86400)}d ${Math.floor((sec%86400)/3600)}h`;
+}
 function setStatus(html,err){
   const s=$("#statusbar"); s.innerHTML=html; s.className=err?"err":"";
 }

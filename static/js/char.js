@@ -1921,8 +1921,60 @@ document.addEventListener("click",e=>{
 
 // ── Settings ⚙ panel ─────────────────────────────────────────────────────────
 // One floating panel holds all character management (add / remove / logout /
-// set as default) and the per-page character assignment grid.
+// set as default), the per-page character assignment grid and the background
+// contract-scan schedule (the "sentry").
 const PAGE_CHAR_LABELS={ind:"Industry", exp:"Exploration", lp:"LP Store"};
+// The sentry's schedule is deployment-global (like the contract store), so it
+// lives in its own endpoints rather than the account-scoped prefs. The panel
+// renders the controls at once; the live interval / next-scan line comes from
+// GET /api/sentry, and changing the dropdown POSTs the new interval, which
+// re-arms the server-side deadline. SENTRY_VIEW caches the last known state so
+// a failed save can restore the dropdown.
+let SENTRY_VIEW=null;
+function sentryEveryLabel(h){ return h===1?"hourly":`every ${h}h`; }
+function paintSentryLine(){
+  const line=$("#set-sentry-next"); if(!line) return;
+  const d=SENTRY_VIEW;
+  if(!d){ line.textContent="…"; return; }
+  line.textContent=!d.interval_hours
+    ? "Off — Jita contracts only scan when you click ⟳ Scan contracts + Industry."
+    : d.next_scan
+      ? `${sentryEveryLabel(d.interval_hours)} — next scan in ${fmtUntil(d.next_scan)}.`
+      : `${sentryEveryLabel(d.interval_hours)} — dormant until the next ⟳ Scan arms it (a server restart returns it here too).`;
+}
+async function loadSentryView(){
+  let d=null;
+  try{ d=await (await fetch("/api/sentry")).json(); }catch(e){}
+  const line=$("#set-sentry-next");
+  if(!d || d.error){ if(line) line.textContent="Couldn't load the scan schedule."; return; }
+  SENTRY_VIEW=d;
+  const sel=$("#set-sentry-sel");
+  if(sel){
+    // Rebuild the options from the server's choices so the two never drift.
+    sel.innerHTML=`<option value="0">Off</option>`
+      +(d.choices||[]).map(h=>`<option value="${h}">${h===1?"1 hour":`${h} hours`}</option>`).join("");
+    sel.value=String(d.interval_hours||0);
+  }
+  paintSentryLine();
+}
+async function saveSentryInterval(hours){
+  const line=$("#set-sentry-next");
+  try{
+    const r=await fetch("/api/sentry",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({interval_hours:hours})});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok||d.error) throw new Error(d.error||("HTTP "+r.status));
+    SENTRY_VIEW=d;
+  }catch(err){
+    // Rejected (or unreachable): restore the last known schedule and say so.
+    // textContent, so the message needs no escaping.
+    if(line) line.textContent="Couldn't save the schedule: "+(err.message||err);
+    const sel=$("#set-sentry-sel");
+    if(sel && SENTRY_VIEW) sel.value=String(SENTRY_VIEW.interval_hours||0);
+    return;
+  }
+  paintSentryLine();
+}
 function renderSettingsPanel(){
   const sp=$("#settings-panel");
   if(!sp || !AUTH.loggedIn) return;
@@ -1963,7 +2015,18 @@ function renderSettingsPanel(){
       +`</div></div>`
     +`<div class="set-section"><div class="set-head">Page assignments</div>`
       +`<div class="set-assign-hint">Choose which character each tool uses. Industry uses that character's skills &amp; blueprints; LP Store uses their loyalty points; Exploration tracks them.</div>`
-      +assigns+`</div>`;
+      +assigns+`</div>`
+    +`<div class="set-section"><div class="set-head">Background scans</div>`
+      +`<div class="set-assign-hint">Jita public contracts re-scan on this schedule so the Contracts tab stays fresh without anyone opening it. Server-wide, and dormant until the first scan (or a change here) arms it.</div>`
+      +`<div class="set-assign-row"><span class="set-assign-page">Scan every</span>`
+        +`<select class="set-assign-sel" id="set-sentry-sel">`
+          +`<option value="0">Off</option>`
+          +`<option value="1">1 hour</option><option value="3">3 hours</option>`
+          +`<option value="6">6 hours</option><option value="12">12 hours</option>`
+          +`<option value="24">24 hours</option>`
+        +`</select></div>`
+      +`<div class="set-assign-hint" id="set-sentry-next">…</div>`
+      +`</div>`;
   sp.querySelectorAll(".set-char-pick, .set-char-def").forEach(b=>
     b.onclick=e=>{ e.stopPropagation(); switchActiveChar(parseInt(b.dataset.cid)); });
   sp.querySelectorAll(".set-char-rm").forEach(b=>
@@ -1972,12 +2035,17 @@ function renderSettingsPanel(){
   if(add) add.onclick=e=>{ e.stopPropagation(); doLogin(); };
   const lall=sp.querySelector("#set-logout-all");
   if(lall) lall.onclick=e=>{ e.stopPropagation(); doLogout(); };
-  sp.querySelectorAll(".set-assign-sel").forEach(sel=>
+  sp.querySelectorAll(".set-assign-sel[data-page]").forEach(sel=>
     sel.onchange=e=>{
       e.stopPropagation();
       const cid=sel.value?parseInt(sel.value):null;
       setPageChar(sel.dataset.page, cid);
     });
+  const sentrySel=sp.querySelector("#set-sentry-sel");
+  if(sentrySel){
+    sentrySel.onchange=e=>{ e.stopPropagation(); saveSentryInterval(parseInt(sentrySel.value)); };
+    loadSentryView();
+  }
 }
 function openSettingsPanel(){
   if(!AUTH.loggedIn) return;

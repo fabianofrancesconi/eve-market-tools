@@ -241,9 +241,11 @@
 </div>
 <div id="indColPicker" class="col-picker hidden"></div>
 
-<!-- Contracts tab controls. Nothing scans on its own: the user's Scan pulls
-     Jita's public contracts, then re-runs their Industry scan so the craft list
-     is computed on fresh costs and the new contract prices. -->
+<!-- Contracts tab controls. A background sentry re-scans Jita's public
+     contracts on the schedule picked in Settings (dormant until the first
+     scan arms it). The user's Scan does the same on demand, then re-runs
+     their Industry scan so the craft list is computed on fresh costs and
+     the new contract prices. -->
 <div id="contract-controls" class="ctrlbar hidden">
   <div class="field" data-tip="Public contracts in The Forge, the region around Jita 4-4, where nearly all of EVE's public contract trade happens.">
     <label>Market</label>

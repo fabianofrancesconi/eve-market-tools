@@ -103,12 +103,17 @@ days of sales), and how long past sales stayed listed, so you get a rough
 market side shows Industry's tradeability score and price-spike warning.
 Stability needs scans spread over several days.
 
-Nothing scans on its own. **⟳ Scan contracts + Industry** scans Jita's
-contracts (the first scan reads ~30k contracts' item lists, a few minutes;
-later scans only read new ones), then re-runs your Industry scan with the
+A background **sentry** keeps the contract data fresh on its own: pick the
+interval in **Settings → Background scans** (off, or every 1 / 3 / 6 / 12 /
+24 hours — default 1 hour). It stays dormant until a scan arms it (a server
+restart returns it there), so a fresh deploy never spends ESI calls on its
+own. **⟳ Scan contracts + Industry** scans Jita's contracts (the first scan
+reads ~30k contracts' item lists, a few minutes; later scans only read new
+ones) and re-arms the sentry, then re-runs your Industry scan with the
 Industry tab's settings, so costs are fresh and the Industry table's
 *Contract* sell path (and the detail panel's *③ Contract* card) use the new
-prices. Sales need at least two scans: scan again a few hours later.
+prices. Sales need at least two scans — after the first, the sentry keeps
+them coming.
 
 ### Exploration guide
 A hands-on walkthrough for hacking exploration sites — data/relic sites, ghost

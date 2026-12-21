@@ -1,9 +1,11 @@
-"""Contract market web layer: the user-started scan job (Jita/The Forge, no
-background loop), inferred sales across two scans, partial-listing safety, the
-Industry planner's contract channel, and the "what to craft now" endpoint over
-the account's saved Industry scan. ESI is stubbed: tests never touch the net."""
+"""Contract market web layer: the background sentry (settings-chosen schedule,
+dormant until armed), the scan job (Jita/The Forge), inferred sales across two
+scans, partial-listing safety, the Industry planner's contract channel, and
+the "what to craft now" endpoint over the account's saved Industry scan.
+ESI is stubbed: tests never touch the net."""
 import importlib.util
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -72,6 +74,13 @@ def esi(tmp_path, monkeypatch):
     monkeypatch.setattr(lp_web, "_CONTRACT_STORES", {})
     monkeypatch.setattr(lp_web, "_CONTRACT_SIGNALS", {})
     monkeypatch.setattr(lp_web, "_CONTRACT_JOB", {"status": "idle"})
+    # Sentry state is deployment-global module state: fresh deadline (dormant),
+    # the config blob inside tmp_path (the path is captured at import time, so
+    # patching CACHE_DIR alone does not redirect it) and a clean wake event —
+    # no test ever sees another test's arming.
+    monkeypatch.setattr(lp_web, "SENTRY_CONFIG_PATH", tmp_path / "sentry_config.json")
+    monkeypatch.setattr(lp_web, "_SENTRY_NEXT_TS", 0.0)
+    monkeypatch.setattr(lp_web, "_SENTRY_WAKE", threading.Event())
     monkeypatch.setattr(lp_web, "resolve_names",
                         lambda ids, s, c: {i: f"Name {i}" for i in ids})
     lp_web._REQUEST.account = None
@@ -98,10 +107,15 @@ class TestScanJob:
     def test_region_is_the_forge(self):
         assert lp_web.CONTRACT_REGION == JITA_REGION_ID == 10000002
 
-    def test_no_background_loop(self):
+    def test_only_background_actor_is_the_sentry(self):
+        # Scans never run on an account-scheduled job; the only background
+        # actor is the settings-driven sentry, started by main() as its own
+        # daemon thread — and dormant until something arms it.
         assert not hasattr(lp_web, "_bg_contract_loop")
+        assert hasattr(lp_web, "_bg_contract_sentry_loop")
         src = (_ROOT / "lp-web.py").read_text(encoding="utf-8")
         assert "name=\"contracts\"" not in src
+        assert 'target=_bg_contract_sentry_loop, daemon=True' in src
 
     def test_scan_is_user_started_and_async(self, esi):
         esi.listing = [_contract(1, 1000.0)]
@@ -165,6 +179,136 @@ class TestScanJob:
         lp_web._contract_scan_region(JITA_REGION_ID)
         saved = json.loads((tmp_path / f"contract_market_{JITA_REGION_ID}.json").read_text(encoding="utf-8"))
         assert "1" in saved["contracts"] and saved["scans"] == 1
+
+
+class TestSentry:
+    """The background scan schedule picked in Settings. Lazy by design: the
+    deadline starts at 0 (dormant) and only a manual scan or a settings change
+    arms it, so a fresh deploy never spends ESI calls on its own; a restart
+    returns it to dormant, and 0 turns it off."""
+
+    def test_dormant_at_boot(self, esi):
+        # Nothing armed: no deadline, the view says dormant, and a tick does
+        # nothing at all — not even touching the job.
+        assert lp_web._SENTRY_NEXT_TS == 0.0
+        assert lp_web.do_sentry_status({}) == {"interval_hours": 1,
+                                               "next_scan": None,
+                                               "choices": [1, 3, 6, 12, 24]}
+        assert lp_web._sentry_tick() is False
+        assert lp_web._CONTRACT_JOB["status"] == "idle" and esi.item_calls == 0
+
+    def test_defaults_and_boot_wiring(self):
+        # Hourly is the user's pick; the deadline starts dormant and main()
+        # starts the loop as its own daemon thread.
+        src = (_ROOT / "lp-web.py").read_text(encoding="utf-8")
+        assert "SENTRY_DEFAULT_INTERVAL = 1" in src
+        assert "SENTRY_INTERVAL_CHOICES = (1, 3, 6, 12, 24)" in src
+        assert "_SENTRY_NEXT_TS = 0.0" in src
+        assert 'name="contract-sentry"' in src
+
+    def test_manual_scan_arms_it(self, esi):
+        esi.listing = [_contract(1, 100.0)]
+        esi.items = {1: [{"type_id": 34, "quantity": 1}]}
+        before = time.time()
+        out = lp_web.do_contract_market_refresh({})
+        assert out["started"] is True
+        job = _wait_job()
+        assert job["status"] == "done" and job["trigger"] == "manual"
+        # The click re-arms the sentry: deadline = now + the default interval.
+        assert before + 3600 <= lp_web._SENTRY_NEXT_TS <= time.time() + 3600
+        assert lp_web.do_contract_market_status({})["sentry"]["next_scan"] \
+            == lp_web._SENTRY_NEXT_TS
+
+    def test_set_validates_the_interval(self, esi):
+        for bad in ("2", "5", "-1", "99", "", "hourly", "1.5", "1e2"):
+            with pytest.raises(lp_web.LPError, match="Invalid scan interval"):
+                lp_web.do_sentry_set({"interval_hours": [bad]})
+        with pytest.raises(lp_web.LPError, match="Invalid scan interval"):
+            lp_web.do_sentry_set({})                    # missing field
+
+    def test_set_persists_globally_and_arms(self, esi, tmp_path):
+        v = lp_web.do_sentry_set({"interval_hours": ["6"]})
+        assert v["interval_hours"] == 6 and v["next_scan"] is not None
+        assert lp_web._SENTRY_NEXT_TS == pytest.approx(time.time() + 6 * 3600, abs=30)
+        # Deployment-global kv blob (the store it schedules is shared too),
+        # not an account-scoped pref.
+        saved = json.loads((tmp_path / "sentry_config.json").read_text(encoding="utf-8"))
+        assert saved == {"interval_hours": 6}
+
+    def test_off_disarms_and_clears_the_deadline(self, esi):
+        lp_web.do_sentry_set({"interval_hours": ["3"]})
+        assert lp_web._SENTRY_NEXT_TS != 0.0
+        v = lp_web.do_sentry_set({"interval_hours": ["0"]})
+        assert v["interval_hours"] == 0 and v["next_scan"] is None
+        assert lp_web._SENTRY_NEXT_TS == 0.0
+        assert lp_web._sentry_tick() is False           # off stays off
+
+    def test_malformed_blob_falls_back_to_the_default(self, esi, tmp_path):
+        (tmp_path / "sentry_config.json").write_text("[1, 2, 3]", encoding="utf-8")
+        assert lp_web._sentry_cfg()["interval_hours"] == 1
+        (tmp_path / "sentry_config.json").write_text(
+            json.dumps({"interval_hours": "99"}), encoding="utf-8")
+        assert lp_web._sentry_cfg()["interval_hours"] == 1   # not a choice → default
+
+    def test_due_tick_scans_and_pushes_a_full_interval(self, esi):
+        esi.listing = [_contract(1, 100.0)]
+        esi.items = {1: [{"type_id": 34, "quantity": 1}]}
+        lp_web._SENTRY_NEXT_TS = time.time() - 1         # due
+        assert lp_web._sentry_tick() is True
+        job = _wait_job()
+        assert job["status"] == "done" and job["trigger"] == "sentry"
+        assert esi.item_calls == 1
+        # The deadline moved a full interval out — no retry storm.
+        assert lp_web._SENTRY_NEXT_TS == pytest.approx(time.time() + 3600, abs=30)
+
+    def test_due_tick_with_the_lock_busy_skips_and_waits_a_full_interval(self, esi):
+        assert lp_web._CONTRACT_LOCK.acquire(blocking=False)
+        try:
+            lp_web._SENTRY_NEXT_TS = time.time() - 1     # due, manual scan runs
+            assert lp_web._sentry_tick() is False        # skip, don't fight for it
+            assert lp_web._SENTRY_NEXT_TS == pytest.approx(time.time() + 3600, abs=30)
+        finally:
+            lp_web._CONTRACT_LOCK.release()
+
+    def test_config_off_between_ticks_disarms_without_a_restart(self, esi):
+        # A settings change applies at the next tick: off clears the deadline.
+        lp_web._SENTRY_NEXT_TS = time.time() - 1         # would be due...
+        lp_web._sentry_save_cfg(0)                       # ...but it was turned off
+        assert lp_web._sentry_tick() is False
+        assert lp_web._SENTRY_NEXT_TS == 0.0
+
+    def test_status_and_market_payloads_carry_the_sentry(self, esi):
+        st = lp_web.do_contract_market_status({})
+        assert st["job"]["status"] == "idle"
+        assert st["sentry"]["next_scan"] is None and st["sentry"]["interval_hours"] == 1
+        esi.listing = [_contract(1, 10.0)]
+        esi.items = {1: [{"type_id": 34, "quantity": 1}]}
+        lp_web._contract_scan_region(JITA_REGION_ID)
+        assert lp_web.do_contract_market({})["sentry"]["choices"] == [1, 3, 6, 12, 24]
+
+    def test_sentry_endpoints_are_session_gated(self):
+        # Deliberately not in _PUBLIC_PATHS: the schedule is server-wide state
+        # and must stay behind the session gate like every other /api route.
+        assert "/api/sentry" not in lp_web._PUBLIC_PATHS
+        src = (_ROOT / "lp-web.py").read_text(encoding="utf-8")
+        assert '"/api/sentry": do_sentry_status' in src
+        assert '"/api/sentry": do_sentry_set' in src
+
+    def test_settings_panel_offers_the_schedule(self):
+        js = (_ROOT / "static" / "js" / "char.js").read_text(encoding="utf-8")
+        assert "Background scans" in js
+        assert "set-sentry-sel" in js and "set-sentry-next" in js
+        assert 'fetch("/api/sentry")' in js and 'method:"POST"' in js
+        assert "loadSentryView" in js and "saveSentryInterval" in js
+        sh = (_ROOT / "static" / "js" / "shared.js").read_text(encoding="utf-8")
+        assert "function fmtUntil" in sh                 # the countdown helper
+
+    def test_contracts_page_reports_the_next_auto_scan(self):
+        js = (_ROOT / "static" / "js" / "contracts.js").read_text(encoding="utf-8")
+        assert "ctSentryNote" in js
+        assert "auto-scan off" in js
+        assert "dormant until the next scan" in js
+        assert "next in ${fmtUntil(s.next_scan)}" in js
 
 
 class TestEndpoints:

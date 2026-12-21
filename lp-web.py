@@ -6887,13 +6887,14 @@ def do_notes_delete(q):
 
 # ── Contract market — "what to craft now" ──────────────────────────────────
 # EVE's public contract endpoints (no auth) list every outstanding public
-# contract in a region. Each USER-STARTED scan snapshots that list; contracts
-# that vanish between two scans before their expiry are inferred sales (the
-# only public evidence of what the market actually pays). contract_core holds
-# all the analysis (pure, unit-tested); this layer fetches, persists and runs
-# the scan as a job the page polls. There is deliberately no background loop:
-# the user decides when to spend the ESI calls (a first Jita scan pulls the
-# item list of ~30k contracts).
+# contract in a region. Each scan snapshots that list; contracts that vanish
+# between two scans before their expiry are inferred sales (the only public
+# evidence of what the market actually pays). contract_core holds all the
+# analysis (pure, unit-tested); this layer fetches, persists and runs the scan
+# as a job the page polls. Scans run when the user clicks "⟳ Scan" and, on the
+# schedule picked in Settings (the "sentry" below, default hourly), so the
+# store stays fresh without anyone opening the tab. A first Jita scan is
+# expensive (the item list of ~30k contracts); follow-ups only fetch new ones.
 
 CONTRACT_REGION = lp_core.JITA_REGION_ID   # The Forge: Jita is the contract hub
 CONTRACT_REGIONS = [CONTRACT_REGION]
@@ -6907,6 +6908,25 @@ _CONTRACT_STORE_LOCK = threading.Lock()  # guards the in-memory store cache
 _CONTRACT_STORES = {}                  # region -> store (loaded once per process)
 _CONTRACT_SIGNALS = {}                 # (region, window, updated_at, hour) -> signals
 _CONTRACT_JOB = {"status": "idle"}     # the running / last scan, for the page
+
+# The contract store is deployment-global (shared by every account), so the
+# scan schedule is too: one global kv blob rather than per-account prefs.
+# The sentry is LAZY by design — the deadline starts at 0 (dormant) and only
+# a manual scan or a settings change arms it, so a fresh deploy (or several
+# pushes inside the first window) never spends ESI calls on its own. The
+# deadline is volatile like the other bg loops': a restart returns the
+# sentry to dormant until the next arm.
+SENTRY_CONFIG_KEY = "sentry_config"
+SENTRY_CONFIG_PATH = CACHE_DIR / "sentry_config.json"
+SENTRY_INTERVAL_CHOICES = (1, 3, 6, 12, 24)   # hours; 0 = off
+SENTRY_DEFAULT_INTERVAL = 1                   # hourly, the user's pick
+# Epoch of the next automatic scan; 0.0 = off or dormant. Read and written
+# from the loop thread and request handlers alike — float assignment is
+# atomic under the GIL, same discipline as _BG_NEXT_SYNC_TS.
+_SENTRY_NEXT_TS = 0.0
+# Set by _sentry_reschedule so the loop wakes immediately instead of sleeping
+# past a deadline it just moved (or noticing the sentry was just armed).
+_SENTRY_WAKE = threading.Event()
 
 
 def _contract_kv(region):
@@ -7142,22 +7162,149 @@ def _contract_job_state():
     return j
 
 
+def _sentry_cfg():
+    """The configured scan interval in hours (0 = off). The blob is
+    deployment-global, like the contract store itself. A missing or malformed
+    blob falls back to the default — the deadline is lazy either way, so
+    nothing scans on its own until something arms it."""
+    cfg = _glob_kv_load(SENTRY_CONFIG_KEY, SENTRY_CONFIG_PATH, None)
+    if isinstance(cfg, dict):
+        try:
+            hours = int(cfg.get("interval_hours"))
+        except (TypeError, ValueError):
+            hours = SENTRY_DEFAULT_INTERVAL
+        if hours == 0 or hours in SENTRY_INTERVAL_CHOICES:
+            return {"interval_hours": hours}
+    return {"interval_hours": SENTRY_DEFAULT_INTERVAL}
+
+
+def _sentry_save_cfg(interval_hours):
+    _glob_kv_save(SENTRY_CONFIG_KEY, SENTRY_CONFIG_PATH,
+                  {"interval_hours": interval_hours})
+
+
+def _sentry_reschedule():
+    """(Re)arm the deadline from the current config — call after a manual scan
+    or a settings change so both the page and the loop see a fresh deadline.
+    An interval of 0 leaves the sentry dormant (off)."""
+    global _SENTRY_NEXT_TS
+    hours = _sentry_cfg()["interval_hours"]
+    _SENTRY_NEXT_TS = time.time() + hours * 3600 if hours else 0.0
+    _SENTRY_WAKE.set()
+
+
+def _sentry_view():
+    """The schedule as the page sees it: configured interval, the live
+    deadline epoch (null when dormant or off) and the UI's choices."""
+    return {"interval_hours": _sentry_cfg()["interval_hours"],
+            "next_scan": _SENTRY_NEXT_TS or None,
+            "choices": list(SENTRY_INTERVAL_CHOICES)}
+
+
+def _contract_scan_start(trigger):
+    """Start a scan while _CONTRACT_LOCK is held (the caller acquires it; the
+    job thread releases it when done). ``trigger`` — "manual" or "sentry" —
+    is recorded on the job so the page can tell a click from the loop."""
+    _CONTRACT_JOB.clear()
+    _CONTRACT_JOB.update(status="running", phase="list", done=0, total=0,
+                         started_at=time.time(), region_id=CONTRACT_REGION,
+                         trigger=trigger)
+    threading.Thread(target=_contract_job_run, args=(CONTRACT_REGION,),
+                     daemon=True, name="contract-scan").start()
+    return _contract_job_state()
+
+
 def do_contract_market_refresh(q):
     """Start a scan (the user's click). Returns at once; the page polls
     /api/contract_market/status. A second click while one runs just reports
-    the running scan."""
+    the running scan. A manual scan also re-arms the sentry, so the background
+    schedule keeps flowing from the moment the data is fresh."""
     if not _CONTRACT_LOCK.acquire(blocking=False):
         return {"started": False, "job": _contract_job_state()}
-    _CONTRACT_JOB.clear()
-    _CONTRACT_JOB.update(status="running", phase="list", done=0, total=0,
-                         started_at=time.time(), region_id=CONTRACT_REGION)
-    threading.Thread(target=_contract_job_run, args=(CONTRACT_REGION,),
-                     daemon=True, name="contract-scan").start()
-    return {"started": True, "job": _contract_job_state()}
+    job = _contract_scan_start("manual")
+    _sentry_reschedule()
+    return {"started": True, "job": job}
 
 
 def do_contract_market_status(q):
-    return {"job": _contract_job_state()}
+    return {"job": _contract_job_state(), "sentry": _sentry_view()}
+
+
+def _sentry_tick():
+    """One loop iteration: re-read the config (a settings change — including
+    turning the schedule off — applies without a restart) and, when a scan is
+    due and the lock is free, start one. Returns True when a scan was started.
+    A due tick that finds the lock busy (a manual scan running) skips and
+    pushes the deadline a full interval out rather than fight for it."""
+    global _SENTRY_NEXT_TS
+    hours = _sentry_cfg()["interval_hours"]
+    if not hours:
+        _SENTRY_NEXT_TS = 0.0
+        return False
+    if not _SENTRY_NEXT_TS:
+        return False        # dormant: never armed (fresh boot); wait for an arm
+    now = time.time()
+    if _SENTRY_NEXT_TS > now:
+        return False
+    if not _CONTRACT_LOCK.acquire(blocking=False):
+        _SENTRY_NEXT_TS = now + hours * 3600
+        return False
+    _contract_scan_start("sentry")
+    _SENTRY_NEXT_TS = now + hours * 3600
+    return True
+
+
+def _bg_contract_sentry_loop():
+    """Background loop: keeps the contract store fresh on the schedule picked
+    in Settings (the "sentry"). Dormant until a manual scan or a settings
+    change arms it — and a restart returns it to dormant — so a fresh deploy
+    never spends ESI calls on its own. Every tick re-reads the config, so
+    changing or turning off the schedule applies without a restart."""
+    time.sleep(30)   # let the server finish booting before the first tick
+    while True:
+        _SENTRY_WAKE.clear()
+        try:
+            _sentry_tick()
+        except Exception:
+            traceback.print_exc()
+        # Sleep until the deadline, waking early if something re-arms or
+        # disarms it (_sentry_reschedule) — then re-read the deadline rather
+        # than sleep past it. Dormant (0.0) parks on the wake event with an
+        # occasional poll, so an arm is noticed at once and nothing else
+        # ever needs to fire.
+        while True:
+            deadline = _SENTRY_NEXT_TS
+            if not deadline:
+                if _SENTRY_WAKE.wait(300):
+                    _SENTRY_WAKE.clear()
+                continue
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            if _SENTRY_WAKE.wait(remaining):
+                _SENTRY_WAKE.clear()
+                continue
+
+
+def do_sentry_status(q):
+    """The sentry's schedule for the settings panel: configured interval,
+    live deadline (null when dormant or off) and the UI's choices."""
+    return _sentry_view()
+
+
+def do_sentry_set(q):
+    """Save the schedule from the settings panel and (re)arm the sentry: a
+    new interval starts the clock now, 0 turns it off (and disarms it)."""
+    raw = (q.get("interval_hours") or [""])[0]
+    try:
+        hours = int(raw)
+    except (TypeError, ValueError):
+        raise LPError("Invalid scan interval.")
+    if hours != 0 and hours not in SENTRY_INTERVAL_CHOICES:
+        raise LPError("Invalid scan interval.")
+    _sentry_save_cfg(hours)
+    _sentry_reschedule()
+    return _sentry_view()
 
 
 def _contract_window(q):
@@ -7265,6 +7412,7 @@ def do_contract_market(q):
         "craftable_only": craftable is not None,
         "rows": rows,
         "job": _contract_job_state(),
+        "sentry": _sentry_view(),
     }
 
 
@@ -7372,6 +7520,7 @@ _GET_ROUTES = {
     "/api/contract_market/status": do_contract_market_status,
     "/api/contract_market/type": do_contract_market_type,
     "/api/contract_market/opportunities": do_contract_opportunities,
+    "/api/sentry": do_sentry_status,
     "/api/ui/pilots": do_ui_pilots,
     "/api/settings": do_settings,
     # Auth login/status/logout are handled explicitly in do_GET so they can
@@ -7409,6 +7558,7 @@ _POST_ROUTES = {
     "/api/mining/scan": do_mining_scan,
     "/api/combat/scan": do_combat_scan,
     "/api/contract_market/refresh": do_contract_market_refresh,
+    "/api/sentry": do_sentry_set,
 }
 
 # Session cookie + the endpoints reachable without one (multi-user mode). The app
@@ -7898,6 +8048,8 @@ def main():
     threading.Thread(target=_bg_location_poll_loop, daemon=True).start()  # noqa: F821
     threading.Thread(target=_bg_mining_poll_loop, daemon=True, name="mining-poll").start()
     threading.Thread(target=_bg_mining_sites_loop, daemon=True, name="mining-sites").start()
+    threading.Thread(target=_bg_contract_sentry_loop, daemon=True,
+                     name="contract-sentry").start()
     threading.Thread(target=_bg_combat_poll_loop, daemon=True, name="combat-poll").start()
     print(f"EVE Market Tools running at {url}", file=sys.stderr)
     print("Press Ctrl+C to stop.", file=sys.stderr)

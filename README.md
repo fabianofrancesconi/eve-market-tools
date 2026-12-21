@@ -435,7 +435,9 @@ and an Industry scan.
 **⟳ Scan contracts + Industry** runs (1) the contract scan as a server job the
 page follows (safe to leave the tab; a restart keeps item lines read so far),
 (2) the Industry scan with the Industry tab's current settings, (3) the craft
-list. There is no background scanning.
+list. A background **sentry** re-runs the contract scan on the schedule
+picked in **Settings → Background scans** (dormant until the first scan
+arms it), so Jita stays fresh without the tab open.
 
 Below the craft list, **What Jita contracts are paying** is the evidence: per
 item, contracts sold, units/week, median paid, cheapest ask, still listed,

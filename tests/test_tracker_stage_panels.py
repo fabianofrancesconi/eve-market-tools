@@ -773,6 +773,36 @@ assert(note.includes("Each of the 2 bids shown wants more than the 10 units"), n
 assert(note.includes("a smaller bid elsewhere on the board does fit this batch"), note);
 assert(!note.includes("none can take this batch"), note);   // no over-claim
 assert(note.includes("A bid is not a sale"), note);
+        """)
+
+    def test_buy_bids_note_too_big_softened_with_full_list_and_hidden_bid(self):
+        # Regression: ensure that when the bid list is capped at 5, a 6th hidden bid
+        # that is small enough to fit still triggers the softened wording.
+        bb = ("{n_bids:6, best_bid:500, total_qty:100, smallest_bid_qty:5, "
+              "bids:[{qty:20,unit_price:500},{qty:20,unit_price:450},{qty:20,unit_price:400},"
+              "{qty:20,unit_price:350},{qty:20,unit_price:300}]}")
+        _buy_note_js(f"""
+const b={{id:1, product_type_id:100}};
+B[1]={{cpu:0, remaining:10, bids:{bb}}};
+const note=_buyBidsNote(b, 600);
+assert(note.includes("Each of the 5 bids shown wants more than the 10 units"), note);
+assert(note.includes("a smaller bid elsewhere on the board does fit this batch"), note);
+assert(!note.includes("none can take this batch"), note);
+assert(note.includes("A bid is not a sale"), note);
+        """)
+        # Every SHOWN bid exceeds the batch, but smallest_bid_qty (spans ALL
+        # bids, pre-truncation) says a fitting bid exists off-window: the note
+        # must soften instead of claiming "none can take this batch".
+        bb = ("{n_bids:2, best_bid:500, total_qty:50, smallest_bid_qty:5, "
+              "bids:[{qty:20,unit_price:500},{qty:30,unit_price:400}]}")
+        _buy_note_js(f"""
+const b={{id:1, product_type_id:100}};
+B[1]={{cpu:0, remaining:10, bids:{bb}}};
+const note=_buyBidsNote(b, 600);
+assert(note.includes("Each of the 2 bids shown wants more than the 10 units"), note);
+assert(note.includes("a smaller bid elsewhere on the board does fit this batch"), note);
+assert(!note.includes("none can take this batch"), note);   // no over-claim
+assert(note.includes("A bid is not a sale"), note);
 """)
 
     def test_buy_bids_note_too_big_strong_when_all_bids_too_big(self):

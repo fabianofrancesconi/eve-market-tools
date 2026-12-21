@@ -28,7 +28,8 @@ _ROOT = Path(__file__).resolve().parent.parent
 
 def _session(routes):
     """Stub session answering /universe/types/{id}/ from `routes`
-    (type_id -> response dict or requests exception to raise)."""
+    (type_id -> response dict, requests exception to raise, or a dict with
+    "_json_raises" to make .json() blow up on an otherwise-200 body)."""
     def _get(url, headers=None, timeout=None):
         tid = int(url.rstrip("/").split("/")[-1])
         r = routes[tid]
@@ -36,7 +37,10 @@ def _session(routes):
             raise r
         resp = MagicMock()
         resp.status_code = r.get("_status", 200)
-        resp.json.return_value = r
+        if "_json_raises" in r:
+            resp.json.side_effect = r["_json_raises"]
+        else:
+            resp.json.return_value = r
         return resp
     s = MagicMock()
     s.get.side_effect = _get
@@ -75,6 +79,17 @@ class TestResolveVolumes:
         # A dropped connection must not stick: the type stays out of the cache
         # and the next call tries again.
         routes = {34: requests.ConnectionError("boom")}
+        cache = resolve_volumes([34], _session(routes), tmp_path)
+        assert 34 not in cache
+        assert not (tmp_path / "lp_volumes.json").exists()
+        cache = resolve_volumes([34], _session({34: {"volume": 0.05}}), tmp_path)
+        assert cache[34] == 0.05
+
+    def test_malformed_json_left_uncached_and_retried(self, tmp_path):
+        # A 200 whose body won't parse must neither kill the scan (the scan
+        # resolves thousands of types; one bad response can't abort it) nor
+        # stick in the cache: the type stays out and is retried next call.
+        routes = {34: {"_json_raises": ValueError("malformed")}}
         cache = resolve_volumes([34], _session(routes), tmp_path)
         assert 34 not in cache
         assert not (tmp_path / "lp_volumes.json").exists()

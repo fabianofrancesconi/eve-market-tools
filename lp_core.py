@@ -591,7 +591,7 @@ def resolve_volumes(type_ids, session, cache_dir, workers=1):
                 return None
             body = r.json()
             return body.get("packaged_volume", body.get("volume"))
-        except requests.RequestException:
+        except Exception:
             return _skip
 
     missing = [t for t in dict.fromkeys(type_ids) if t not in cache]

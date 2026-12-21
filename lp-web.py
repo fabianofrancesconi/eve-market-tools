@@ -68,7 +68,7 @@ from lp_core import (
     fetch_history_prices, fetch_history_series, fetch_history_volumes,
     fetch_orderbook_jita, fetch_order_rank, fetch_prices, fetch_prices_esi,
     fetch_sell_order_stats, get_offers,
-    load_json, resolve_corp_id, resolve_corp_name, resolve_names,
+    load_json, overlay_packaged_volumes, resolve_corp_id, resolve_corp_name, resolve_names,
     resolve_station_names, resolve_station_region,
     resolve_volumes, row_is_profitable, save_json, suggested_list_price,
 )
@@ -6265,6 +6265,15 @@ def do_ind_scan(q, emit=None):
         prices = fetch_prices(type_ids, SESSION, station_id)
         adjusted = ind_core.fetch_adjusted_prices(SESSION, CACHE_DIR)
         volumes = ind_core.volumes_for(conn, type_ids)
+        # Refine the cargo volumes with ESI's packaged volume: a Nereus packs
+        # into 20 000 m³, not its 240 000 m³ assembled footprint, and the scan's
+        # Cargo in/out columns (and the Max-cargo sizing built on them) must
+        # match the detail panel's numbers. The SDE value stays as the per-type
+        # fallback where ESI has no entry.
+        _emit({"type": "progress", "pct": 34,
+               "msg": "Refining cargo volumes (packaged m³)…", "sub": ""})
+        pkg_vols = resolve_volumes(type_ids, SESSION, CACHE_DIR, workers=8)
+        overlay_packaged_volumes(volumes, pkg_vols, type_ids)
 
         # Blueprint (BPO) prices for T1 items come from the whole REGION, not the
         # single source station — NPC-seeded BPOs and Jita relists rarely sit at

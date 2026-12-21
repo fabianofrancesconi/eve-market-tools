@@ -1541,10 +1541,11 @@ class TestCharDataOrdersIsolation:
 
     def test_max_both_button_takes_the_binding_limit(self):
         """"Max both (N)" sets runs to the lower of Max wallet and Max cargo, is
-        only offered when both limits exist, and live-updates as the m³ is typed."""
+        only offered when both limits exist, and live-updates as the m³ is typed.
+        The cargo side sizes on perRunVol = max(input, output) m³ per run."""
         html = lp_web.FRONTEND_SOURCE
         assert "return (c!=null && maxIskRuns!=null)?Math.min(c, maxIskRuns):null;" in html
-        assert '(maxIskRuns!=null&&inVolRun>0)?(()=>{const r=maxBothRuns(cargoCap);' in html
+        assert '(maxIskRuns!=null&&perRunVol>0)?(()=>{const r=maxBothRuns(cargoCap);' in html
         assert "maxBothBtn.hidden=both==null;" in html
         assert "const runs=maxBothRuns(cap);\n    if(runs!=null) setRuns(runs);" in html
 

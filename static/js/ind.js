@@ -1142,11 +1142,15 @@ function renderIndDetail(d, container){
   const maxWho=(typeof charName==="function"&&charName(indCid))||"your character";
   const maxIskRuns=(AUTH&&AUTH.loggedIn&&walletBal!=null&&costPerRun!=null&&costPerRun>0)
     ? Math.max(1, Math.floor(walletBal/costPerRun)) : null;
-  // "Max cargo" — the most runs whose input materials fit a given cargo m³. Uses
-  // the per-run input volume (inVolRun); the m³ is user-supplied via an inline
-  // box and persisted across sessions (pref 'ind.cargo_cap').
+  // "Max cargo" — the most runs whose cargo fits a given hold m³. A run takes
+  // max(input m³, output m³) of hold space: one trip hauls materials in OR the
+  // product out, and the bigger of the two is what must fit (Nereus example:
+  // ~1 000 m³ of inputs in, a 20 000 m³ ship out — the ship is the binding
+  // cargo). The m³ is user-supplied via an inline box and persisted across
+  // sessions (pref 'ind.cargo_cap').
   const cargoCap=(typeof getPref==="function")?getPref("ind.cargo_cap", null):null;
-  const maxCargoRuns=cap=>(inVolRun>0 && cap>0)?Math.max(1, Math.floor(cap/inVolRun)):null;
+  const perRunVol=Math.max(inVolRun, outVolRun!=null?outVolRun:0);
+  const maxCargoRuns=cap=>(perRunVol>0 && cap>0)?Math.max(1, Math.floor(cap/perRunVol)):null;
   // "Max both" — the binding limit: the fewer runs of the wallet and cargo caps.
   const maxBothRuns=cap=>{ const c=maxCargoRuns(cap);
     return (c!=null && maxIskRuns!=null)?Math.min(c, maxIskRuns):null; };
@@ -1392,7 +1396,7 @@ function renderIndDetail(d, container){
     </div>
     <div class="ind-d-controls">
       <span class="ind-d-runs-wrap"><span class="ind-d-ctl-lbl">Batch</span><input class="ind-d-runs" type="text" inputmode="numeric" pattern="[0-9]*" value="${n}" style="width:68px"><span class="ind-d-runs-step"><button class="ind-d-runs-inc" title="Increase runs" tabindex="-1">▲</button><button class="ind-d-runs-dec" title="Decrease runs" tabindex="-1">▼</button></span><button class="ind-d-runs-add" data-n="10" title="Add 10 runs">+10</button><button class="ind-d-runs-add" data-n="100" title="Add 100 runs">+100</button><button class="ind-d-runs-add" data-n="1000" title="Add 1000 runs">+1000</button><button class="ind-d-runs-mul" data-m="2" title="Double the runs">×2</button><button class="ind-d-runs-mul" data-m="5" title="5× the runs">×5</button><button class="ind-d-runs-mul" data-m="10" title="10× the runs">×10</button></span>
-      <span class="ind-d-maxwrap">${maxIskRuns!=null?`<button class="ind-d-max-isk" title="Set runs to the most this batch's wallet can afford — materials + job install + broker fee + sales tax at the suggested list price (${isk(costPerRun)}/run against ${isk(walletBal)} in ${maxWho}'s wallet)">💰 Max wallet (${fmtNum(maxIskRuns)})</button>`:""}<span class="ind-d-cargo-box" title="Set runs to the most whose input materials fit this cargo hold. Your m³ is saved across sessions."><span class="ind-d-cargo-ico">📦</span><input class="ind-d-cargo-cap" type="text" inputmode="decimal" placeholder="m³" value="${cargoCap!=null?cargoCap:""}"><button class="ind-d-max-cargo"${inVolRun>0?"":" disabled"}>Max cargo${(()=>{const r=maxCargoRuns(cargoCap);return r!=null?` (${fmtNum(r)})`:"";})()}</button></span>${(maxIskRuns!=null&&inVolRun>0)?(()=>{const r=maxBothRuns(cargoCap);return `<button class="ind-d-max-both"${r==null?" hidden":""} title="Set runs to the most that BOTH your wallet can afford and your cargo hold can carry — the lower of Max wallet and Max cargo">⚖ Max both${r!=null?` (${fmtNum(r)})`:""}</button>`;})():""}</span>
+      <span class="ind-d-maxwrap">${maxIskRuns!=null?`<button class="ind-d-max-isk" title="Set runs to the most this batch's wallet can afford — materials + job install + broker fee + sales tax at the suggested list price (${isk(costPerRun)}/run against ${isk(walletBal)} in ${maxWho}'s wallet)">💰 Max wallet (${fmtNum(maxIskRuns)})</button>`:""}<span class="ind-d-cargo-box" title="Set runs to the most that fit this cargo hold — each run takes max(input, output) m³ of hold space (haul materials in, haul product out). Your m³ is saved across sessions."><span class="ind-d-cargo-ico">📦</span><input class="ind-d-cargo-cap" type="text" inputmode="decimal" placeholder="m³" value="${cargoCap!=null?cargoCap:""}"><button class="ind-d-max-cargo"${perRunVol>0?"":" disabled"}>Max cargo${(()=>{const r=maxCargoRuns(cargoCap);return r!=null?` (${fmtNum(r)})`:"";})()}</button></span>${(maxIskRuns!=null&&perRunVol>0)?(()=>{const r=maxBothRuns(cargoCap);return `<button class="ind-d-max-both"${r==null?" hidden":""} title="Set runs to the most that BOTH your wallet can afford and your cargo hold can carry — the lower of Max wallet and Max cargo">⚖ Max both${r!=null?` (${fmtNum(r)})`:""}</button>`;})():""}</span>
       ${(()=>{
         // The Track action sits at the END of the batch row — you pick the run
         // count, then commit it right there (it used to live in the header's
@@ -1662,7 +1666,7 @@ function renderIndDetail(d, container){
   // Parse the cargo box, persist it (across sessions), and fit runs to it. The
   // box is the source of truth; the button just applies whatever it holds.
   const applyCargo=()=>{
-    if(inVolRun<=0) return;
+    if(perRunVol<=0) return;
     const cap=parseFloat((cargoInput.value||"").replace(/[, ]/g,""));
     if(!isFinite(cap)||cap<=0){ cargoInput.focus(); return; }
     if(typeof setPref==="function") setPref("ind.cargo_cap", cap);
@@ -1689,7 +1693,7 @@ function renderIndDetail(d, container){
     });
     cargoInput.addEventListener("keydown", ev=>{ if(ev.key==="Enter"){ ev.preventDefault(); applyCargo(); } });
   }
-  if(maxCargoBtn && inVolRun>0) maxCargoBtn.onclick=applyCargo;
+  if(maxCargoBtn && perRunVol>0) maxCargoBtn.onclick=applyCargo;
   // Reads the box live (like applyCargo) so a just-typed m³ counts.
   if(maxBothBtn) maxBothBtn.onclick=()=>{
     const cap=parseFloat(((cargoInput&&cargoInput.value)||"").replace(/[, ]/g,""));

@@ -572,24 +572,57 @@ def resolve_names(type_ids, session, cache_dir):
     return cache
 
 
-def resolve_volumes(type_ids, session, cache_dir):
+def resolve_volumes(type_ids, session, cache_dir, workers=1):
     """type_id -> packaged m3 (falls back to unpackaged volume), via
     /universe/types/{id}/ (no bulk endpoint). Persistently cached. None on
     failure. Resolve lazily (e.g. only the selected offer's items) -- one call
-    per new type."""
+    per new type. `workers` > 1 fetches the uncached types in parallel (the
+    industry scan resolves thousands at once). A network failure leaves the
+    type uncached -- retried on the next call -- instead of poisoning the
+    cache with a permanent None."""
     path = Path(cache_dir) / "lp_volumes.json"
     cache = {int(k): v for k, v in load_json(path, {}).items()}
-    changed = False
-    for t in type_ids:
-        if t in cache:
-            continue
-        r = session.get(f"{ESI}/universe/types/{t}/", headers=HEADERS, timeout=30)
-        cache[t] = (r.json().get("packaged_volume", r.json().get("volume"))
-                    if r.status_code == 200 else None)
-        changed = True
-    if changed:
-        save_json(path, {str(k): v for k, v in cache.items()})
+    _skip = object()   # fetch blew up: leave uncached, don't fail the run
+
+    def _one(t):
+        try:
+            r = session.get(f"{ESI}/universe/types/{t}/", headers=HEADERS, timeout=30)
+            if r.status_code != 200:
+                return None
+            body = r.json()
+            return body.get("packaged_volume", body.get("volume"))
+        except requests.RequestException:
+            return _skip
+
+    missing = [t for t in dict.fromkeys(type_ids) if t not in cache]
+    if missing:
+        if workers > 1 and len(missing) > 1:
+            with concurrent.futures.ThreadPoolExecutor(
+                    max_workers=min(workers, len(missing))) as pool:
+                results = pool.map(_one, missing)
+        else:
+            results = (_one(t) for t in missing)
+        changed = False
+        for t, v in zip(missing, results):
+            if v is not _skip:
+                cache[t] = v
+                changed = True
+        if changed:
+            save_json(path, {str(k): v for k, v in cache.items()})
     return cache
+
+
+def overlay_packaged_volumes(volumes, pkg_vols, type_ids):
+    """Overlay ESI packaged volumes on top of an SDE-only volumes dict, in
+    place, for `type_ids` only. The industry scan's cargo columns (and the
+    Max-cargo sizing built on them) must use packaged m³ like the detail panel:
+    a Nereus packs into 20 000 m³, not its 240 000 m³ assembled footprint.
+    Types ESI doesn't resolve keep their SDE value."""
+    for t in type_ids:
+        pv = pkg_vols.get(t)
+        if pv is not None:
+            volumes[t] = pv
+    return volumes
 
 
 def _mean_daily_volume(history, days=HISTORY_DAYS):

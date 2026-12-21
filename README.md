@@ -450,10 +450,6 @@ the Industry table (ISK/hr, profit, margin) and a *③ Contract* card in the
 detail panel, at the same realistic exit price. Profit-best takes the highest
 of List / Instant / Contract.
 
--------|---------|-------|
-| Region | The Citadel (Jita) | Region whose public contracts are tracked (Jita-first) |
-| Window | 14 days | How far back to count listed contracts (ESI keeps ~30 days) |
-
 **Load** reads the server's cached scan (fast); **⟳ Rescan** fetches ESI live
 (first scan of a region takes ~2 minutes). The table shows one row per
 single-item contract type in the window: count, median / min / max ask, and

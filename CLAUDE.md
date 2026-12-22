@@ -13,6 +13,12 @@ over the full diff since the last released tag (`git diff <last-tag>..HEAD`):
    after a push already went out, they ride the next patch bump — don't
    rewrite published tags.
 
+⚠️ **Never pause to ask for explicit approval to run this gate or to ship.**
+Once a batch is complete and tests are green, go straight through
+review → triage/fix → bump → tag → push without waiting for the user's
+sign-off. Ending a batch with "say the word and I'll review/ship" is a
+process violation — the word is assumed (user directive, 2026-12-22).
+
 ## Reviews
 - Use the `reviewer` subagent only once a batch of changes is complete, not after each edit.
 - When you invoke it, wait for its verdict. Do not read files, run tools or continue other work until it returns.

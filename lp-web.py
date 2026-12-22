@@ -6079,24 +6079,31 @@ def _measured_relists(acct, now=None, window=30 * 86400, min_orders=10):
     return round(min(5.0, max(0.0, len(issues) / len(orders) - 1)), 1)
 
 
-def _ind_relists(q):
+def _ind_relists(q, acct=None):
+    """Relist/reprice fees per patient sale, in percent. An explicit ``relists``
+    param wins; else the account's own order history measures it. ``acct``
+    overrides the request's account — the headless sentry passes it explicitly
+    since no browser request is attached; the browser path passes nothing."""
     raw = (q.get("relists", [""])[0] or "").strip()
     if raw:
         try:
             return min(5.0, max(0.0, float(raw)))
         except ValueError:
             pass
-    return _measured_relists(current_account())
+    return _measured_relists(acct or current_account())
 
 
-def _ind_params(q):
+def _ind_params(q, acct=None):
     """Parse the shared scan/detail knobs. Percentages (job rate, taxes) come
     from the UI as whole numbers and are converted to fractions here.
 
     me/te/skills_level are NOT user-settable: they're the real (0 = unresearched
     / untrained) baseline, overridden per-blueprint in do_ind_scan/do_ind_detail
     with the logged-in character's actual owned-blueprint ME/TE and trained
-    skill levels wherever ESI has that data."""
+    skill levels wherever ESI has that data.
+
+    ``acct`` overrides the request's account for the measured-relist lookup
+    (the headless sentry scan); every other knob comes from ``q`` either way."""
     return {
         "me": 0,
         "te": 0,
@@ -6107,7 +6114,7 @@ def _ind_params(q):
         "skills_level": 0,
         # Relist/reprice fees per patient sale: explicit ``relists`` wins, else the
         # value measured from your own order history (0 until enough is seen).
-        "relists": _ind_relists(q),
+        "relists": _ind_relists(q, acct),
     }
 
 
@@ -6165,9 +6172,12 @@ def _patch_group_names(rows):
         conn.close()
 
 
-def do_ind_scan(q, emit=None):
-    """Rank manufacturable items by profitability. Streams SSE progress."""
-    acct = require_account()
+def do_ind_scan(q, emit=None, acct=None):
+    """Rank manufacturable items by profitability. Streams SSE progress.
+    ``acct`` overrides the request's account — the background sentry headlessly
+    scans each opted-in account on its schedule with no browser attached; the
+    browser path passes nothing and behaves exactly as before."""
+    acct = acct or require_account()
 
     def _emit(d):
         if emit:
@@ -6193,7 +6203,7 @@ def do_ind_scan(q, emit=None):
         fav_ids = set(int(b) for b in json.loads(q.get("favorites", ["[]"])[0]))
     except (ValueError, TypeError):
         fav_ids = set()
-    params = _ind_params(q)
+    params = _ind_params(q, acct)
     # Refresh owned-blueprint ownership across ALL linked characters so transfers
     # between alts show up here without a re-login. Full (user-initiated) scans
     # always refresh; the tab's auto-fired preview scans share a short throttle so
@@ -6934,6 +6944,12 @@ _SENTRY_WAKE = threading.Event()
 # there is no lock-order inversion with do_contract_market_refresh, which
 # holds the scan lock while re-arming.
 _SENTRY_LOCK = threading.Lock()
+# Industry's own lock, held for a whole headless pass (every opted-in account
+# in turn) where the contract lock covers one region scan. The tick acquires
+# it non-blocking inside _SENTRY_LOCK — same discipline, no inversion — and
+# the pass thread releases it in finally, like _contract_job_run does for
+# _CONTRACT_LOCK.
+_IND_SENTRY_LOCK = threading.Lock()
 
 
 def _contract_kv(region):
@@ -7240,12 +7256,83 @@ def do_contract_market_status(q):
     return {"job": _contract_job_state(), "sentry": _sentry_view()}
 
 
+def _ind_sentry_accounts():
+    """Accounts with a saved Industry scan — the first manual Scan opts an
+    account in; the sentry re-runs those headless on the contract schedule.
+    An account that never opened the Industry tab is left alone."""
+    out = []
+    for acct in _snapshot_accounts():
+        try:
+            if _load_last_scan(acct, "ind") is not None:
+                out.append(acct)
+        except Exception:   # noqa: BLE001
+            continue
+    return out
+
+
+def _ind_sentry_q(acct):
+    """Rebuild the query do_ind_scan expects from the account's saved prefs —
+    the same knobs the frontend's indParams() sends, headless. Values are
+    lists, like parse_qs produces. Defaults mirror the Industry tab's HTML
+    defaults (all groups, Jita, 0% job cost); sales_tax/broker fall back to
+    the derived global prefs (stored as fractions, ×100 back to percent) the
+    page itself uses, then to the HTML defaults. No ``relists`` key:
+    _ind_relists measures the account's own order history instead; no
+    ``refresh_sde``: the SDE cache refresh belongs to the scheduled sweep."""
+    prefs = prefs_all(acct) or {}
+
+    def pct(key, frac_key, default):
+        v = prefs.get(key)
+        if (v is None or v == "") and frac_key:
+            frac = prefs.get(frac_key)
+            if isinstance(frac, (int, float)) and not isinstance(frac, bool):
+                v = f"{frac * 100:g}"
+        return str(v) if v is not None and v != "" else default
+
+    q = {
+        "market_group": [str(prefs.get("ind.market_group") or "all")],
+        "station": [str(prefs.get("ind.station") or JITA_STATION_ID)],
+        "job_rate": [pct("ind.job_rate", None, "0")],
+        "sales_tax": [pct("ind.sales_tax", "tax", "7.5")],
+        "broker": [pct("ind.broker", "broker", "3.0")],
+        "runs": ["1"],
+        "favorites": [json.dumps(favorites_all(acct))],
+    }
+    page_char = prefs.get("page_char")
+    if isinstance(page_char, dict) and page_char.get("ind") is not None:
+        q["char_id"] = [str(page_char["ind"])]
+    return q
+
+
+def _ind_sentry_run():
+    """Headless Industry pass for every opted-in account, one after another —
+    the same full scan the browser runs, minus the browser: no relists param
+    (measured from the account's own history), no SDE refresh, no _SCAN_SLOTS
+    (only the SSE handler takes those; the sentry must not queue behind a
+    full browser). Each account's failure is isolated: one bad scan never
+    sinks the others'. Released in finally like _contract_job_run: the tick
+    holds _IND_SENTRY_LOCK until the whole pass is done."""
+    try:
+        for acct in _ind_sentry_accounts():
+            try:
+                result = do_ind_scan(_ind_sentry_q(acct), emit=None, acct=acct)
+                _start_ind_fill(acct, result)
+            except Exception:   # noqa: BLE001
+                traceback.print_exc()
+    finally:
+        _IND_SENTRY_LOCK.release()
+
+
 def _sentry_tick():
     """One loop iteration: re-read the config (a settings change — including
     turning the schedule off — applies without a restart) and, when a scan is
     due and the lock is free, start one. Returns True when a scan was started.
     A due tick that finds the lock busy (a manual scan running) skips and
     pushes the deadline a full interval out rather than fight for it.
+    Industry rides the same deadline: after the contract scan starts, a
+    headless Industry pass starts too when _IND_SENTRY_LOCK is free — when a
+    browser scan holds it, Industry is skipped this round only (the contract
+    scan already started and the deadline already moved).
     The whole read-decide-write sequence runs under _SENTRY_LOCK, so a
     settings change landing mid-tick cannot be overwritten: _sentry_reschedule
     takes the same lock, so it either runs before the tick (which then sees
@@ -7265,6 +7352,13 @@ def _sentry_tick():
             _SENTRY_NEXT_TS = now + hours * 3600
             return False
         _contract_scan_start("sentry")
+        # Industry rides the same deadline: start a headless pass when its
+        # lock is free; when a browser scan holds it, skip Industry this
+        # round only — the contract scan already started and the deadline
+        # below already moves, so there is nothing left to defer.
+        if _IND_SENTRY_LOCK.acquire(blocking=False):
+            threading.Thread(target=_ind_sentry_run, daemon=True,
+                             name="ind-sentry").start()
         _SENTRY_NEXT_TS = now + hours * 3600
         return True
 

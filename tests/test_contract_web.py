@@ -358,6 +358,259 @@ class TestSentry:
         assert "next in ${fmtUntil(s.next_scan)}" in js
 
 
+class TestSentryIndustry:
+    """The sentry's Industry leg: on the same deadline as the contract scan,
+    every account with a saved Industry scan gets one headless full scan —
+    no browser, no notifications. The first manual Scan is the opt-in; per
+    account failures are isolated; the pass owns _IND_SENTRY_LOCK for its
+    whole run and releases it in finally, like the contract job thread."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh_ind_lock(self, monkeypatch):
+        # Every test starts with the Industry sentry lock free, whatever a
+        # failed earlier test (or a leaked thread) might have left behind.
+        monkeypatch.setattr(lp_web, "_IND_SENTRY_LOCK", threading.Lock())
+
+    def _prefs_file(self, monkeypatch, tmp_path, prefs, favorites=None):
+        """Point the legacy file-mode prefs/favorites at tmp files and seed
+        them (the esi fixture redirects CACHE_DIR but not these two paths)."""
+        monkeypatch.setattr(lp_web, "PREFS_PATH", tmp_path / "prefs.json")
+        monkeypatch.setattr(lp_web, "FAVORITES_PATH", tmp_path / "favorites.json")
+        (tmp_path / "prefs.json").write_text(json.dumps(prefs), encoding="utf-8")
+        (tmp_path / "favorites.json").write_text(json.dumps(favorites or []),
+                                                 encoding="utf-8")
+
+    def test_q_rebuilds_the_frontend_params(self, esi, monkeypatch, tmp_path):
+        # The headless q mirrors what the frontend's indParams() sends: list
+        # values, the saved knobs, page_char["ind"] as char_id — and
+        # deliberately no relists (the pass measures the account's own order
+        # history) and no refresh_sde (the SDE cache belongs to the sweep).
+        self._prefs_file(monkeypatch, tmp_path,
+                         {"ind.market_group": "manufacturing",
+                          "ind.station": 60003760,
+                          "ind.job_rate": "5",
+                          "ind.sales_tax": "10",
+                          "ind.broker": "2.5",
+                          "page_char": {"ind": 10, "exp": 20}},
+                         favorites=[1234])
+        q = lp_web._ind_sentry_q(lp_web.Account(1))
+        assert q["market_group"] == ["manufacturing"]
+        assert q["station"] == ["60003760"]
+        assert q["job_rate"] == ["5"]
+        assert q["sales_tax"] == ["10"]
+        assert q["broker"] == ["2.5"]
+        assert q["runs"] == ["1"]
+        assert q["favorites"] == [json.dumps([1234])]
+        assert q["char_id"] == ["10"]        # _ind_target_cid validates it later
+        assert "relists" not in q and "refresh_sde" not in q
+
+    def test_q_defaults_and_global_fallbacks(self, esi, monkeypatch, tmp_path):
+        # Nothing saved: the Industry tab's HTML defaults, verbatim.
+        self._prefs_file(monkeypatch, tmp_path, {})
+        q = lp_web._ind_sentry_q(lp_web.Account(1))
+        assert q["market_group"] == ["all"]
+        assert q["station"] == [str(lp_web.JITA_STATION_ID)]
+        assert q["job_rate"] == ["0"]
+        assert q["sales_tax"] == ["7.5"]
+        assert q["broker"] == ["3.0"]
+        assert q["runs"] == ["1"]
+        assert q["favorites"] == [json.dumps([])]
+        assert "char_id" not in q
+        # The derived global prefs (stored as fractions) fill an empty ind.*
+        # tax/broker, ×100 back to percent — the way the page derives them.
+        self._prefs_file(monkeypatch, tmp_path,
+                         {"tax": 0.125, "broker": 0.0625, "ind.sales_tax": ""})
+        q = lp_web._ind_sentry_q(lp_web.Account(1))
+        assert q["sales_tax"] == ["12.5"]
+        assert q["broker"] == ["6.25"]
+        # A saved ind.* pref always wins over the global fallback.
+        self._prefs_file(monkeypatch, tmp_path,
+                         {"tax": 0.125, "ind.sales_tax": "9"})
+        assert lp_web._ind_sentry_q(lp_web.Account(1))["sales_tax"] == ["9"]
+        # A page_char that is not a dict (or has no "ind" entry) sends no
+        # char_id — _ind_target_cid then falls back to the active character.
+        self._prefs_file(monkeypatch, tmp_path, {"page_char": "nonsense"})
+        assert "char_id" not in lp_web._ind_sentry_q(lp_web.Account(1))
+        self._prefs_file(monkeypatch, tmp_path, {"page_char": {"exp": 20}})
+        assert "char_id" not in lp_web._ind_sentry_q(lp_web.Account(1))
+
+    def test_accounts_opt_in_via_a_saved_scan(self, esi, monkeypatch):
+        # The first manual Scan is the opt-in: only accounts with a saved
+        # Industry blob are re-run, and one corrupt blob never sinks the
+        # selection of the others.
+        opted, never, broken = (lp_web.Account(1), lp_web.Account(2),
+                                lp_web.Account(3))
+        monkeypatch.setattr(lp_web, "_snapshot_accounts",
+                            lambda: [opted, never, broken])
+
+        def fake_load(acct, tag):
+            assert tag == "ind"
+            if acct is broken:
+                raise ValueError("corrupt blob")
+            return {"rows": []} if acct is opted else None
+
+        monkeypatch.setattr(lp_web, "_load_last_scan", fake_load)
+        assert lp_web._ind_sentry_accounts() == [opted]
+
+    def test_pass_isolates_failures_and_releases_the_lock(self, esi, monkeypatch):
+        # One account's scan exploding must not sink the rest — nor a
+        # _start_ind_fill failure — and the pass always hands the lock back.
+        a, b, c = (lp_web.Account(1), lp_web.Account(2), lp_web.Account(3))
+        scanned, filled = [], []
+        monkeypatch.setattr(lp_web, "_ind_sentry_accounts", lambda: [a, b, c])
+        monkeypatch.setattr(lp_web, "_ind_sentry_q",
+                            lambda acct: {"marker": [acct.account_id]})
+
+        def fake_scan(q, emit=None, acct=None):
+            if acct is a:
+                raise RuntimeError("scan exploded")
+            scanned.append((acct, q, emit))
+            return {"rows": [acct.account_id]}
+
+        def fake_fill(acct, result):
+            if acct is b:
+                raise RuntimeError("fill exploded")
+            filled.append((acct, result))
+
+        monkeypatch.setattr(lp_web, "do_ind_scan", fake_scan)
+        monkeypatch.setattr(lp_web, "_start_ind_fill", fake_fill)
+        assert lp_web._IND_SENTRY_LOCK.acquire(blocking=False)   # the tick holds it
+        lp_web._ind_sentry_run()
+        # a's scan died, b's fill died, c went through; the lock is back.
+        assert scanned == [(b, {"marker": [2]}, None), (c, {"marker": [3]}, None)]
+        assert filled == [(c, {"rows": [3]})]
+        assert not lp_web._IND_SENTRY_LOCK.locked()
+
+    def test_tick_starts_both_scans_on_the_same_deadline(self, esi, monkeypatch):
+        # A due tick starts the contract scan AND the headless Industry pass,
+        # on its own daemon thread named "ind-sentry", then pushes the
+        # deadline one full interval out.
+        triggers, name_seen = [], []
+        ind_ran = threading.Event()
+
+        def fake_start(trigger):
+            triggers.append(trigger)
+            return {"status": "running", "trigger": trigger}
+
+        def fake_ind_run():
+            name_seen.append(threading.current_thread().name)
+            ind_ran.set()
+            try:
+                lp_web._IND_SENTRY_LOCK.release()
+            except RuntimeError:
+                pass
+
+        monkeypatch.setattr(lp_web, "_contract_scan_start", fake_start)
+        monkeypatch.setattr(lp_web, "_ind_sentry_run", fake_ind_run)
+        lp_web._SENTRY_NEXT_TS = time.time() - 1        # due
+        try:
+            assert lp_web._sentry_tick() is True
+            assert triggers == ["sentry"]
+            assert ind_ran.wait(5), "the Industry pass never started"
+            assert name_seen == ["ind-sentry"]
+            assert lp_web._SENTRY_NEXT_TS == pytest.approx(time.time() + 3600,
+                                                           abs=30)
+        finally:
+            for lock in (lp_web._CONTRACT_LOCK, lp_web._IND_SENTRY_LOCK):
+                try:
+                    lock.release()
+                except RuntimeError:
+                    pass
+
+    def test_busy_industry_lock_skips_only_industry(self, esi, monkeypatch):
+        # A browser-held Industry pass: the contract scan still starts (its
+        # own lock was free) and the deadline still moves — Industry waits
+        # for the next round instead of deferring the whole tick.
+        triggers, ind_ran = [], threading.Event()
+
+        def fake_start(trigger):
+            triggers.append(trigger)
+            return {"status": "running", "trigger": trigger}
+
+        def fake_ind_run():
+            ind_ran.set()                    # must never fire this round
+            try:
+                lp_web._IND_SENTRY_LOCK.release()
+            except RuntimeError:
+                pass
+
+        monkeypatch.setattr(lp_web, "_contract_scan_start", fake_start)
+        monkeypatch.setattr(lp_web, "_ind_sentry_run", fake_ind_run)
+        assert lp_web._IND_SENTRY_LOCK.acquire(blocking=False)   # held elsewhere
+        try:
+            lp_web._SENTRY_NEXT_TS = time.time() - 1
+            assert lp_web._sentry_tick() is True
+            assert triggers == ["sentry"]
+            time.sleep(0.2)                  # give any stray thread a chance
+            assert not ind_ran.is_set()
+            assert lp_web._SENTRY_NEXT_TS == pytest.approx(time.time() + 3600,
+                                                           abs=30)
+        finally:
+            try:
+                lp_web._IND_SENTRY_LOCK.release()
+            except RuntimeError:
+                pass
+            try:
+                lp_web._CONTRACT_LOCK.release()
+            except RuntimeError:
+                pass
+
+    def test_due_tick_runs_one_headless_scan_per_opted_in_account(
+            self, esi, monkeypatch, tmp_path):
+        # End to end through the real _ind_sentry_run: tick → thread → saved
+        # prefs → q → do_ind_scan → _start_ind_fill → lock released.
+        acct = lp_web.Account(7)
+        self._prefs_file(monkeypatch, tmp_path,
+                         {"ind.market_group": "manufacturing",
+                          "ind.station": 60003760,
+                          "ind.job_rate": "0",
+                          "page_char": {"ind": 7}},
+                         favorites=[500])
+        monkeypatch.setattr(lp_web, "_snapshot_accounts", lambda: [acct])
+        monkeypatch.setattr(lp_web, "_load_last_scan", lambda a, tag: {"rows": []})
+        scanned, filled = [], []
+
+        def fake_scan(q, emit=None, acct=None):
+            scanned.append((acct, q))
+            return {"rows": [{"blueprint_id": 1}]}
+
+        monkeypatch.setattr(lp_web, "do_ind_scan", fake_scan)
+        monkeypatch.setattr(lp_web, "_start_ind_fill",
+                            lambda a, result: filled.append((a, result)))
+        monkeypatch.setattr(lp_web, "_contract_scan_start",
+                            lambda trigger: {"status": "running",
+                                             "trigger": trigger})
+        lp_web._SENTRY_NEXT_TS = time.time() - 1
+        try:
+            assert lp_web._sentry_tick() is True
+            for _ in range(500):              # the pass runs on its own thread
+                if filled and not lp_web._IND_SENTRY_LOCK.locked():
+                    break
+                time.sleep(0.01)
+            assert scanned, "the headless scan never ran"
+            got_acct, q = scanned[0]
+            assert got_acct is acct
+            assert q["market_group"] == ["manufacturing"]
+            assert q["station"] == ["60003760"]
+            assert q["job_rate"] == ["0"]
+            assert q["sales_tax"] == ["7.5"]  # no tax pref → HTML default
+            assert q["broker"] == ["3.0"]     # no broker pref → HTML default
+            assert q["favorites"] == [json.dumps([500])]
+            assert q["char_id"] == ["7"]
+            assert "relists" not in q and "refresh_sde" not in q
+            assert filled == [(acct, {"rows": [{"blueprint_id": 1}]})]
+            assert not lp_web._IND_SENTRY_LOCK.locked()
+        finally:
+            try:
+                lp_web._CONTRACT_LOCK.release()
+            except RuntimeError:
+                pass
+            try:
+                lp_web._IND_SENTRY_LOCK.release()
+            except RuntimeError:
+                pass
+
+
 class TestEndpoints:
     def _two_scans(self, esi, monkeypatch, sold_price=1000.0, unit_qty=1):
         esi.listing = [_contract(1, sold_price * unit_qty), _contract(2, 5000.0)]

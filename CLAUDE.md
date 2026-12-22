@@ -25,6 +25,20 @@ process violation — the word is assumed (user directive, 2026-12-22).
 - Then address its findings in one pass and, if needed, request one re-review.
 - When you spawn multiple review subagents, the same applies: wait for every one to return before continuing.
 
+## Writing — humanizer skill is mandatory
+
+Whenever you write prose, run it through the `humanizer` skill (load it with the
+skill tool, id `humanizer`) before it ships. The strict case is anything an end
+user reads — UI strings, tooltips, empty states, error messages, README,
+release notes — and frontend text in particular gets the full treatment; no
+user-facing copy leaves without a humanizer pass. Standing user directive
+(2026-12-22).
+
+The skill is installed in the personal skills dir
+(`~/.claude/skills/humanizer/SKILL.md`), so it is available in every session
+and every project, not just this repo. Upstream is
+https://github.com/blader/humanizer if it ever needs reinstalling.
+
 ## Releases
 
 **One version bump per push, NOT per commit.** A version corresponds to a *release*

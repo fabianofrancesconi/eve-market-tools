@@ -1926,10 +1926,13 @@ document.addEventListener("click",e=>{
 const PAGE_CHAR_LABELS={ind:"Industry", exp:"Exploration", lp:"LP Store"};
 // The sentry's schedule is deployment-global (like the contract store), so it
 // lives in its own endpoints rather than the account-scoped prefs. The panel
-// renders the controls at once; the live interval / next-scan line comes from
-// GET /api/sentry, and changing the dropdown POSTs the new interval, which
-// re-arms the server-side deadline. SENTRY_VIEW caches the last known state so
-// a failed save can restore the dropdown.
+// renders the controls at once; the live interval / arm state / next-scan line
+// comes from GET /api/sentry. The dropdown POSTs a new interval and the
+// Arm/Disarm button POSTs the `armed` flag — both fields are optional on the
+// server, each keeping its current value when absent. Arming (or changing the
+// interval while armed) starts the server-side clock; the flag persists, so a
+// restart keeps whatever state the user left it in. SENTRY_VIEW caches the
+// last known state so a failed save can restore the controls.
 let SENTRY_VIEW=null;
 function sentryEveryLabel(h){ return h===1?"hourly":`every ${h}h`; }
 function paintSentryLine(){
@@ -1938,9 +1941,25 @@ function paintSentryLine(){
   if(!d){ line.textContent="…"; return; }
   line.textContent=!d.interval_hours
     ? "Off — Jita contracts only scan when you click ⟳ Scan contracts + Industry."
-    : d.next_scan
-      ? `${sentryEveryLabel(d.interval_hours)} — next scan in ${fmtUntil(d.next_scan)}.`
-      : `${sentryEveryLabel(d.interval_hours)} — dormant until the next ⟳ Scan arms it (a server restart returns it here too).`;
+    : !d.armed
+      ? "Paused — arm it to start the clock; the first scan lands one interval out. The arm state persists across restarts."
+      : d.next_scan
+        ? `${sentryEveryLabel(d.interval_hours)} — next scan in ${fmtUntil(d.next_scan)}.`
+        : `${sentryEveryLabel(d.interval_hours)} — armed; the clock starts on the next tick.`;
+}
+// Reflect SENTRY_VIEW in the controls (dropdown value + Arm/Disarm button) and
+// the status line. Used after every load and save; on a failed save it is the
+// restore path (SENTRY_VIEW still holds the last known state).
+function paintSentryControls(){
+  const d=SENTRY_VIEW;
+  const sel=$("#set-sentry-sel");
+  if(sel && d) sel.value=String(d.interval_hours||0);
+  const arm=$("#set-sentry-arm");
+  if(arm && d){
+    arm.textContent=d.armed?"Disarm":"Arm";
+    arm.title=d.armed?"Pause the background scans":"Start the background scan clock";
+  }
+  paintSentryLine();
 }
 async function loadSentryView(){
   let d=null;
@@ -1953,28 +1972,28 @@ async function loadSentryView(){
     // Rebuild the options from the server's choices so the two never drift.
     sel.innerHTML=`<option value="0">Off</option>`
       +(d.choices||[]).map(h=>`<option value="${h}">${h===1?"1 hour":`${h} hours`}</option>`).join("");
-    sel.value=String(d.interval_hours||0);
   }
-  paintSentryLine();
+  paintSentryControls();
 }
-async function saveSentryInterval(hours){
+async function saveSentry(patch){
   const line=$("#set-sentry-next");
   try{
     const r=await fetch("/api/sentry",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({interval_hours:hours})});
+      body:JSON.stringify(patch)});
     const d=await r.json().catch(()=>({}));
     if(!r.ok||d.error) throw new Error(d.error||("HTTP "+r.status));
     SENTRY_VIEW=d;
   }catch(err){
-    // Rejected (or unreachable): restore the last known schedule and say so.
+    // Rejected (or unreachable): restore the last known controls and say so.
     // textContent, so the message needs no escaping.
     if(line) line.textContent="Couldn't save the schedule: "+(err.message||err);
-    const sel=$("#set-sentry-sel");
-    if(sel && SENTRY_VIEW) sel.value=String(SENTRY_VIEW.interval_hours||0);
+    paintSentryControls();
     return;
   }
-  paintSentryLine();
+  paintSentryControls();
 }
+function saveSentryInterval(hours){ return saveSentry({interval_hours:hours}); }
+function saveSentryArmed(armed){ return saveSentry({armed:armed}); }
 function renderSettingsPanel(){
   const sp=$("#settings-panel");
   if(!sp || !AUTH.loggedIn) return;
@@ -2017,14 +2036,16 @@ function renderSettingsPanel(){
       +`<div class="set-assign-hint">Choose which character each tool uses. Industry uses that character's skills &amp; blueprints; LP Store uses their loyalty points; Exploration tracks them.</div>`
       +assigns+`</div>`
     +`<div class="set-section"><div class="set-head">Background scans</div>`
-      +`<div class="set-assign-hint">Jita public contracts re-scan on this schedule so the Contracts tab stays fresh without anyone opening it. Server-wide, and dormant until the first scan (or a change here) arms it.</div>`
+      +`<div class="set-assign-hint">Jita public contracts re-scan on this schedule so the Contracts tab stays fresh without anyone opening it. Server-wide. Paused until you arm it — arming starts the clock and the first scan lands one interval out; the arm state persists across restarts.</div>`
       +`<div class="set-assign-row"><span class="set-assign-page">Scan every</span>`
         +`<select class="set-assign-sel" id="set-sentry-sel">`
           +`<option value="0">Off</option>`
           +`<option value="1">1 hour</option><option value="3">3 hours</option>`
           +`<option value="6">6 hours</option><option value="12">12 hours</option>`
           +`<option value="24">24 hours</option>`
-        +`</select></div>`
+        +`</select>`
+        +`<button id="set-sentry-arm" class="auth-btn-sm" title="Start the background scan clock">Arm</button>`
+      +`</div>`
       +`<div class="set-assign-hint" id="set-sentry-next">…</div>`
       +`</div>`;
   sp.querySelectorAll(".set-char-pick, .set-char-def").forEach(b=>
@@ -2044,6 +2065,8 @@ function renderSettingsPanel(){
   const sentrySel=sp.querySelector("#set-sentry-sel");
   if(sentrySel){
     sentrySel.onchange=e=>{ e.stopPropagation(); saveSentryInterval(parseInt(sentrySel.value)); };
+    const arm=sp.querySelector("#set-sentry-arm");
+    if(arm) arm.onclick=e=>{ e.stopPropagation(); saveSentryArmed(!(SENTRY_VIEW&&SENTRY_VIEW.armed)); };
     loadSentryView();
   }
 }

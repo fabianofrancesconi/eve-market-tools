@@ -12,7 +12,7 @@ Three apps in one local server:
     python lp-web.py            # opens http://localhost:8765
     python lp-web.py --port 9000 --no-browser
 """
-__version__ = "1.173.19"
+__version__ = "1.173.20"
 
 import argparse
 import base64
@@ -6921,16 +6921,19 @@ _CONTRACT_JOB = {"status": "idle"}     # the running / last scan, for the page
 
 # The contract store is deployment-global (shared by every account), so the
 # scan schedule is too: one global kv blob rather than per-account prefs.
-# The sentry is LAZY by design — the deadline starts at 0 (dormant) and only
-# a manual scan or a settings change arms it, so a fresh deploy (or several
-# pushes inside the first window) never spends ESI calls on its own. The
-# deadline is volatile like the other bg loops': a restart returns the
-# sentry to dormant until the next arm.
+# The blob carries the interval plus an explicit ``armed`` flag — the
+# settings panel's Arm/Disarm toggle. The sentry is paused by default
+# (``armed`` missing or false), so a fresh deploy never spends ESI calls on
+# its own; arming starts the clock (the first scan lands one interval out),
+# and the flag persists, so a restart keeps whatever state the user left it
+# in — an armed sentry scans on across restarts, a paused one stays paused.
+# A manual scan never flips ``armed``; it only restarts the clock when the
+# sentry is already armed.
 SENTRY_CONFIG_KEY = "sentry_config"
 SENTRY_CONFIG_PATH = CACHE_DIR / "sentry_config.json"
 SENTRY_INTERVAL_CHOICES = (1, 3, 6, 12, 24)   # hours; 0 = off
 SENTRY_DEFAULT_INTERVAL = 1                   # hourly, the user's pick
-# Epoch of the next automatic scan; 0.0 = off or dormant. Read and written
+# Epoch of the next automatic scan; 0.0 = off or disarmed. Read and written
 # from the loop thread and request handlers alike; writers serialize on
 # _SENTRY_LOCK so a settings change landing mid-tick cannot be overwritten
 # by the old interval's deadline.
@@ -6939,8 +6942,8 @@ _SENTRY_NEXT_TS = 0.0
 # past a deadline it just moved (or noticing the sentry was just armed).
 _SENTRY_WAKE = threading.Event()
 # Serializes the two deadline writers: _sentry_tick (read config → decide →
-# write) and _sentry_reschedule (re-arm after a manual scan / settings
-# change). The tick's _CONTRACT_LOCK acquire inside is non-blocking, so
+# write) and _sentry_reschedule (reset the deadline after a manual scan /
+# settings change). The tick's _CONTRACT_LOCK acquire inside is non-blocking, so
 # there is no lock-order inversion with do_contract_market_refresh, which
 # holds the scan lock while re-arming.
 _SENTRY_LOCK = threading.Lock()
@@ -7202,43 +7205,51 @@ def _contract_job_state():
 
 
 def _sentry_cfg():
-    """The configured scan interval in hours (0 = off). The blob is
-    deployment-global, like the contract store itself. A missing or malformed
-    blob falls back to the default — the deadline is lazy either way, so
-    nothing scans on its own until something arms it."""
+    """The configured scan schedule: interval in hours (0 = off) and the
+    explicit ``armed`` flag from the settings panel's Arm/Disarm toggle. The
+    blob is deployment-global, like the contract store itself. A missing or
+    malformed blob falls back to the defaults — hourly but disarmed, so a
+    fresh deploy never scans on its own until the user arms it."""
     cfg = _glob_kv_load(SENTRY_CONFIG_KEY, SENTRY_CONFIG_PATH, None)
+    out = {"interval_hours": SENTRY_DEFAULT_INTERVAL, "armed": False}
     if isinstance(cfg, dict):
         try:
             hours = int(cfg.get("interval_hours"))
         except (TypeError, ValueError):
             hours = SENTRY_DEFAULT_INTERVAL
         if hours == 0 or hours in SENTRY_INTERVAL_CHOICES:
-            return {"interval_hours": hours}
-    return {"interval_hours": SENTRY_DEFAULT_INTERVAL}
+            out["interval_hours"] = hours
+        out["armed"] = cfg.get("armed") is True
+    return out
 
 
-def _sentry_save_cfg(interval_hours):
+def _sentry_save_cfg(interval_hours, armed):
     _glob_kv_save(SENTRY_CONFIG_KEY, SENTRY_CONFIG_PATH,
-                  {"interval_hours": interval_hours})
+                  {"interval_hours": interval_hours, "armed": bool(armed)})
 
 
 def _sentry_reschedule():
-    """(Re)arm the deadline from the current config — call after a manual scan
-    or a settings change so both the page and the loop see a fresh deadline.
-    An interval of 0 leaves the sentry dormant (off). Takes _SENTRY_LOCK so a
-    tick already in flight (which read the interval before this call) cannot
+    """(Re)set the deadline from the current config — call after a manual
+    scan, a settings change or boot. Armed (and an interval picked) starts
+    the clock now: the first scan lands one interval out. Disarmed or an
+    interval of 0 leaves the deadline at 0. Takes _SENTRY_LOCK so a tick
+    already in flight (which read the config before this call) cannot
     overwrite the fresh deadline with the old interval's."""
     global _SENTRY_NEXT_TS
     with _SENTRY_LOCK:
-        hours = _sentry_cfg()["interval_hours"]
-        _SENTRY_NEXT_TS = time.time() + hours * 3600 if hours else 0.0
+        cfg = _sentry_cfg()
+        hours = cfg["interval_hours"]
+        _SENTRY_NEXT_TS = time.time() + hours * 3600 if hours and cfg["armed"] else 0.0
     _SENTRY_WAKE.set()
 
 
 def _sentry_view():
-    """The schedule as the page sees it: configured interval, the live
-    deadline epoch (null when dormant or off) and the UI's choices."""
-    return {"interval_hours": _sentry_cfg()["interval_hours"],
+    """The schedule as the page sees it: configured interval, the Arm/Disarm
+    flag, the live deadline epoch (null when paused or off) and the UI's
+    choices."""
+    cfg = _sentry_cfg()
+    return {"interval_hours": cfg["interval_hours"],
+            "armed": cfg["armed"],
             "next_scan": _SENTRY_NEXT_TS or None,
             "choices": list(SENTRY_INTERVAL_CHOICES)}
 
@@ -7259,8 +7270,9 @@ def _contract_scan_start(trigger):
 def do_contract_market_refresh(q):
     """Start a scan (the user's click). Returns at once; the page polls
     /api/contract_market/status. A second click while one runs just reports
-    the running scan. A manual scan also re-arms the sentry, so the background
-    schedule keeps flowing from the moment the data is fresh."""
+    the running scan. A manual scan never flips the sentry's Arm/Disarm
+    state — it only restarts the clock when the sentry is already armed, so
+    the background schedule keeps flowing from the moment the data is fresh."""
     if not _CONTRACT_LOCK.acquire(blocking=False):
         return {"started": False, "job": _contract_job_state()}
     job = _contract_scan_start("manual")
@@ -7384,10 +7396,11 @@ def _ind_sentry_spawn():
 
 def _sentry_tick():
     """One loop iteration: re-read the config (a settings change — including
-    turning the schedule off — applies without a restart) and, when a scan is
-    due and the lock is free, start one. Returns True when a scan was started.
-    A due tick that finds the lock busy (a manual scan running) skips and
-    pushes the deadline a full interval out rather than fight for it.
+    pausing or turning the schedule off — applies without a restart) and,
+    when armed and a scan is due and the lock is free, start one. Returns
+    True when a scan was started. A due tick that finds the lock busy (a
+    manual scan running) skips and pushes the deadline a full interval out
+    rather than fight for it.
     Industry rides the same deadline but not this code: a successful
     sentry-triggered contract scan spawns the headless Industry pass when the
     job finishes (see _contract_job_run / _ind_sentry_spawn), so Industry
@@ -7399,13 +7412,18 @@ def _sentry_tick():
     the fresh deadline and does nothing) or after (and its write wins)."""
     global _SENTRY_NEXT_TS
     with _SENTRY_LOCK:
-        hours = _sentry_cfg()["interval_hours"]
-        if not hours:
+        cfg = _sentry_cfg()
+        hours = cfg["interval_hours"]
+        if not hours or not cfg["armed"]:
             _SENTRY_NEXT_TS = 0.0
-            return False
-        if not _SENTRY_NEXT_TS:
-            return False    # dormant: never armed (fresh boot); wait for an arm
+            return False    # off or paused: no clock runs
         now = time.time()
+        if not _SENTRY_NEXT_TS:
+            # Armed but no deadline (boot, or the config flipped outside the
+            # API): start the clock now — the first scan lands one interval
+            # out, like arming from the settings panel.
+            _SENTRY_NEXT_TS = now + hours * 3600
+            return False
         if _SENTRY_NEXT_TS > now:
             return False
         if not _CONTRACT_LOCK.acquire(blocking=False):
@@ -7418,10 +7436,12 @@ def _sentry_tick():
 
 def _bg_contract_sentry_loop():
     """Background loop: keeps the contract store fresh on the schedule picked
-    in Settings (the "sentry"). Dormant until a manual scan or a settings
-    change arms it — and a restart returns it to dormant — so a fresh deploy
-    never spends ESI calls on its own. Every tick re-reads the config, so
-    changing or turning off the schedule applies without a restart."""
+    in Settings (the "sentry"). Paused until the user arms it there — the
+    arm/disarm flag persists, so a restart keeps the state it was left in
+    (a fresh deploy is paused and never spends ESI calls on its own; an
+    armed sentry scans on across restarts). Every tick re-reads the config,
+    so changing, pausing or turning off the schedule applies without a
+    restart."""
     time.sleep(30)   # let the server finish booting before the first tick
     while True:
         _SENTRY_WAKE.clear()
@@ -7429,9 +7449,9 @@ def _bg_contract_sentry_loop():
             _sentry_tick()
         except Exception:
             traceback.print_exc()
-        # Sleep until the deadline, waking early if something re-arms or
-        # disarms it (_sentry_reschedule) — then re-read the deadline rather
-        # than sleep past it. Dormant (0.0) parks on the wake event with an
+        # Sleep until the deadline, waking early if something arms or pauses
+        # it (_sentry_reschedule) — then re-read the deadline rather than
+        # sleep past it. Paused (0.0) parks on the wake event with an
         # occasional poll, so an arm is noticed at once and nothing else
         # ever needs to fire.
         while True:
@@ -7450,21 +7470,42 @@ def _bg_contract_sentry_loop():
 
 def do_sentry_status(q):
     """The sentry's schedule for the settings panel: configured interval,
-    live deadline (null when dormant or off) and the UI's choices."""
+    the Arm/Disarm flag, live deadline (null when paused or off) and the
+    UI's choices."""
     return _sentry_view()
 
 
 def do_sentry_set(q):
-    """Save the schedule from the settings panel and (re)arm the sentry: a
-    new interval starts the clock now, 0 turns it off (and disarms it)."""
-    raw = (q.get("interval_hours") or [""])[0]
-    try:
-        hours = int(raw)
-    except (TypeError, ValueError):
-        raise LPError("Invalid scan interval.")
-    if hours != 0 and hours not in SENTRY_INTERVAL_CHOICES:
-        raise LPError("Invalid scan interval.")
-    _sentry_save_cfg(hours)
+    """Save the schedule from the settings panel. Both fields are optional —
+    a missing one keeps its current value, so the interval dropdown and the
+    Arm/Disarm toggle can post independently. Arming (or changing the
+    interval while already armed) starts the clock now: the first scan lands
+    one interval out. Disarming or an interval of 0 stops it; a manual scan
+    never flips ``armed``."""
+    cfg = _sentry_cfg()
+    changed = False
+    if "interval_hours" in q:
+        raw = (q.get("interval_hours") or [""])[0]
+        try:
+            hours = int(raw)
+        except (TypeError, ValueError):
+            raise LPError("Invalid scan interval.")
+        if hours != 0 and hours not in SENTRY_INTERVAL_CHOICES:
+            raise LPError("Invalid scan interval.")
+        cfg["interval_hours"] = hours
+        changed = True
+    if "armed" in q:
+        raw = str((q.get("armed") or [""])[0]).strip().lower()
+        if raw in ("1", "true", "yes", "on"):
+            cfg["armed"] = True
+        elif raw in ("0", "false", "no", "off", ""):
+            cfg["armed"] = False
+        else:
+            raise LPError("Invalid armed state.")
+        changed = True
+    if not changed:
+        raise LPError("Nothing to set.")
+    _sentry_save_cfg(cfg["interval_hours"], cfg["armed"])
     _sentry_reschedule()
     return _sentry_view()
 

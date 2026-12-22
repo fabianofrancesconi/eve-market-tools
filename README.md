@@ -105,19 +105,20 @@ Stability needs scans spread over several days.
 
 A background **sentry** keeps the contract data fresh on its own: pick the
 interval in **Settings → Background scans** (off, or every 1 / 3 / 6 / 12 /
-24 hours — default 1 hour). It stays dormant until a scan arms it (a server
-restart returns it there), so a fresh deploy never spends ESI calls on its
-own. **⟳ Scan contracts + Industry** scans Jita's contracts (the first scan
-reads ~30k contracts' item lists, a few minutes; later scans only read new
-ones) and re-arms the sentry, then re-runs your Industry scan with the
-Industry tab's settings, so costs are fresh and the Industry table's
-*Contract* sell path (and the detail panel's *③ Contract* card) use the new
-prices. Sales need at least two scans — after the first, the sentry keeps
-them coming. The sentry also re-runs Industry headless after each successful
-contract scan, for every account with a saved Industry scan (the first manual
-Scan opts an account in), using that account's Industry settings — accounts
-with a browser scan or tradeability fill still running are skipped until the
-next round.
+24 hours — default 1 hour) and press **Arm** to start the clock — the first
+scan lands one interval out. It stays paused until you arm it, so a fresh
+deploy never spends ESI calls on its own; the arm state persists across
+server restarts. **⟳ Scan contracts + Industry** scans Jita's contracts (the
+first scan reads ~30k contracts' item lists, a few minutes; later scans only
+read new ones) and restarts the sentry's clock when it is armed, then re-runs
+your Industry scan with the Industry tab's settings, so costs are fresh and
+the Industry table's *Contract* sell path (and the detail panel's *③ Contract*
+card) use the new prices. Sales need at least two scans — after the first, the
+armed sentry keeps them coming. The sentry also re-runs Industry headless
+after each successful contract scan, for every account with a saved Industry
+scan (the first manual Scan opts an account in), using that account's Industry
+settings — accounts with a browser scan or tradeability fill still running are
+skipped until the next round.
 
 ### Exploration guide
 A hands-on walkthrough for hacking exploration sites — data/relic sites, ghost
@@ -440,8 +441,8 @@ and an Industry scan.
 page follows (safe to leave the tab; a restart keeps item lines read so far),
 (2) the Industry scan with the Industry tab's current settings, (3) the craft
 list. A background **sentry** re-runs the contract scan on the schedule
-picked in **Settings → Background scans** (dormant until the first scan
-arms it), so Jita stays fresh without the tab open. After each successful
+picked in **Settings → Background scans** (paused until you press **Arm**
+there), so Jita stays fresh without the tab open. After each successful
 contract scan on that schedule, Industry also re-runs headless — per account
 with a saved Industry scan (the first manual Scan opts an account in), with
 that account's Industry settings; accounts with a browser scan or tradeability

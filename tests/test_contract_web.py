@@ -183,78 +183,135 @@ class TestScanJob:
 
 
 class TestSentry:
-    """The background scan schedule picked in Settings. Lazy by design: the
-    deadline starts at 0 (dormant) and only a manual scan or a settings change
-    arms it, so a fresh deploy never spends ESI calls on its own; a restart
-    returns it to dormant, and 0 turns it off."""
+    """The background scan schedule picked in Settings, gated by the explicit
+    Arm/Disarm toggle: paused by default (``armed`` missing or false), so a
+    fresh deploy never spends ESI calls on its own; arming starts the clock
+    (the first scan lands one interval out) and the flag persists, so a
+    restart keeps whatever state the user left it in. A manual scan never
+    flips ``armed`` — it only restarts the clock when already armed. An
+    interval of 0 turns the schedule off entirely."""
 
-    def test_dormant_at_boot(self, esi):
-        # Nothing armed: no deadline, the view says dormant, and a tick does
+    def test_paused_at_boot(self, esi):
+        # Nothing armed: no deadline, the view says paused, and a tick does
         # nothing at all — not even touching the job.
         assert lp_web._SENTRY_NEXT_TS == 0.0
         assert lp_web.do_sentry_status({}) == {"interval_hours": 1,
+                                               "armed": False,
                                                "next_scan": None,
                                                "choices": [1, 3, 6, 12, 24]}
         assert lp_web._sentry_tick() is False
         assert lp_web._CONTRACT_JOB["status"] == "idle" and esi.item_calls == 0
 
     def test_defaults_and_boot_wiring(self):
-        # Hourly is the user's pick; the deadline starts dormant and main()
-        # starts the loop as its own daemon thread.
+        # Hourly is the user's pick and the sentry boots paused; the deadline
+        # starts at 0 and main() starts the loop as its own daemon thread.
         src = (_ROOT / "lp-web.py").read_text(encoding="utf-8")
         assert "SENTRY_DEFAULT_INTERVAL = 1" in src
         assert "SENTRY_INTERVAL_CHOICES = (1, 3, 6, 12, 24)" in src
         assert "_SENTRY_NEXT_TS = 0.0" in src
+        assert '"armed": False' in src                  # boots paused
         assert "_SENTRY_LOCK = threading.Lock()" in src   # serializes deadline writers
         assert 'name="contract-sentry"' in src
 
-    def test_manual_scan_arms_it(self, esi):
-        esi.listing = [_contract(1, 100.0)]
-        esi.items = {1: [{"type_id": 34, "quantity": 1}]}
-        before = time.time()
-        out = lp_web.do_contract_market_refresh({})
-        assert out["started"] is True
-        job = _wait_job()
-        assert job["status"] == "done" and job["trigger"] == "manual"
-        # The click re-arms the sentry: deadline = now + the default interval.
-        assert before + 3600 <= lp_web._SENTRY_NEXT_TS <= time.time() + 3600
-        assert lp_web.do_contract_market_status({})["sentry"]["next_scan"] \
-            == lp_web._SENTRY_NEXT_TS
+    def test_arm_starts_the_clock(self, esi):
+        # Arming from the settings panel starts the clock now: the first scan
+        # lands one interval (the default 1h) out.
+        v = lp_web.do_sentry_set({"armed": ["true"]})
+        assert v["armed"] is True and v["interval_hours"] == 1
+        assert v["next_scan"] is not None
+        assert lp_web._SENTRY_NEXT_TS == pytest.approx(time.time() + 3600, abs=30)
+
+    def test_disarm_clears_the_deadline(self, esi):
+        lp_web.do_sentry_set({"armed": ["true"]})
+        assert lp_web._SENTRY_NEXT_TS != 0.0
+        v = lp_web.do_sentry_set({"armed": ["false"]})
+        assert v["armed"] is False and v["next_scan"] is None
+        assert lp_web._SENTRY_NEXT_TS == 0.0
+        assert lp_web._sentry_tick() is False           # paused stays paused
+
+    def test_interval_post_alone_does_not_arm(self, esi):
+        # The dropdown and the toggle post independently: a bare interval
+        # change keeps the current armed state (paused here).
+        v = lp_web.do_sentry_set({"interval_hours": ["6"]})
+        assert v["interval_hours"] == 6 and v["armed"] is False
+        assert v["next_scan"] is None and lp_web._SENTRY_NEXT_TS == 0.0
+
+    def test_interval_change_while_armed_restarts_the_clock(self, esi):
+        lp_web.do_sentry_set({"armed": ["true"]})       # 1h, clock running
+        v = lp_web.do_sentry_set({"interval_hours": ["6"]})
+        assert v["interval_hours"] == 6 and v["armed"] is True
+        assert lp_web._SENTRY_NEXT_TS == pytest.approx(time.time() + 6 * 3600, abs=30)
+
+    def test_set_persists_globally(self, esi, tmp_path):
+        v = lp_web.do_sentry_set({"interval_hours": ["6"], "armed": ["true"]})
+        assert v == {"interval_hours": 6, "armed": True,
+                     "next_scan": pytest.approx(time.time() + 6 * 3600, abs=30),
+                     "choices": [1, 3, 6, 12, 24]}
+        # Deployment-global kv blob (the store it schedules is shared too),
+        # not an account-scoped pref — the flag travels with it.
+        saved = json.loads((tmp_path / "sentry_config.json").read_text(encoding="utf-8"))
+        assert saved == {"interval_hours": 6, "armed": True}
+
+    def test_set_requires_at_least_one_field(self, esi):
+        with pytest.raises(lp_web.LPError, match="Nothing to set."):
+            lp_web.do_sentry_set({})                    # neither field given
 
     def test_set_validates_the_interval(self, esi):
         for bad in ("2", "5", "-1", "99", "", "hourly", "1.5", "1e2"):
             with pytest.raises(lp_web.LPError, match="Invalid scan interval"):
                 lp_web.do_sentry_set({"interval_hours": [bad]})
-        with pytest.raises(lp_web.LPError, match="Invalid scan interval"):
-            lp_web.do_sentry_set({})                    # missing field
 
-    def test_set_persists_globally_and_arms(self, esi, tmp_path):
-        v = lp_web.do_sentry_set({"interval_hours": ["6"]})
-        assert v["interval_hours"] == 6 and v["next_scan"] is not None
-        assert lp_web._SENTRY_NEXT_TS == pytest.approx(time.time() + 6 * 3600, abs=30)
-        # Deployment-global kv blob (the store it schedules is shared too),
-        # not an account-scoped pref.
-        saved = json.loads((tmp_path / "sentry_config.json").read_text(encoding="utf-8"))
-        assert saved == {"interval_hours": 6}
+    def test_set_validates_the_armed_flag(self, esi):
+        for bad in ("maybe", "2", "arm"):
+            with pytest.raises(lp_web.LPError, match="Invalid armed state."):
+                lp_web.do_sentry_set({"armed": [bad]})
+        # Casing and padding vary (the router merges body params into string
+        # lists); all of these mean the same thing.
+        for ok in ("true", "True", "TRUE", "1", "yes", "on"):
+            assert lp_web.do_sentry_set({"armed": [ok]})["armed"] is True
+        for ok in ("false", "False", "0", "no", "off", "  ", ""):
+            assert lp_web.do_sentry_set({"armed": [ok]})["armed"] is False
 
-    def test_off_disarms_and_clears_the_deadline(self, esi):
-        lp_web.do_sentry_set({"interval_hours": ["3"]})
+    def test_off_clears_the_deadline(self, esi):
+        lp_web.do_sentry_set({"armed": ["true"]})
         assert lp_web._SENTRY_NEXT_TS != 0.0
         v = lp_web.do_sentry_set({"interval_hours": ["0"]})
         assert v["interval_hours"] == 0 and v["next_scan"] is None
         assert lp_web._SENTRY_NEXT_TS == 0.0
         assert lp_web._sentry_tick() is False           # off stays off
 
+    def test_manual_scan_never_flips_armed(self, esi):
+        esi.listing = [_contract(1, 100.0)]
+        esi.items = {1: [{"type_id": 34, "quantity": 1}]}
+        before = time.time()
+        out = lp_web.do_contract_market_refresh({})     # paused: no clock starts
+        assert out["started"] is True
+        job = _wait_job()
+        assert job["status"] == "done" and job["trigger"] == "manual"
+        assert lp_web.do_sentry_status({})["armed"] is False
+        assert lp_web._SENTRY_NEXT_TS == 0.0
+        # Armed: the same click restarts the clock instead of flipping the flag.
+        lp_web.do_sentry_set({"armed": ["true"]})
+        out = lp_web.do_contract_market_refresh({})
+        assert out["started"] is True
+        job = _wait_job()
+        assert job["status"] == "done" and job["trigger"] == "manual"
+        st = lp_web.do_sentry_status({})
+        assert st["armed"] is True and st["next_scan"] == lp_web._SENTRY_NEXT_TS
+        assert before + 3600 <= lp_web._SENTRY_NEXT_TS <= time.time() + 3600
+
     def test_malformed_blob_falls_back_to_the_default(self, esi, tmp_path):
         (tmp_path / "sentry_config.json").write_text("[1, 2, 3]", encoding="utf-8")
-        assert lp_web._sentry_cfg()["interval_hours"] == 1
+        assert lp_web._sentry_cfg() == {"interval_hours": 1, "armed": False}
         (tmp_path / "sentry_config.json").write_text(
             json.dumps({"interval_hours": "99"}), encoding="utf-8")
-        assert lp_web._sentry_cfg()["interval_hours"] == 1   # not a choice → default
+        # Not a choice → default; no armed key → paused.
+        assert lp_web._sentry_cfg() == {"interval_hours": 1, "armed": False}
 
     def test_due_tick_scans_and_pushes_a_full_interval(self, esi):
         esi.listing = [_contract(1, 100.0)]
         esi.items = {1: [{"type_id": 34, "quantity": 1}]}
+        lp_web.do_sentry_set({"armed": ["true"]})       # armed: the clock runs
         lp_web._SENTRY_NEXT_TS = time.time() - 1         # due
         assert lp_web._sentry_tick() is True
         job = _wait_job()
@@ -264,6 +321,7 @@ class TestSentry:
         assert lp_web._SENTRY_NEXT_TS == pytest.approx(time.time() + 3600, abs=30)
 
     def test_due_tick_with_the_lock_busy_skips_and_waits_a_full_interval(self, esi):
+        lp_web.do_sentry_set({"armed": ["true"]})       # armed: the clock runs
         assert lp_web._CONTRACT_LOCK.acquire(blocking=False)
         try:
             lp_web._SENTRY_NEXT_TS = time.time() - 1     # due, manual scan runs
@@ -272,12 +330,31 @@ class TestSentry:
         finally:
             lp_web._CONTRACT_LOCK.release()
 
-    def test_config_off_between_ticks_disarms_without_a_restart(self, esi):
-        # A settings change applies at the next tick: off clears the deadline.
+    def test_config_change_between_ticks_applies_without_a_restart(self, esi):
+        # A settings change applies at the next tick, no restart needed:
+        # off (interval 0) stops the clock even while armed, and a disarm
+        # landing mid-flight force-clears the deadline.
         lp_web._SENTRY_NEXT_TS = time.time() - 1         # would be due...
-        lp_web._sentry_save_cfg(0)                       # ...but it was turned off
+        lp_web._sentry_save_cfg(0, True)                 # ...but it was turned off
         assert lp_web._sentry_tick() is False
         assert lp_web._SENTRY_NEXT_TS == 0.0
+        # Armed with the clock running, then disarmed between ticks: the
+        # deadline is force-cleared, not scanned past.
+        lp_web._sentry_save_cfg(3, True)
+        lp_web._SENTRY_NEXT_TS = time.time() + 3 * 3600  # clock running
+        lp_web._sentry_save_cfg(3, False)                # disarmed mid-flight
+        assert lp_web._sentry_tick() is False
+        assert lp_web._SENTRY_NEXT_TS == 0.0
+
+    def test_arm_persisted_across_restart_starts_the_clock(self, esi):
+        # The flag lives in the kv blob, so it survives a restart: a fresh
+        # process (deadline back at 0) sees the armed config at the next tick
+        # and starts the clock — no scan yet, the first lands one interval out.
+        lp_web._sentry_save_cfg(3, True)
+        lp_web._SENTRY_NEXT_TS = 0.0                     # fresh boot
+        assert lp_web._sentry_tick() is False
+        assert lp_web._SENTRY_NEXT_TS == pytest.approx(time.time() + 3 * 3600, abs=30)
+        assert lp_web._CONTRACT_JOB["status"] == "idle" and esi.item_calls == 0
 
     def test_settings_change_mid_tick_is_not_overwritten(self, esi, monkeypatch):
         # Peer-review race: the tick reads the interval, then a settings change
@@ -293,12 +370,13 @@ class TestSentry:
             return {"status": "running", "phase": "list", "trigger": trigger}
 
         monkeypatch.setattr(lp_web, "_contract_scan_start", slow_start)
+        lp_web._sentry_save_cfg(1, True)                 # armed, 1h schedule
         lp_web._SENTRY_NEXT_TS = time.time() - 1     # due at the old 1h interval
         t = threading.Thread(target=lp_web._sentry_tick)
         t.start()
         try:
             assert entered.wait(5)                   # tick holds _SENTRY_LOCK here
-            lp_web._sentry_save_cfg(3)               # user switches to 3h mid-tick
+            lp_web._sentry_save_cfg(3, True)             # user switches to 3h mid-tick
             done = threading.Event()
 
             def resched():
@@ -329,6 +407,7 @@ class TestSentry:
         st = lp_web.do_contract_market_status({})
         assert st["job"]["status"] == "idle"
         assert st["sentry"]["next_scan"] is None and st["sentry"]["interval_hours"] == 1
+        assert st["sentry"]["armed"] is False            # paused at boot
         esi.listing = [_contract(1, 10.0)]
         esi.items = {1: [{"type_id": 34, "quantity": 1}]}
         lp_web._contract_scan_region(JITA_REGION_ID)
@@ -348,6 +427,10 @@ class TestSentry:
         assert "set-sentry-sel" in js and "set-sentry-next" in js
         assert 'fetch("/api/sentry")' in js and 'method:"POST"' in js
         assert "loadSentryView" in js and "saveSentryInterval" in js
+        # The explicit Arm/Disarm toggle: button, repaint and armed POST.
+        assert "set-sentry-arm" in js and "paintSentryControls" in js
+        assert "saveSentryArmed" in js
+        assert "Start the background scan clock" in js   # the button's title
         sh = (_ROOT / "static" / "js" / "shared.js").read_text(encoding="utf-8")
         assert "function fmtUntil" in sh                 # the countdown helper
 
@@ -355,7 +438,8 @@ class TestSentry:
         js = (_ROOT / "static" / "js" / "contracts.js").read_text(encoding="utf-8")
         assert "ctSentryNote" in js
         assert "auto-scan off" in js
-        assert "dormant until the next scan" in js
+        assert "paused — arm it in Settings" in js       # disarmed state
+        assert "dormant until the next scan" in js       # defensive fallback
         assert "next in ${fmtUntil(s.next_scan)}" in js
 
 
@@ -728,6 +812,7 @@ class TestSentryIndustry:
             ind_ran.set()                   # set last: state is observed after
 
         monkeypatch.setattr(lp_web, "_ind_sentry_run", fake_ind_run)
+        lp_web.do_sentry_set({"armed": ["true"]})       # armed: the clock runs
         lp_web._SENTRY_NEXT_TS = time.time() - 1        # due
         try:
             assert lp_web._sentry_tick() is True
@@ -762,6 +847,7 @@ class TestSentryIndustry:
                 pass
 
         monkeypatch.setattr(lp_web, "_ind_sentry_run", fake_ind_run)
+        lp_web.do_sentry_set({"armed": ["true"]})       # armed: the clock runs
         assert lp_web._IND_SENTRY_LOCK.acquire(blocking=False)   # held elsewhere
         try:
             lp_web._SENTRY_NEXT_TS = time.time() - 1
@@ -811,6 +897,7 @@ class TestSentryIndustry:
                             lambda a, result: filled.append((a, result)))
         monkeypatch.setattr(lp_web, "_contract_scan_region",
                             lambda region: {"rows": []})
+        lp_web.do_sentry_set({"armed": ["true"]})       # armed: the clock runs
         lp_web._SENTRY_NEXT_TS = time.time() - 1
         try:
             assert lp_web._sentry_tick() is True

@@ -13,12 +13,12 @@
 // (contract_core.py, unit-tested); this file renders and drives the scan.
 //
 // The store stays fresh on its own: a background "sentry" re-scans Jita on
-// the schedule picked in Settings (Background scans), dormant until the first
-// scan arms it. "⟳ Scan contracts + Industry" runs the contract scan (a
-// server job the page polls) — which also re-arms the sentry — then re-runs
-// the Industry scan with the Industry tab's current settings, so the craft
-// list is computed against fresh costs and the Industry table picks up the
-// new contract prices.
+// the schedule picked in Settings (Background scans), paused until the user
+// arms it there. "⟳ Scan contracts + Industry" runs the contract scan (a
+// server job the page polls) — which restarts the sentry's clock when it is
+// armed — then re-runs the Industry scan with the Industry tab's current
+// settings, so the craft list is computed against fresh costs and the
+// Industry table picks up the new contract prices.
 let CT = {rows:[], data:null, opp:null, sort:{key:"n_sold", dir:-1}, colw:{},
           loaded:false, loading:false, scanning:false, focusKey:null, filter:""};
 let CT_RESIZING = false;
@@ -379,11 +379,13 @@ async function loadContractMarket(){
 }
 
 // The sentry's schedule as a status-bar fragment: the interval and when the
-// next scan lands — or why none is scheduled (dormant until something arms
-// it, e.g. a restart or a fresh deploy that never scanned).
+// next scan lands — or why none is scheduled (paused until the user arms it
+// in Settings, or the interval set to off). The last line is a defensive
+// fallback: armed but no deadline yet (the brief window after a restart).
 function ctSentryNote(s){
   if(!s||!s.interval_hours) return " · auto-scan off";
   const every=s.interval_hours===1?"hourly":`every ${s.interval_hours}h`;
+  if(!s.armed) return ` · auto-scan ${every} · paused — arm it in Settings`;
   return s.next_scan?` · auto-scan ${every} · next in ${fmtUntil(s.next_scan)}`
                     :` · auto-scan ${every} · dormant until the next scan`;
 }

@@ -387,7 +387,7 @@ function ctSentryNote(s){
   const every=s.interval_hours===1?"hourly":`every ${s.interval_hours}h`;
   if(!s.armed) return ` · auto-scan ${every} · paused — arm it in Settings`;
   return s.next_scan?` · auto-scan ${every} · next in ${fmtUntil(s.next_scan)}`
-                    :` · auto-scan ${every} · dormant until the next scan`;
+                    :` · auto-scan ${every} · armed — clock starts on the next tick`;
 }
 
 function renderContractStatus(){

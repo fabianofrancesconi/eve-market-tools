@@ -431,6 +431,11 @@ class TestSentry:
         assert "set-sentry-arm" in js and "paintSentryControls" in js
         assert "saveSentryArmed" in js
         assert "Start the background scan clock" in js   # the button's title
+        # One save at a time: rapid clicks can't double-post or let two
+        # responses race back into SENTRY_VIEW while a POST is in flight.
+        assert "SENTRY_SAVING" in js
+        # A failed save names the control that failed, not just "the schedule".
+        assert "the scan interval" in js and "the arm state" in js
         sh = (_ROOT / "static" / "js" / "shared.js").read_text(encoding="utf-8")
         assert "function fmtUntil" in sh                 # the countdown helper
 
@@ -439,7 +444,7 @@ class TestSentry:
         assert "ctSentryNote" in js
         assert "auto-scan off" in js
         assert "paused — arm it in Settings" in js       # disarmed state
-        assert "dormant until the next scan" in js       # defensive fallback
+        assert "armed — clock starts on the next tick" in js  # defensive fallback
         assert "next in ${fmtUntil(s.next_scan)}" in js
 
 

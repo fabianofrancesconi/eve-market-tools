@@ -114,11 +114,11 @@ read new ones) and restarts the sentry's clock when it is armed, then re-runs
 your Industry scan with the Industry tab's settings, so costs are fresh and
 the Industry table's *Contract* sell path (and the detail panel's *③ Contract*
 card) use the new prices. Sales need at least two scans — after the first, the
-armed sentry keeps them coming. The sentry also re-runs Industry headless
-after each successful contract scan, for every account with a saved Industry
-scan (the first manual Scan opts an account in), using that account's Industry
-settings — accounts with a browser scan or tradeability fill still running are
-skipped until the next round.
+armed sentry keeps them coming. The armed sentry also re-runs Industry headless
+after each successful contract scan it triggers, for every account with a saved
+Industry scan (the first manual Scan opts an account in), using that account's
+Industry settings — accounts with a browser scan or tradeability fill still
+running are skipped until the next round.
 
 ### Exploration guide
 A hands-on walkthrough for hacking exploration sites — data/relic sites, ghost
@@ -442,11 +442,11 @@ page follows (safe to leave the tab; a restart keeps item lines read so far),
 (2) the Industry scan with the Industry tab's current settings, (3) the craft
 list. A background **sentry** re-runs the contract scan on the schedule
 picked in **Settings → Background scans** (paused until you press **Arm**
-there), so Jita stays fresh without the tab open. After each successful
-contract scan on that schedule, Industry also re-runs headless — per account
-with a saved Industry scan (the first manual Scan opts an account in), with
-that account's Industry settings; accounts with a browser scan or tradeability
-fill still running are skipped until the next round.
+there), so Jita stays fresh without the tab open. The armed sentry also re-runs
+Industry headless after each successful contract scan on that schedule — per
+account with a saved Industry scan (the first manual Scan opts an account in),
+with that account's Industry settings; accounts with a browser scan or
+tradeability fill still running are skipped until the next round.
 
 Below the craft list, **What Jita contracts are paying** is the evidence: per
 item, contracts sold, units/week, median paid, cheapest ask, still listed,

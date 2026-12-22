@@ -1932,8 +1932,11 @@ const PAGE_CHAR_LABELS={ind:"Industry", exp:"Exploration", lp:"LP Store"};
 // server, each keeping its current value when absent. Arming (or changing the
 // interval while armed) starts the server-side clock; the flag persists, so a
 // restart keeps whatever state the user left it in. SENTRY_VIEW caches the
-// last known state so a failed save can restore the controls.
+// last known state so a failed save can restore the controls; SENTRY_SAVING
+// serializes saves — the controls are disabled while a POST is in flight, so
+// rapid clicks can't double-post or race two responses against each other.
 let SENTRY_VIEW=null;
+let SENTRY_SAVING=false;
 function sentryEveryLabel(h){ return h===1?"hourly":`every ${h}h`; }
 function paintSentryLine(){
   const line=$("#set-sentry-next"); if(!line) return;
@@ -1976,7 +1979,16 @@ async function loadSentryView(){
   paintSentryControls();
 }
 async function saveSentry(patch){
+  // One save at a time (SENTRY_SAVING above): a second click while a POST is
+  // in flight is a no-op and both controls are disabled meanwhile, so two
+  // responses can never race each other back into SENTRY_VIEW.
+  if(SENTRY_SAVING) return;
+  SENTRY_SAVING=true;
+  const sel=$("#set-sentry-sel"), arm=$("#set-sentry-arm");
+  if(sel) sel.disabled=true;
+  if(arm) arm.disabled=true;
   const line=$("#set-sentry-next");
+  const what="interval_hours" in patch?"the scan interval":"the arm state";
   try{
     const r=await fetch("/api/sentry",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify(patch)});
@@ -1984,11 +1996,15 @@ async function saveSentry(patch){
     if(!r.ok||d.error) throw new Error(d.error||("HTTP "+r.status));
     SENTRY_VIEW=d;
   }catch(err){
-    // Rejected (or unreachable): restore the last known controls and say so.
-    // textContent, so the message needs no escaping.
-    if(line) line.textContent="Couldn't save the schedule: "+(err.message||err);
+    // Rejected (or unreachable): restore the last known controls and name the
+    // control that failed. textContent, so the message needs no escaping.
+    if(line) line.textContent="Couldn't save "+what+": "+(err.message||err);
     paintSentryControls();
     return;
+  }finally{
+    SENTRY_SAVING=false;
+    if(sel) sel.disabled=false;
+    if(arm) arm.disabled=false;
   }
   paintSentryControls();
 }

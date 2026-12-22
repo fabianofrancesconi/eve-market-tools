@@ -118,8 +118,17 @@ oddly, run it with `NET_TRACE=1 pytest … -s` to print each attempt's stack.
 
 ## Git / push
 
-The `origin` remote uses **SSH** (`git@github.com:fabianofrancesconi/eve-market-tools.git`),
-which authenticates as the personal `fabianofrancesconi` account via the local SSH key.
+Either remote works — `git remote -v` shows which one this checkout uses. Both
+authenticate as the personal `fabianofrancesconi` account:
+
+- **SSH** (`git@github.com:fabianofrancesconi/eve-market-tools.git`) — the local
+  SSH key authenticates.
+- **HTTPS + gh CLI** (`https://github.com/fabianofrancesconi/...`) —
+  `gh auth setup-git` sets `credential.https://github.com.helper` to
+  `gh.exe auth git-credential`, so pushes authenticate via the gh CLI login.
+  Check `gh auth status`: it must show `fabianofrancesconi` (verified working
+  for the v1.173.21 push, 2026-12-22).
+
 Push directly, one tag per push (see the ⚠️ note above):
 
 ```
@@ -127,8 +136,11 @@ git push origin master v1.2.3    # first push: branch + one tag
 git push origin v1.2.4           # second tag alone
 ```
 
-Do **not** use an HTTPS remote — it falls back to a stale `fabiano_adobe` keychain
-credential (Adobe work account) that lacks push access and fails with 403.
+⚠️ Plain HTTPS *without* the gh helper falls back to a stale `fabiano_adobe`
+keychain credential (Adobe work account) that lacks push access and fails with
+403. If you ever see a 403: run `gh auth setup-git` and re-check `gh auth
+status`, or switch the remote to SSH
+(`git remote set-url origin git@github.com:fabianofrancesconi/eve-market-tools.git`).
 
 ## Production Postgres (Railway)
 

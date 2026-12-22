@@ -39,6 +39,27 @@ The skill is installed in the personal skills dir
 and every project, not just this repo. Upstream is
 https://github.com/blader/humanizer if it ever needs reinstalling.
 
+## Frontend — two skills, always in play
+
+Whenever work touches the frontend (HTML/CSS/JS, panels, status bars, anything
+a user sees in the browser), use both skills below — installed in the personal
+skills dir (`~/.claude/skills/`) alongside humanizer:
+
+- **`frontend-design`** (Anthropic) — design direction and craft. Load it when
+  building or reshaping UI so new pieces carry the app's existing identity
+  instead of drifting into generic AI patterns; for small fixes, apply its
+  restraint/craft principles rather than running the full plan pass. Its
+  UI-copy section pairs with the humanizer rule above.
+- **`web-design-guidelines`** (Vercel) — pre-ship UI review. Audits changed
+  files against 100+ accessibility/UX/performance rules (bundled locally, no
+  network) and reports terse `file:line` findings. For any frontend-touching
+  batch, fold it into the pre-ship review gate: review the diff's frontend
+  files with it and triage findings like any other review output.
+
+Upstream, if reinstalling ever needed: https://github.com/anthropics/skills
+(`frontend-design`) and https://github.com/vercel-labs/agent-skills
+(`web-design-guidelines`).
+
 ## Releases
 
 **One version bump per push, NOT per commit.** A version corresponds to a *release*

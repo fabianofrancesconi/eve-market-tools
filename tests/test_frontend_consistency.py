@@ -63,6 +63,8 @@ def test_no_orange_references():
 def test_only_dynamic_custom_props_keep_fallbacks():
     # Every other token is defined in :root, so a fallback there is dead code.
     # --wc / --cmb-dmg are set inline by abyss.js — their fallbacks are real.
+    # The allowlist is deliberately strict: a new fallback must be a conscious
+    # decision (and get added here) rather than drift back in silently.
     names = set(re.findall(r"var\(--([a-z0-9-]+),", _CSS))
     assert names <= {"wc", "cmb-dmg"}
 
@@ -185,9 +187,14 @@ def test_notes_textarea_keeps_a_focus_cue():
 
 def test_no_s_paren_plurals_left():
     # ind.js + char.js converged on the ${n===1?"":"s"} ternary model.
+    # Comment-only lines are skipped so a doc comment quoting the old style
+    # doesn't false-positive the guard.
     for src, name in ((_IND, "ind.js"), (_CHAR, "char.js")):
-        assert "run(s)" not in src, name
-        assert "unit(s)" not in src, name
+        for line in src.splitlines():
+            t = line.lstrip()
+            if t.startswith(("//", "/*", "*")):
+                continue
+            assert "run(s)" not in line and "unit(s)" not in line, (name, line)
 
 
 def test_ternary_model_used():
@@ -197,7 +204,9 @@ def test_ternary_model_used():
 
 def test_ind_errors_are_toasts_not_alerts():
     assert "alert(res.error)" not in _IND
-    assert _IND.count("showToast(res.error)") == 3
+    # A floor, not an exact count: new error paths may legitimately join
+    # the toast model without breaking the guard.
+    assert _IND.count("showToast(res.error)") >= 3
 
 
 def test_delete_confirm_names_the_stats():

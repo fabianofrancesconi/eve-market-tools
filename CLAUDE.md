@@ -1,5 +1,24 @@
 # EVE Market Tools — developer notes
 
+## Pre-ship review (MANDATORY — never skip)
+
+Do **not** ship straight from green tests. Before any push, run a review pass
+over the full diff since the last released tag (`git diff <last-tag>..HEAD`):
+
+1. Spawn read-only review subagents on the **gemma** model (`basalt/gemma4`)
+   with split scopes so each goes deep — e.g. server/Python + tests, frontend
+   JS/CSS, docs/README. Reviewers report findings; they never fix.
+2. Triage every finding. Fix what's real, re-run `pytest tests/`, and only
+   then do the version bump + tag + push below. If the review forces fixes
+   after a push already went out, they ride the next patch bump — don't
+   rewrite published tags.
+
+## Reviews
+- Use the `reviewer` subagent only once a batch of changes is complete, not after each edit.
+- When you invoke it, wait for its verdict. Do not read files, run tools or continue other work until it returns.
+- Then address its findings in one pass and, if needed, request one re-review.
+- When you spawn multiple review subagents, the same applies: wait for every one to return before continuing.
+
 ## Releases
 
 **One version bump per push, NOT per commit.** A version corresponds to a *release*

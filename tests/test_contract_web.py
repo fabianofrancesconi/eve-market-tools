@@ -450,6 +450,14 @@ class TestSentry:
         assert js.count(spin) == 2          # pending first-open + in-flight save
         assert spin in save                 # the in-flight save spins the button
         assert "Saving…" in js
+        # A failed GET (network error or a d.error body) undoes the pending
+        # state: repaint from the cached view, else fall back to the plain
+        # "Arm" label, and only then name the failure on the status line.
+        load = js[js.index("async function loadSentryView"):js.index("async function saveSentry")]
+        assert "if(!d || d.error)" in load            # both failure shapes
+        assert 'arm.textContent="Arm"' in load        # no-cache fallback label
+        assert "Couldn't load the scan schedule." in load
+        assert load.index("paintSentryControls();") < load.index("Couldn't load the scan schedule.")
         # The busy button keeps its size and gets a visible dark spinner.
         css = (_ROOT / "static" / "style.css").read_text(encoding="utf-8")
         assert "#set-sentry-arm:disabled" in css and "#set-sentry-sel:disabled" in css

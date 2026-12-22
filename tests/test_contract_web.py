@@ -436,6 +436,24 @@ class TestSentry:
         assert "SENTRY_SAVING" in js
         # A failed save names the control that failed, not just "the schedule".
         assert "the scan interval" in js and "the arm state" in js
+        save = js[js.index("async function saveSentry"):js.index("function saveSentryInterval")]
+        # The failure line is written after the repaint, so paintSentryLine
+        # can't overwrite it with the stale state text.
+        assert save.index("paintSentryControls();") < save.index("Couldn't save ")
+        # Preload: the cached view paints at render time; a first-ever open
+        # holds the controls pending (dimmed, spinner on the button) until the
+        # GET lands; an in-flight save spins the button too and says
+        # "Saving…" on the status line.
+        assert "if(SENTRY_VIEW) paintSentryControls();" in js
+        assert "sentrySel.disabled=true" in js
+        spin = """arm.innerHTML='<span class="spin"></span>'"""
+        assert js.count(spin) == 2          # pending first-open + in-flight save
+        assert spin in save                 # the in-flight save spins the button
+        assert "Saving…" in js
+        # The busy button keeps its size and gets a visible dark spinner.
+        css = (_ROOT / "static" / "style.css").read_text(encoding="utf-8")
+        assert "#set-sentry-arm:disabled" in css and "#set-sentry-sel:disabled" in css
+        assert "min-width:58px" in css and "#set-sentry-arm .spin" in css
         sh = (_ROOT / "static" / "js" / "shared.js").read_text(encoding="utf-8")
         assert "function fmtUntil" in sh                 # the countdown helper
 

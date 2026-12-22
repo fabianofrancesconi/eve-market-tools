@@ -205,7 +205,14 @@
   .set-assign-page { flex:1; color:var(--fg); font-size:13px; }
   .set-assign-sel { background:var(--panel2); color:var(--fg); border:1px solid var(--line2);
     border-radius:3px; padding:3px 6px; font:inherit; font-size:12.5px; max-width:150px; }
-  #set-sentry-arm { padding:3px 8px; font-size:11.5px; white-space:nowrap; }
+  /* min-width keeps the button the same size across Arm / Disarm / spinner
+     states, so the panel doesn't jitter while a save is in flight. */
+  #set-sentry-arm { padding:3px 8px; font-size:11.5px; white-space:nowrap; min-width:58px; }
+  /* Pending (first load) and in-flight (save) states read as dimmed. */
+  #set-sentry-arm:disabled, #set-sentry-sel:disabled { opacity:.55; cursor:default; }
+  /* The button's spinner uses a dark ring — the default gray/cyan one would
+     vanish against the cyan button face. */
+  #set-sentry-arm .spin { border-color:rgba(0,0,0,.3); border-top-color:var(--bg); }
   /* Per-page 👤 character badge */
   .page-char-badge { display:inline-flex; align-items:center; gap:5px; cursor:pointer;
     background:var(--panel3); border:1px solid var(--line2); border-radius:4px;

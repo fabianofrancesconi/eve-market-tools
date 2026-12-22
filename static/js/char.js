@@ -1926,12 +1926,13 @@ document.addEventListener("click",e=>{
 const PAGE_CHAR_LABELS={ind:"Industry", exp:"Exploration", lp:"LP Store"};
 // The sentry's schedule is deployment-global (like the contract store), so it
 // lives in its own endpoints rather than the account-scoped prefs. The panel
-// renders the controls at once; the live interval / arm state / next-scan line
-// comes from GET /api/sentry. The dropdown POSTs a new interval and the
-// Arm/Disarm button POSTs the `armed` flag — both fields are optional on the
-// server, each keeping its current value when absent. Arming (or changing the
-// interval while armed) starts the server-side clock; the flag persists, so a
-// restart keeps whatever state the user left it in. SENTRY_VIEW caches the
+// preloads the controls: the cached SENTRY_VIEW paints at render time, and a
+// first-ever open holds them pending until GET /api/sentry lands. The dropdown
+// POSTs a new interval and the Arm/Disarm button POSTs the `armed` flag —
+// both fields are optional on the server, each keeping its current value when
+// absent. Arming (or changing the interval while armed) starts the
+// server-side clock; the flag persists, so a restart keeps whatever state the
+// user left it in. SENTRY_VIEW caches the
 // last known state so a failed save can restore the controls; SENTRY_SAVING
 // serializes saves — the controls are disabled while a POST is in flight, so
 // rapid clicks can't double-post or race two responses against each other.
@@ -1968,9 +1969,20 @@ async function loadSentryView(){
   let d=null;
   try{ d=await (await fetch("/api/sentry")).json(); }catch(e){}
   const line=$("#set-sentry-next");
-  if(!d || d.error){ if(line) line.textContent="Couldn't load the scan schedule."; return; }
+  const sel=$("#set-sentry-sel"), arm=$("#set-sentry-arm");
+  if(sel) sel.disabled=false;
+  if(arm) arm.disabled=false;
+  if(!d || d.error){
+    // GET failed: keep the panel usable (any save returns the full view and
+    // self-heals) and undo the pending state — repaint from the cached view
+    // when we have one, else back to the plain "Arm" default. The error line
+    // is written last so the repaint can't overwrite it.
+    if(SENTRY_VIEW) paintSentryControls();
+    else if(arm){ arm.textContent="Arm"; arm.title="Start the background scan clock"; }
+    if(line) line.textContent="Couldn't load the scan schedule.";
+    return;
+  }
   SENTRY_VIEW=d;
-  const sel=$("#set-sentry-sel");
   if(sel){
     // Rebuild the options from the server's choices so the two never drift.
     sel.innerHTML=`<option value="0">Off</option>`
@@ -1986,9 +1998,12 @@ async function saveSentry(patch){
   SENTRY_SAVING=true;
   const sel=$("#set-sentry-sel"), arm=$("#set-sentry-arm");
   if(sel) sel.disabled=true;
-  if(arm) arm.disabled=true;
+  // Spinner on the button while the POST is in flight; paintSentryControls
+  // (success and failure paths) swaps it back for the Arm/Disarm label.
+  if(arm){ arm.disabled=true; arm.innerHTML='<span class="spin"></span>'; }
   const line=$("#set-sentry-next");
   const what="interval_hours" in patch?"the scan interval":"the arm state";
+  if(line) line.textContent="Saving…";
   try{
     const r=await fetch("/api/sentry",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify(patch)});
@@ -1996,10 +2011,11 @@ async function saveSentry(patch){
     if(!r.ok||d.error) throw new Error(d.error||("HTTP "+r.status));
     SENTRY_VIEW=d;
   }catch(err){
-    // Rejected (or unreachable): restore the last known controls and name the
-    // control that failed. textContent, so the message needs no escaping.
-    if(line) line.textContent="Couldn't save "+what+": "+(err.message||err);
+    // Rejected (or unreachable): restore the last known controls, then name
+    // the control that failed — last, so paintSentryLine can't overwrite it.
+    // textContent, so the message needs no escaping.
     paintSentryControls();
+    if(line) line.textContent="Couldn't save "+what+": "+(err.message||err);
     return;
   }finally{
     SENTRY_SAVING=false;
@@ -2083,6 +2099,15 @@ function renderSettingsPanel(){
     sentrySel.onchange=e=>{ e.stopPropagation(); saveSentryInterval(parseInt(sentrySel.value)); };
     const arm=sp.querySelector("#set-sentry-arm");
     if(arm) arm.onclick=e=>{ e.stopPropagation(); saveSentryArmed(!(SENTRY_VIEW&&SENTRY_VIEW.armed)); };
+    // Preload: paint the cached state at once so the panel never flashes the
+    // hard-coded defaults; on a first-ever open there is nothing cached, so
+    // hold the controls pending — dimmed, spinner on the button — until GET
+    // /api/sentry lands (loadSentryView re-enables them and repaints).
+    if(SENTRY_VIEW) paintSentryControls();
+    else{
+      sentrySel.disabled=true;
+      if(arm){ arm.disabled=true; arm.innerHTML='<span class="spin"></span>'; }
+    }
     loadSentryView();
   }
 }

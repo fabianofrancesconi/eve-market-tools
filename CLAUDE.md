@@ -39,26 +39,52 @@ The skill is installed in the personal skills dir
 and every project, not just this repo. Upstream is
 https://github.com/blader/humanizer if it ever needs reinstalling.
 
-## Frontend — two skills, always in play
+## Frontend — skills always in play
 
-Whenever work touches the frontend (HTML/CSS/JS, panels, status bars, anything
-a user sees in the browser), use both skills below — installed in the personal
-skills dir (`~/.claude/skills/`) alongside humanizer:
+Using these skills is a standing requirement, not an option. Whenever work
+touches the frontend (HTML/CSS/JS, panels, status bars, anything a user sees
+in the browser), all three below fire — installed in the personal skills dir
+(`~/.claude/skills/`):
 
-- **`frontend-design`** (Anthropic) — design direction and craft. Load it when
-  building or reshaping UI so new pieces carry the app's existing identity
-  instead of drifting into generic AI patterns; for small fixes, apply its
-  restraint/craft principles rather than running the full plan pass. Its
-  UI-copy section pairs with the humanizer rule above.
-- **`web-design-guidelines`** (Vercel) — pre-ship UI review. Audits changed
-  files against 100+ accessibility/UX/performance rules (bundled locally, no
-  network) and reports terse `file:line` findings. For any frontend-touching
-  batch, fold it into the pre-ship review gate: review the diff's frontend
-  files with it and triage findings like any other review output.
+- **`frontend-design`** (Anthropic) — design direction and craft, the baseline
+  for building. Load it when building or reshaping UI so new pieces carry the
+  app's existing identity instead of drifting into generic AI patterns; for
+  small fixes, apply its restraint/craft principles rather than running the
+  full plan pass. Its UI-copy section pairs with the humanizer rule above.
+- **`impeccable`** (pbakaus) — critique, polish, and hardening. Load it when
+  reviewing or finishing UI: run `critique` or `polish` over the diff, and
+  `audit`/`harden` when errors, edge cases, or accessibility are in scope.
+  Fold its findings into the pre-ship review gate and triage them like any
+  other review output. Its reference files also cover targeted moves
+  (`clarify` for copy, `layout`, `typeset`, `animate`, …) — read the matching
+  `reference/<command>.md` when one fits.
+- **`humanizer`** — every piece of user-facing copy gets a pass (see above).
 
-Upstream, if reinstalling ever needed: https://github.com/anthropics/skills
-(`frontend-design`) and https://github.com/vercel-labs/agent-skills
-(`web-design-guidelines`).
+Impeccable is a skill-only copy: no edit hook, no engine auto-download. Set
+`IMPECCABLE_OFFLINE=1` (and `IMPECCABLE_NO_UPDATE_CHECK=1`) so nothing calls
+home — no telemetry, no report uploads, no engine fetch.
+
+⚠️ Install impeccable only from https://github.com/pbakaus/impeccable (folder
+`.claude/skills/impeccable`). A fake malware skill named `impeccable` has
+circulated on skill registries — never install it from a registry search.
+
+(`web-design-guidelines` was removed 2026-12-22: impeccable's `audit` covers
+the same ground, and two audit layers just duplicate findings. Don't re-add
+it.)
+
+## Skills maintenance
+
+Keep the three skills above current. A monthly automation (cron, first of the
+month, 09:00 Europe/Zurich) compares each install against upstream, re-downloads
+byte-exact wherever files changed, and updates the stamp below:
+
+- `humanizer` — single `SKILL.md` from https://github.com/blader/humanizer
+- `frontend-design` — `SKILL.md` + `LICENSE.txt` from https://github.com/anthropics/skills
+- `impeccable` — the whole `.claude/skills/impeccable` folder from
+  https://github.com/pbakaus/impeccable (SKILL.md + reference/ + scripts/)
+
+Last refreshed: 2026-12-22 (all three installed byte-exact from upstream;
+impeccable 62/62 files size-verified).
 
 ## Releases
 

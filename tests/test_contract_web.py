@@ -467,13 +467,26 @@ class TestSentry:
         assert "function sentryNextAt" in sh             # the wall-clock helper
         # The armed line answers *when* twice over: an absolute local time
         # beside the relative countdown — either alone goes stale or vague.
-        # And a per-second tick keeps it from freezing while the panel is
-        # open; a transient note (Saving… / a failure) owns the line, so the
-        # tick must not repaint over it.
-        assert "next scan at ${sentryNextAt(d.next_scan)}" in js
-        assert "tickSentryCountdown" in js
+        assert "next scan at ${sentryNextAt(d.next_scan)} (in ${fmtUntil(d.next_scan)})" in js
+        # A per-second tick keeps the countdown from freezing while the
+        # panel is open. Pin the guards inside the tick body itself: the
+        # identifier existing somewhere proves nothing about whether the
+        # tick respects a save in flight or a transient note.
         assert "setInterval(tickSentryCountdown, 1000)" in js
-        assert "SENTRY_LINE_TRANSIENT" in js
+        tick = js[js.index("function tickSentryCountdown"):js.index("setInterval(tickSentryCountdown")]
+        assert "SENTRY_SAVING" in tick and "SENTRY_LINE_TRANSIENT" in tick
+        assert "loadSentryView(true)" in tick            # overdue: re-pull in the background
+        # A failed background re-pull must leave the line alone — naming
+        # the failure would set SENTRY_LINE_TRANSIENT and freeze the very
+        # retry loop that would heal it. Only a user-initiated load names
+        # the failure, and only after the repaint.
+        assert "if(background) return;" in load
+        assert load.index("if(background) return;") < load.index("Couldn't load the scan schedule.")
+        # A save drops any GET in flight: the tick can start one a second
+        # before the user clicks Arm, and its stale response must not roll
+        # SENTRY_VIEW (or the line) back over the save.
+        assert "_sentryLoadSeq++" in save
+        assert "seq!==_sentryLoadSeq" in load
 
     def test_contracts_page_reports_the_next_auto_scan(self):
         js = (_ROOT / "static" / "js" / "contracts.js").read_text(encoding="utf-8")

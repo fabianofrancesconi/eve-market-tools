@@ -1976,29 +1976,43 @@ function paintSentryControls(){
 // The line is painted once per load/save, so without a tick "in 42m" would
 // freeze while the user stares at the panel. Mirrors tickCharRefreshTimer:
 // a cheap per-second repaint — skipped whenever a save is in flight or a
-// transient note owns the line — plus a throttled re-pull once the cached
-// deadline has passed (the server has since started the scan and pushed the
-// clock out again; the cached view can't know that).
+// transient note owns the line — plus a throttled background re-pull once
+// the cached deadline has passed (the server has since started the scan
+// and pushed the clock out again; the cached view can't know that).
 let _sentryRepullAt=0;
+// A load's sequence token: saveSentry bumps it so a GET the tick started a
+// second before the user clicked can't resolve afterwards and roll
+// SENTRY_VIEW (or the line) back over the save it just made.
+let _sentryLoadSeq=0;
 function tickSentryCountdown(){
   const line=$("#set-sentry-next");
   if(!line||!SENTRY_VIEW||!SENTRY_VIEW.armed||!SENTRY_VIEW.next_scan) return;
   if(SENTRY_SAVING||SENTRY_LINE_TRANSIENT) return;
   if(SENTRY_VIEW.next_scan*1000-Date.now()<-30000){
-    if(Date.now()-_sentryRepullAt>60000){ _sentryRepullAt=Date.now(); loadSentryView(); }
+    if(Date.now()-_sentryRepullAt>60000){ _sentryRepullAt=Date.now(); loadSentryView(true); }
     return;
   }
   paintSentryLine();
 }
 setInterval(tickSentryCountdown, 1000);
-async function loadSentryView(){
+async function loadSentryView(background){
+  const seq=++_sentryLoadSeq;
   let d=null;
   try{ d=await (await fetch("/api/sentry")).json(); }catch(e){}
+  // Superseded — a save started while this GET was in flight (saveSentry
+  // bumps the token) or a newer load replaced it: drop the stale response
+  // so it can't repaint over "Saving…" or roll SENTRY_VIEW back.
+  if(seq!==_sentryLoadSeq) return;
   const line=$("#set-sentry-next");
   const sel=$("#set-sentry-sel"), arm=$("#set-sentry-arm");
   if(sel) sel.disabled=false;
   if(arm) arm.disabled=false;
   if(!d || d.error){
+    // A failed background re-pull (the tick's) must not name the failure:
+    // that would set SENTRY_LINE_TRANSIENT and freeze the very retry loop
+    // that would heal it. Leave the line as-is; the next throttled tick
+    // tries again.
+    if(background) return;
     // GET failed: keep the panel usable (any save returns the full view and
     // self-heals) and undo the pending state — repaint from the cached view
     // when we have one, else back to the plain "Arm" default. The error line
@@ -2022,6 +2036,7 @@ async function saveSentry(patch){
   // responses can never race each other back into SENTRY_VIEW.
   if(SENTRY_SAVING) return;
   SENTRY_SAVING=true;
+  _sentryLoadSeq++;   // drop any GET in flight — its response is stale now
   const sel=$("#set-sentry-sel"), arm=$("#set-sentry-arm");
   if(sel) sel.disabled=true;
   // Spinner on the button while the POST is in flight; paintSentryControls

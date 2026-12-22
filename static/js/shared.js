@@ -220,6 +220,16 @@ function fmtUntil(epoch){
   if(sec<86400) return `${Math.floor(sec/3600)}h`;
   return `${Math.floor(sec/86400)}d ${Math.floor((sec%86400)/3600)}h`;
 }
+// The same future epoch as a wall-clock answer — "15:42", date-prefixed
+// ("24 Dec 15:42") when it falls on a later day. A bare "in 42m" countdown
+// never says *when*; the sentry lines pair the two.
+function sentryNextAt(epoch){
+  const d=new Date(epoch*1000);
+  const hm=d.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
+  const day=d.toLocaleDateString([], {day:"2-digit", month:"short"});
+  const today=new Date().toLocaleDateString([], {day:"2-digit", month:"short"});
+  return day===today?hm:`${day} ${hm}`;
+}
 function setStatus(html,err){
   const s=$("#statusbar"); s.innerHTML=html; s.className=err?"err":"";
 }

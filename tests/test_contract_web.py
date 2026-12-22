@@ -464,6 +464,16 @@ class TestSentry:
         assert "min-width:58px" in css and "#set-sentry-arm .spin" in css
         sh = (_ROOT / "static" / "js" / "shared.js").read_text(encoding="utf-8")
         assert "function fmtUntil" in sh                 # the countdown helper
+        assert "function sentryNextAt" in sh             # the wall-clock helper
+        # The armed line answers *when* twice over: an absolute local time
+        # beside the relative countdown — either alone goes stale or vague.
+        # And a per-second tick keeps it from freezing while the panel is
+        # open; a transient note (Saving… / a failure) owns the line, so the
+        # tick must not repaint over it.
+        assert "next scan at ${sentryNextAt(d.next_scan)}" in js
+        assert "tickSentryCountdown" in js
+        assert "setInterval(tickSentryCountdown, 1000)" in js
+        assert "SENTRY_LINE_TRANSIENT" in js
 
     def test_contracts_page_reports_the_next_auto_scan(self):
         js = (_ROOT / "static" / "js" / "contracts.js").read_text(encoding="utf-8")
@@ -471,7 +481,7 @@ class TestSentry:
         assert "auto-scan off" in js
         assert "paused — arm it in Settings" in js       # disarmed state
         assert "armed — clock starts on the next tick" in js  # defensive fallback
-        assert "next in ${fmtUntil(s.next_scan)}" in js
+        assert "next at ${sentryNextAt(s.next_scan)} (in ${fmtUntil(s.next_scan)})" in js
 
 
 class _FakeSSEHandler(lp_web.Handler):

@@ -386,7 +386,7 @@ function ctSentryNote(s){
   if(!s||!s.interval_hours) return " · auto-scan off";
   const every=s.interval_hours===1?"hourly":`every ${s.interval_hours}h`;
   if(!s.armed) return ` · auto-scan ${every} · paused — arm it in Settings`;
-  return s.next_scan?` · auto-scan ${every} · next in ${fmtUntil(s.next_scan)}`
+  return s.next_scan?` · auto-scan ${every} · next at ${sentryNextAt(s.next_scan)} (in ${fmtUntil(s.next_scan)})`
                     :` · auto-scan ${every} · armed — clock starts on the next tick`;
 }
 

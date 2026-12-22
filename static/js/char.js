@@ -1938,9 +1938,17 @@ const PAGE_CHAR_LABELS={ind:"Industry", exp:"Exploration", lp:"LP Store"};
 // rapid clicks can't double-post or race two responses against each other.
 let SENTRY_VIEW=null;
 let SENTRY_SAVING=false;
+// A transient note ("Saving…" / a failed-save or failed-load line) owns the
+// status line; the per-second tick must not repaint over it. Cleared by
+// paintSentryLine, the canonical renderer called after every load/save.
+let SENTRY_LINE_TRANSIENT=false;
 function sentryEveryLabel(h){ return h===1?"hourly":`every ${h}h`; }
+// sentryNextAt (shared.js) gives the wall-clock "at 15:42" beside the
+// relative countdown — the deadline is answered twice, absolutely and
+// relatively, because either alone goes stale or vague.
 function paintSentryLine(){
   const line=$("#set-sentry-next"); if(!line) return;
+  SENTRY_LINE_TRANSIENT=false;   // the canonical render owns the line again
   const d=SENTRY_VIEW;
   if(!d){ line.textContent="…"; return; }
   line.textContent=!d.interval_hours
@@ -1948,7 +1956,7 @@ function paintSentryLine(){
     : !d.armed
       ? "Paused — arm it to start the clock; the first scan lands one interval out. The arm state persists across restarts."
       : d.next_scan
-        ? `${sentryEveryLabel(d.interval_hours)} — next scan in ${fmtUntil(d.next_scan)}.`
+        ? `${sentryEveryLabel(d.interval_hours)} — next scan at ${sentryNextAt(d.next_scan)} (in ${fmtUntil(d.next_scan)}).`
         : `${sentryEveryLabel(d.interval_hours)} — armed; the clock starts on the next tick.`;
 }
 // Reflect SENTRY_VIEW in the controls (dropdown value + Arm/Disarm button) and
@@ -1965,6 +1973,24 @@ function paintSentryControls(){
   }
   paintSentryLine();
 }
+// The line is painted once per load/save, so without a tick "in 42m" would
+// freeze while the user stares at the panel. Mirrors tickCharRefreshTimer:
+// a cheap per-second repaint — skipped whenever a save is in flight or a
+// transient note owns the line — plus a throttled re-pull once the cached
+// deadline has passed (the server has since started the scan and pushed the
+// clock out again; the cached view can't know that).
+let _sentryRepullAt=0;
+function tickSentryCountdown(){
+  const line=$("#set-sentry-next");
+  if(!line||!SENTRY_VIEW||!SENTRY_VIEW.armed||!SENTRY_VIEW.next_scan) return;
+  if(SENTRY_SAVING||SENTRY_LINE_TRANSIENT) return;
+  if(SENTRY_VIEW.next_scan*1000-Date.now()<-30000){
+    if(Date.now()-_sentryRepullAt>60000){ _sentryRepullAt=Date.now(); loadSentryView(); }
+    return;
+  }
+  paintSentryLine();
+}
+setInterval(tickSentryCountdown, 1000);
 async function loadSentryView(){
   let d=null;
   try{ d=await (await fetch("/api/sentry")).json(); }catch(e){}
@@ -1979,7 +2005,7 @@ async function loadSentryView(){
     // is written last so the repaint can't overwrite it.
     if(SENTRY_VIEW) paintSentryControls();
     else if(arm){ arm.textContent="Arm"; arm.title="Start the background scan clock"; }
-    if(line) line.textContent="Couldn't load the scan schedule.";
+    if(line){ line.textContent="Couldn't load the scan schedule."; SENTRY_LINE_TRANSIENT=true; }
     return;
   }
   SENTRY_VIEW=d;
@@ -2003,7 +2029,7 @@ async function saveSentry(patch){
   if(arm){ arm.disabled=true; arm.innerHTML='<span class="spin"></span>'; }
   const line=$("#set-sentry-next");
   const what="interval_hours" in patch?"the scan interval":"the arm state";
-  if(line) line.textContent="Saving…";
+  if(line){ line.textContent="Saving…"; SENTRY_LINE_TRANSIENT=true; }
   try{
     const r=await fetch("/api/sentry",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify(patch)});
@@ -2015,7 +2041,7 @@ async function saveSentry(patch){
     // the control that failed — last, so paintSentryLine can't overwrite it.
     // textContent, so the message needs no escaping.
     paintSentryControls();
-    if(line) line.textContent="Couldn't save "+what+": "+(err.message||err);
+    if(line){ line.textContent="Couldn't save "+what+": "+(err.message||err); SENTRY_LINE_TRANSIENT=true; }
     return;
   }finally{
     SENTRY_SAVING=false;

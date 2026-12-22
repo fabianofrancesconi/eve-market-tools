@@ -72,8 +72,8 @@ function updateCharBadge(){
   tab.classList.toggle("has-activity", unseen>0);
 }
 const ROMAN=["0","I","II","III","IV","V"];
-function authEsc(s){ return String(s==null?"":s).replace(/[&<>"]/g,
-  c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+// authEsc (HTML escaping) lives in shared.js — loaded first — so every module
+// can use it; nothing to redefine here.
 function romanLvl(n){ return ROMAN[n]||String(n||""); }
 
 // EVE login settings popover removed — login is fully env-configured.
@@ -1337,7 +1337,7 @@ function _buildPeekOverviewHtml(){
   } else if(stage==="planned"){
     heroLabel="Projected profit";
     heroHtml=`<span class="bph-val ${pn(econ.profitL)}">${sign(econ.profitL)}${isk(econ.profitL)}</span>`;
-    heroSub=`Not started — begin ${n.toLocaleString()}× run(s) in EVE to link the job.`;
+    heroSub=`Not started — begin ${n.toLocaleString()}× run${n===1?"":"s"} in EVE to link the job.`;
   } else if(stage==="built"){
     heroLabel="Projected profit";
     heroHtml=`<span class="bph-val ${pn(econ.profitL)}">${sign(econ.profitL)}${isk(econ.profitL)}</span>`;
@@ -1431,8 +1431,8 @@ function _buildPeekRepriceHtml(){
   }</div>`;
 
   const scopeNote=rz
-    ? `<div class="build-peek-scope">Simulating the <b>${remaining.toLocaleString()}</b> unsold unit(s). Realized ${isk(rz.profit)} from ${rz.units.toLocaleString()} already sold is added to the total.</div>`
-    : `<div class="build-peek-scope">Simulating all <b>${remaining.toLocaleString()}</b> unit(s).</div>`;
+    ? `<div class="build-peek-scope">Simulating the <b>${remaining.toLocaleString()}</b> unsold unit${remaining===1?"":"s"}. Realized ${isk(rz.profit)} from ${rz.units.toLocaleString()} already sold is added to the total.</div>`
+    : `<div class="build-peek-scope">Simulating all <b>${remaining.toLocaleString()}</b> unit${remaining===1?"":"s"}.</div>`;
 
   return drift + beNote + feeNote + scopeNote + simSlot;
 }
@@ -1856,7 +1856,7 @@ function _updateBuildPeekProb(price){
   const eta=_sellThroughProb(ahead, rate, qty, 1).eta;
   const etaTxt=(eta==null||!isFinite(eta))?"—":(eta<1?`~${Math.round(eta*24)}h`:(eta<60?`~${eta.toFixed(eta<10?1:0)}d`:"months+"));
   out.innerHTML=`
-    <div class="bp-mkt-metric"><span class="bp-mkt-k">${qty.toLocaleString()} unit(s) queued behind <b>${Math.round(ahead).toLocaleString()}</b> · sells <b>${rate>=1?Math.round(rate).toLocaleString():rate.toFixed(2)}</b>/day at this price</span></div>
+    <div class="bp-mkt-metric"><span class="bp-mkt-k">${qty.toLocaleString()} unit${qty===1?"":"s"} queued behind <b>${Math.round(ahead).toLocaleString()}</b> · sells <b>${rate>=1?Math.round(rate).toLocaleString():rate.toFixed(2)}</b>/day at this price</span></div>
     <div class="bp-mkt-sub">Chance the whole batch (${qty.toLocaleString()} unit${qty===1?"":"s"}) sells within</div>
     ${rows}
     <div class="bp-mkt-eta">Expected time to clear the queue + your batch at this price: <b>${etaTxt}</b></div>`;

@@ -1225,7 +1225,7 @@ function renderIndDetail(d, container){
   const tEnd=IND.timers[d.blueprint_id], nowMs=Date.now();
   const job=(AUTH.loggedIn && AUTH.data && AUTH.data.jobs)
     ? AUTH.data.jobs.find(j=>j.blueprint_type_id===d.blueprint_id && j.activity_id===1) : null;
-  const jobRuns=job&&job.runs?` · ${job.runs} run(s)`:"";
+  const jobRuns=job&&job.runs?` · ${job.runs} run${job.runs===1?"":"s"}`:"";
   // Rendered as a line in the Heads-up list only when a job exists — an empty
   // "no active job" box was just noise on every panel.
   let timerHtml="";
@@ -1503,7 +1503,7 @@ function renderIndDetail(d, container){
       </div>
     </div>
     <div class="ind-d-matsbox">
-    <div class="ind-d-sub">Materials to buy — ${n.toLocaleString()} run(s)</div>
+    <div class="ind-d-sub">Materials to buy — ${n.toLocaleString()} run${n===1?"":"s"}</div>
     <table class="ind-d-mats"><thead><tr><th>Material</th><th class="num">Qty needed</th>
       <th class="num">Unit price</th><th class="num">Total cost</th>
       <th class="num">Cargo m³</th></tr></thead><tbody>${mats}${matTotal}</tbody></table>
@@ -2279,7 +2279,7 @@ function archiveBuild(b, archived){
       }
       renderIndBuilds();
       if(typeof loadSummary==="function") loadSummary(); else _refreshSummary();
-    } else if(res && res.error){ alert(res.error); }
+    } else if(res && res.error){ showToast(res.error); }
   }).catch(()=>{});
 }
 
@@ -2296,7 +2296,7 @@ function stopBuild(b, stopped){
         b.stopped_held=res.build.stopped_held||0; b.frozen=res.build.frozen; }
       renderIndBuilds();
       if(typeof loadSummary==="function") loadSummary(); else _refreshSummary();
-    } else if(res && res.error){ alert(res.error); }
+    } else if(res && res.error){ showToast(res.error); }
   }).catch(()=>{});
 }
 
@@ -2310,7 +2310,7 @@ function editBuildRuns(b, runs){
       if(res.build){ b.runs=res.build.runs; b.abandoned=!!res.build.abandoned; }
       renderIndBuilds();
       if(typeof loadSummary==="function") loadSummary(); else _refreshSummary();
-    } else if(res && res.error){ alert(res.error); }
+    } else if(res && res.error){ showToast(res.error); }
   }).catch(()=>{});
 }
 
@@ -2661,7 +2661,7 @@ function _buildTileHtml(b, linked){
     const rz=_buildRealized(b);
     const orphan=b.stopped_held||0;
     line=`<span class="ind-tile-dim">stopped ·</span> <b class="${pn(rz.profit)}">${isk(rz.profit)}</b>`
-      +(orphan>0?` <span class="ind-tile-warn" title="${orphan.toLocaleString()} unsold unit(s) left on the market, no longer tracked">⚠ ${orphan.toLocaleString()} untracked</span>`:"");
+      +(orphan>0?` <span class="ind-tile-warn" title="${orphan.toLocaleString()} unsold unit${orphan===1?"":"s"} left on the market, no longer tracked">⚠ ${orphan.toLocaleString()} untracked</span>`:"");
   } else { // sold
     const rz=_buildRealized(b);
     const early=b.abandoned;
@@ -3077,7 +3077,7 @@ function _insightInner(b, stage, close){
       const cn=close.runs;
       return _insightShell({eyebrow:"Next step", title:`A ${cn.toLocaleString()}× job is already running`,
         sub:`No exact ${n.toLocaleString()}× job, but this blueprint is in production${close.character_name?" on "+_indEsc(close.character_name):""}. Link it to re-base this build onto ${cn.toLocaleString()} run${cn===1?"":"s"}.`,
-        warn:planWarn, note:_buyBidsNote(b, (liveC&&liveC.price!=null)?liveC.price:s.ask), stats, actions:`<button class="ind-build-linkclose" data-job="${close.job_id}" data-runs="${cn}" title="Link this build to that job and re-base it onto ${cn.toLocaleString()} run(s)">Link to ${cn.toLocaleString()}× job</button>`});
+        warn:planWarn, note:_buyBidsNote(b, (liveC&&liveC.price!=null)?liveC.price:s.ask), stats, actions:`<button class="ind-build-linkclose" data-job="${close.job_id}" data-runs="${cn}" title="Link this build to that job and re-base it onto ${cn.toLocaleString()} run${cn===1?"":"s"}">Link to ${cn.toLocaleString()}× job</button>`});
     }
     return _insightShell({eyebrow:"Next step", title:`Start ${n.toLocaleString()} run${n===1?"":"s"} in EVE`,
       sub:AUTH.loggedIn?"It links to this build automatically once the job appears.":"Log in with EVE to link the job automatically.",
@@ -3491,12 +3491,12 @@ function _buildDetailsHtml(b, stage){
   // Management: every stage's non-primary actions, in one quiet row at the end.
   const btns=[];
   if(stage==="listed" && remain>0)
-    btns.push(`<button class="ind-sell-abandon" title="Give up on the ${remain.toLocaleString()} unsold unit(s): write off their frozen cost as a loss so capital-in-flight clears and later sales of this item flow to your next batch. Reversible.">Abandon remainder</button>`);
+    btns.push(`<button class="ind-sell-abandon" title="Give up on the ${remain.toLocaleString()} unsold unit${remain===1?"":"s"}: write off their frozen cost as a loss so capital-in-flight clears and later sales of this item flow to your next batch. Reversible.">Abandon remainder</button>`);
   if(stage==="sold" && b.abandoned)
     btns.push(`<button class="ind-sell-abandon" data-undo="1" title="Undo the write-off: restore the unsold remainder as held stock.">Undo abandon</button>`);
   if(stage==="built"||stage==="listed")
     btns.push(`<button class="ind-sell-edit" title="Correct this build's run count if it didn't match reality. Re-scales produced units; sold units are untouched.">Edit runs</button>`,
-      `<button class="ind-sell-stop" title="Stop tracking this build. What's already sold stays in your stats (frozen); ${remain>0?`the ${remain.toLocaleString()} unsold unit(s) are left on the market untracked and flagged`:"nothing is left unsold"}. Reversible.">Stop tracking</button>`);
+      `<button class="ind-sell-stop" title="Stop tracking this build. What's already sold stays in your stats (frozen); ${remain>0?`the ${remain.toLocaleString()} unsold unit${remain===1?"":"s"} are left on the market untracked and flagged`:"nothing is left unsold"}. Reversible.">Stop tracking</button>`);
   if(stage==="planned"||stage==="building")
     btns.push(`<button class="ind-build-del" title="Stop tracking this build">Stop tracking</button>`);
   else
@@ -4406,7 +4406,7 @@ function _buildDetailHtml(b){
       <span class="ind-build-nowout"></span>
     </div>
     <details class="ind-build-mats">
-      <summary>Materials — ${n.toLocaleString()} run(s), at frozen prices</summary>
+      <summary>Materials — ${n.toLocaleString()} run${n===1?"":"s"}, at frozen prices</summary>
       <table class="ind-d-mats"><thead><tr><th>Material</th><th class="num">Qty</th>
         <th class="num">Unit</th><th class="num">Total</th><th class="num">Cargo m³</th></tr></thead>
         <tbody>${mats}${matTotal}</tbody></table>
@@ -4421,7 +4421,7 @@ function _wireBuildCard(box, b){
   if(del) del.onclick=()=>{
     const rz=_buildRealized(b);
     const msg=rz.units>0
-      ? `Delete this build of ${b.product_name||"?"}? This removes the build and its share of the tracked realized profit. This can't be undone.`
+      ? `Delete this build of ${b.product_name||"?"}? This removes the build and its share of the tracked realized profit from your stats. This can't be undone.`
       : `Stop tracking this build of ${b.product_name||"?"}?`;
     if(confirm(msg)) deleteBuild(b.id);
   };
@@ -4454,7 +4454,7 @@ function _wireSellCard(card, b){
     if(abandon.dataset.undo){ setBuildAbandoned(b, false, abandon); return; }
     const rz=_buildRealized(b);
     const remain=Math.max(0, (_buildUnits(b)||0)-rz.units);
-    if(confirm(`Abandon the ${remain.toLocaleString()} unsold unit(s) of ${b.product_name||"this build"}? Their frozen cost is written off as a loss (so capital-in-flight clears), and later sales of this item flow to your next batch. You can undo this.`))
+    if(confirm(`Abandon the ${remain.toLocaleString()} unsold unit${remain===1?"":"s"} of ${b.product_name||"this build"}? Their frozen cost is written off as a loss (so capital-in-flight clears), and later sales of this item flow to your next batch. You can undo this.`))
       setBuildAbandoned(b, true, abandon);
   };
   // Stage insight (always on): its copy buttons + the market fetches it reads.
@@ -4482,8 +4482,8 @@ function _wireSellCard(card, b){
     const rz=_buildRealized(b);
     const remain=Math.max(0, (_buildUnits(b)||0)-rz.units);
     if(confirm(`Stop tracking this build of ${b.product_name||"?"}?\n\n`
-      +`• ${rz.units.toLocaleString()} already-sold unit(s) keep their profit (frozen in your stats).\n`
-      +`• ${remain.toLocaleString()} unsold unit(s) are left on the market untracked and flagged.\n\n`
+      +`• ${rz.units.toLocaleString()} already-sold unit${rz.units===1?"":"s"} keep their profit (frozen in your stats).\n`
+      +`• ${remain.toLocaleString()} unsold unit${remain===1?"":"s"} are left on the market untracked and flagged.\n\n`
       +`Later sales of this item will flow to your live builds instead. Reversible.`))
       stopBuild(b, true);
   };

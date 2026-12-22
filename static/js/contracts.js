@@ -113,7 +113,7 @@ function ctOppHtml(o){
   return `<div class="ct-opp">
     <div><div class="ct-opp-name" title="${ctEsc(o.name)}">${ctEsc(o.name)}${badges}</div>
       <span class="sub">cost ${fmtISK(o.unit_cost)}/u${o.out_qty>1?` · ${o.out_qty}/run`:""}</span></div>
-    <div><span class="lbl">Sells at</span><span class="big">${fmtISK(o.exit_price)}</span>
+    <div><span class="lbl">Sells at</span><span class="big">${fmtISKFull(o.exit_price)}</span>
       <span class="sub" title="${o.proven?`Median paid ${fmtISKFull(o.sold_median)} · cheapest listed ${o.ask_min!=null?fmtISKFull(o.ask_min):"none"}`:"Cheapest contract currently listed — nobody has bought one yet"}">${o.exit_basis}</span></div>
     <div><span class="lbl">Demand (${ctWindow()}d)</span>${demand}</div>
     <div><span class="lbl">Demand stability</span>${stab}</div>
@@ -139,11 +139,11 @@ function ctBpcHtml(o){
   return `<div class="ct-opp">
     <div><div class="ct-opp-name" title="${ctEsc(o.name)}">${ctEsc(o.name)}${t2}</div>
       <span class="sub">no blueprint owned</span></div>
-    <div><span class="lbl">Buy copy</span><span class="big">${fmtISK(f.price)}</span>
+    <div><span class="lbl">Buy copy</span><span class="big">${fmtISKFull(f.price)}</span>
       <span class="sub" title="In game: search Jita contracts for '${ctEsc(o.name)} Blueprint' (copies). This one: ${f.copies>1?`${f.copies} copies, `:""}${f.runs} runs total, ME${f.me} TE${f.te}. ${fmtNum(o.n_offers)} copies on offer.">${f.runs} run${f.runs===1?"":"s"} · ${fmtISK(f.per_run)}/run · ME${f.me}</span></div>
     <div><span class="lbl">Build</span><span class="big">${o.runs} run${o.runs===1?"":"s"}</span>
       <span class="sub" title="${o.out_qty>1?`${fmtNum(o.units)} units · `:""}materials (at the copy's ME) + job cost, per run${o.build_time?` · ${fmtDur(o.build_time)} per run before the copy's TE`:""}">${fmtISK(o.cost_run)}/run inputs${o.out_qty>1?` · ${fmtNum(o.units)} u`:""}</span></div>
-    <div><span class="lbl">Sell on market</span><span class="big">${fmtISK(o.unit_price)}</span>${mkt}
+    <div><span class="lbl">Sell on market</span><span class="big">${fmtISKFull(o.unit_price)}</span>${mkt}
       <span class="sub" title="${o.market_exit==="list"?"Listing at the lowest Jita ask (after broker + tax)":"Into Jita buy orders (after tax)"}">${o.market_exit==="list"?"list":"instant"} · ${sell}</span></div>
     <div><span class="lbl">Profit</span><span class="big ct-pos">${ctSigned(o.profit)}</span><span class="sub">${ctPct(o.margin)} on capital</span></div>
     <div><span class="lbl">Needs</span><span class="big">${fmtISK(o.capital)}</span><span class="sub">copy + inputs</span></div>

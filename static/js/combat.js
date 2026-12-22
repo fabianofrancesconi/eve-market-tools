@@ -282,7 +282,7 @@ function _cmbScanCell(p){
   if(sc){
     const x=`<button class="msite-act msite-act-sm cmb-scan-q" data-sys="${r.system_id}" data-v="clear" data-tip="Forget this scan">✕</button>`;
     st=sc.verdict==="sites"
-      ?`<div class="lg-dimval mine-sub">${authEsc((sc.anoms||[]).slice(0,3).join(", "))}${(sc.anoms||[]).length>3?", …":""} · ${_cmbAgo(sc.age)}${sc.fresh?"":" (old)"} ${x}</div>`
+      ?`<div class="lg-dimval mine-sub">${authEsc((sc.anoms||[]).slice(0,3).join(", "))}${(sc.anoms||[]).length>3?"…":""} · ${_cmbAgo(sc.age)}${sc.fresh?"":" (old)"} ${x}</div>`
       :`<div class="mine-sub ${sc.fresh?"msite-warn":"lg-dimval"}">no combat sites · ${_cmbAgo(sc.age)}${sc.fresh?"":" (old)"} ${x}</div>`;
   }
   return `<button class="msite-act msite-act-sm cmb-scan-q" data-sys="${r.system_id}" data-v="none" data-tip="You looked: no combat anomalies here. It drops to the bottom for 3 days">None</button>
@@ -386,7 +386,7 @@ function _cmbPaidHtml(){
       <td class="num">${e.hours?_cmbHours(e.hours):"—"}</td><td class="num"><b>${_cmbIskH(e)}</b></td>
       <td class="num lg-dimval">${e.last?new Date(e.last*1000).toLocaleDateString():"—"}</td></tr>`).join("");
   const items=(b.loot_items||[]).slice(0, 12);
-  const lootNote=items.length?`<div class="lg-dimval msite-note cmb-loot">Loot found: ${items.map(x=>`${fmtNum(x.qty)}× ${authEsc(x.name)}${x.isk?` (${fmtISK(x.isk)})`:""}`).join(", ")}${(b.loot_items||[]).length>items.length?", …":""}</div>`:"";
+  const lootNote=items.length?`<div class="lg-dimval msite-note cmb-loot">Loot found: ${items.map(x=>`${fmtNum(x.qty)}× ${authEsc(x.name)}${x.isk?` (${fmtISK(x.isk)})`:""}`).join(", ")}${(b.loot_items||[]).length>items.length?"…":""}</div>`:"";
   return `<section class="stats-card"><div class="stats-card-head"><span class="stats-card-title">What ratting paid you</span>
       <span class="stats-card-note">bounty payouts per system from your wallets, plus loot: what turned up in your combat ships' cargo holds while you were ratting, at Jita sell prices (last 90 days). Time counts from 20 minutes before a session's first payout to its last.${b.ess?` ESS payouts on top: ${fmtISK(b.ess)}.`:""}</span></div>
     <div class="stats-table-wrap"><table class="ledger-table mine-table cmb-paid">

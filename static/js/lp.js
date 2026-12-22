@@ -292,7 +292,7 @@ async function scan(forceRefresh=false){
   STATE.rows=[]; STATE.selOffer=null; STATE.lastScanData=null; closeDetail(); renderTable();
   const btn=$("#refresh");
   if(forceRefresh){ btn.disabled=true; btn.textContent="⟳ Fetching…"; }
-  setStatus("Scanning "+corp+(forceRefresh?" (refreshing from ESI)":"")+" …");
+  setStatus("Scanning "+authEsc(corp)+(forceRefresh?" (refreshing from ESI)":"")+"…");
   showLPProgress("Starting scan…", corp, 1);
   STATE.ctx={lp:$("#lp").value, tax:pctToFrac($("#g-tax").value), broker:pctToFrac($("#g-broker").value), station:$("#market").value};
   const p=new URLSearchParams({corp, ...STATE.ctx});
@@ -443,7 +443,7 @@ function renderLPStatus(){
     ? `<span class="pill">${_SPIN} scoring tradeability <b>${STATE.fillDone.toLocaleString()}</b> / ${STATE.fillTotal.toLocaleString()}</span>`
     : "";
   setStatus(
-    `<span class="pill"><b>${d.corp_name}</b></span>`
+    `<span class="pill"><b>${authEsc(d.corp_name)}</b></span>`
     +`<span class="pill"><b>${d.count}</b> offers</span>`
     +`<span class="pill"><b>${Number(d.lp).toLocaleString()}</b> LP · list vs instant sell</span>`
     +fillPill
@@ -849,7 +849,7 @@ function _corpOpen(q){
   const lower=q.toLowerCase();
   const hits=ALL_CORPS.filter(c=>c.name.toLowerCase().includes(lower)).slice(0,20);
   _corpDrop.innerHTML = hits.length
-    ? hits.map(c=>`<div class="corp-drop-item">${c.name.replace(/</g,"&lt;")}</div>`).join("")
+    ? hits.map(c=>`<div class="corp-drop-item">${authEsc(c.name)}</div>`).join("")
     : `<div class="corp-drop-empty">${ALL_CORPS.length?'No match':'Loading corp list — retrying…'}</div>`;
   _corpDrop.querySelectorAll(".corp-drop-item").forEach(el=>{
     el.addEventListener("mousedown",e=>{ e.preventDefault(); _corpSelect(el.textContent); });

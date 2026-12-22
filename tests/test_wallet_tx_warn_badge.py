@@ -5,7 +5,8 @@ fills and tracked builds silently under-report "sold" (a build read 0/4200 while
 order was clearly selling — a stalled ledger that ran ~17h unseen). `_walletTxWarnHTML`
 (static/js/char.js) turns that invisible failure into a visible gold chip driven by
 the per-character `wallet_tx_health` the server now surfaces. Behavioural checks run
-the helper under node (its only dep is authEsc); the rest are static wiring guards.
+the helper under node (its only dep is authEsc, which lives in shared.js); the rest
+are static wiring guards.
 """
 import json
 import shutil
@@ -16,20 +17,22 @@ import pytest
 
 _ROOT = Path(__file__).resolve().parent.parent
 _CHAR_JS = (_ROOT / "static" / "js" / "char.js").read_text(encoding="utf-8")
+_SHARED_JS = (_ROOT / "static" / "js" / "shared.js").read_text(encoding="utf-8")
 _CSS = (_ROOT / "static" / "style.css").read_text(encoding="utf-8")
 
 
-def _extract(name):
-    """Brace-match `function <name>(...) { ... }` out of char.js."""
-    start = _CHAR_JS.index("function " + name + "(")
-    depth, i = 0, _CHAR_JS.index("{", start)
-    while i < len(_CHAR_JS):
-        if _CHAR_JS[i] == "{":
+def _extract(name, src=None):
+    """Brace-match `function <name>(...) { ... }` out of the given source."""
+    src = _CHAR_JS if src is None else src
+    start = src.index("function " + name + "(")
+    depth, i = 0, src.index("{", start)
+    while i < len(src):
+        if src[i] == "{":
             depth += 1
-        elif _CHAR_JS[i] == "}":
+        elif src[i] == "}":
             depth -= 1
             if depth == 0:
-                return _CHAR_JS[start:i + 1]
+                return src[start:i + 1]
         i += 1
     raise AssertionError("could not brace-match " + name)
 
@@ -38,7 +41,7 @@ def _run(health):
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
-    script = (_extract("authEsc") + "\n" + _extract("_walletTxWarnHTML") + "\n" +
+    script = (_extract("authEsc", _SHARED_JS) + "\n" + _extract("_walletTxWarnHTML") + "\n" +
               "process.stdout.write(_walletTxWarnHTML(%s));\n" % json.dumps(health))
     out = subprocess.run([node, "-e", script], capture_output=True, text=True,
                          timeout=20, encoding="utf-8")

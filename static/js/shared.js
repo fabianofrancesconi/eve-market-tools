@@ -77,6 +77,13 @@ function effectiveQty(baseQty, me, runs){
 }
 
 // ── Shared utils ─────────────────────────────────────────────────────────
+// Escape anything user-controlled (corp names, character names, note titles…)
+// before it goes into an innerHTML sink. This lives in shared.js — loaded
+// before every other script — so any module can call it. A few older modules
+// keep file-local copies (_esc, esc, ctEscI, _indEsc, abyEsc); the convention
+// is simply "escape before innerHTML", with any of these helpers.
+function authEsc(s){ return String(s==null?"":s).replace(/[&<>"]/g,
+  c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
 function fmtISK(n){
   if(n===null||n===undefined) return "-";
   const a=Math.abs(n);

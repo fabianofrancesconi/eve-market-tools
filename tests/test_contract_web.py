@@ -8,6 +8,7 @@ import json
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -358,18 +359,45 @@ class TestSentry:
         assert "next in ${fmtUntil(s.next_scan)}" in js
 
 
+class _FakeSSEHandler(lp_web.Handler):
+    """Enough of a Handler to drive _handle_sse_scan without a socket."""
+
+    def __init__(self):
+        self.emitted = []
+
+    def send_response(self, code):
+        pass
+
+    def send_header(self, key, value):
+        pass
+
+    def end_headers(self):
+        pass
+
+    def _sse_emit(self, obj):
+        self.emitted.append(obj)
+        return True
+
+
 class TestSentryIndustry:
-    """The sentry's Industry leg: on the same deadline as the contract scan,
-    every account with a saved Industry scan gets one headless full scan —
-    no browser, no notifications. The first manual Scan is the opt-in; per
-    account failures are isolated; the pass owns _IND_SENTRY_LOCK for its
-    whole run and releases it in finally, like the contract job thread."""
+    """The sentry's Industry leg: after each *successful* sentry-triggered
+    contract scan, every account with a saved Industry scan gets one headless
+    full scan — no browser, no notifications. The first manual Scan is the
+    opt-in; accounts with no linked characters, a browser scan in flight or a
+    running fill are skipped; a scan that lost skill knowledge the saved scan
+    had does not start the (saving) fill; per-account failures are isolated;
+    the pass owns _IND_SENTRY_LOCK for its whole run and releases it in
+    finally, like the contract job thread."""
 
     @pytest.fixture(autouse=True)
-    def _fresh_ind_lock(self, monkeypatch):
-        # Every test starts with the Industry sentry lock free, whatever a
-        # failed earlier test (or a leaked thread) might have left behind.
+    def _fresh_ind_state(self, monkeypatch):
+        # Every test starts with the Industry sentry lock free and no
+        # browser-scan marks or fill jobs left behind — whatever a failed
+        # earlier test (or a leaked thread) might have left in these
+        # module-global pools.
         monkeypatch.setattr(lp_web, "_IND_SENTRY_LOCK", threading.Lock())
+        monkeypatch.setattr(lp_web, "_IND_BROWSER_SCANNING", set())
+        monkeypatch.setattr(lp_web, "_IND_FILL_JOBS", {})
 
     def _prefs_file(self, monkeypatch, tmp_path, prefs, favorites=None):
         """Point the legacy file-mode prefs/favorites at tmp files and seed
@@ -456,6 +484,8 @@ class TestSentryIndustry:
         # One account's scan exploding must not sink the rest — nor a
         # _start_ind_fill failure — and the pass always hands the lock back.
         a, b, c = (lp_web.Account(1), lp_web.Account(2), lp_web.Account(3))
+        for acct in (a, b, c):
+            acct.characters = {acct.account_id: {}}   # all three are "scannable"
         scanned, filled = [], []
         monkeypatch.setattr(lp_web, "_ind_sentry_accounts", lambda: [a, b, c])
         monkeypatch.setattr(lp_web, "_ind_sentry_q",
@@ -481,33 +511,230 @@ class TestSentryIndustry:
         assert filled == [(c, {"rows": [3]})]
         assert not lp_web._IND_SENTRY_LOCK.locked()
 
-    def test_tick_starts_both_scans_on_the_same_deadline(self, esi, monkeypatch):
-        # A due tick starts the contract scan AND the headless Industry pass,
-        # on its own daemon thread named "ind-sentry", then pushes the
-        # deadline one full interval out.
-        triggers, name_seen = [], []
-        ind_ran = threading.Event()
+    def test_pass_skips_charless_busy_and_running_accounts(self, esi, monkeypatch):
+        # Three kinds of accounts are skipped this round: no linked characters
+        # (logged out?), a browser Industry scan in flight, a tradeability
+        # fill still running. A *finished* fill does not skip.
+        charless, browsing, filling, done_fill, clean = (
+            lp_web.Account(1), lp_web.Account(2), lp_web.Account(3),
+            lp_web.Account(4), lp_web.Account(5))
+        charless.characters = {}                       # nothing to scan against
+        browsing.characters = {2: {}}
+        lp_web._IND_BROWSER_SCANNING.add(2)            # browser mid-scan
+        filling.characters = {3: {}}
+        lp_web._IND_FILL_JOBS[3] = SimpleNamespace(status="running")
+        done_fill.characters = {4: {}}
+        lp_web._IND_FILL_JOBS[4] = SimpleNamespace(status="done")
+        clean.characters = {5: {}}
+        scanned, filled = [], []
+        monkeypatch.setattr(lp_web, "_ind_sentry_accounts",
+                            lambda: [charless, browsing, filling, done_fill,
+                                     clean])
+        monkeypatch.setattr(lp_web, "_ind_sentry_q",
+                            lambda acct: {"marker": [acct.account_id]})
 
-        def fake_start(trigger):
-            triggers.append(trigger)
-            return {"status": "running", "trigger": trigger}
+        def fake_scan(q, emit=None, acct=None):
+            scanned.append(acct)
+            return {"rows": [acct.account_id]}
 
-        def fake_ind_run():
-            name_seen.append(threading.current_thread().name)
-            ind_ran.set()
+        monkeypatch.setattr(lp_web, "do_ind_scan", fake_scan)
+        monkeypatch.setattr(lp_web, "_start_ind_fill",
+                            lambda a, result: filled.append(a))
+        assert lp_web._IND_SENTRY_LOCK.acquire(blocking=False)   # the tick holds it
+        lp_web._ind_sentry_run()
+        assert scanned == [done_fill, clean]
+        assert filled == [done_fill, clean]
+        assert not lp_web._IND_SENTRY_LOCK.locked()
+
+    def test_pass_keeps_last_good_scan_on_skill_regression(self, esi, monkeypatch):
+        # The sentry path's regression guard: the scan ran, but because it
+        # lost skills_known the saved scan had, the fill job (whose first act
+        # saves the blob) is suppressed — the last good scan survives to the
+        # next pass instead of being clobbered.
+        acct = lp_web.Account(7)
+        acct.characters = {7: {}}
+        monkeypatch.setattr(lp_web, "_ind_sentry_accounts", lambda: [acct])
+        monkeypatch.setattr(lp_web, "_load_last_scan",
+                            lambda a, tag: {"rows": [], "skills_known": True})
+        scanned, filled = [], []
+
+        def fake_scan(q, emit=None, acct=None):
+            scanned.append(acct)
+            return {"rows": [], "skills_known": False}
+
+        monkeypatch.setattr(lp_web, "do_ind_scan", fake_scan)
+        monkeypatch.setattr(lp_web, "_start_ind_fill",
+                            lambda a, result: filled.append((a, result)))
+        assert lp_web._IND_SENTRY_LOCK.acquire(blocking=False)   # the tick holds it
+        lp_web._ind_sentry_run()
+        assert scanned == [acct]        # the scan ran...
+        assert filled == []             # ...but the saving fill was suppressed
+        assert not lp_web._IND_SENTRY_LOCK.locked()
+
+    def test_skills_regression_helper(self, esi, monkeypatch):
+        acct = lp_web.Account(7)
+        # skills_known missing from the fresh result → defaults to "known".
+        assert lp_web._ind_skills_regression(acct, {"rows": []}) is False
+        # No saved scan (or none with skills) protects nothing.
+        monkeypatch.setattr(lp_web, "_load_last_scan", lambda a, tag: None)
+        assert lp_web._ind_skills_regression(acct, {"skills_known": False}) is False
+        monkeypatch.setattr(lp_web, "_load_last_scan",
+                            lambda a, tag: {"rows": []})
+        assert lp_web._ind_skills_regression(acct, {"skills_known": False}) is False
+        # The saved scan had skills, the fresh one lost them → regression.
+        monkeypatch.setattr(lp_web, "_load_last_scan",
+                            lambda a, tag: {"skills_known": True})
+        assert lp_web._ind_skills_regression(acct, {"skills_known": False}) is True
+        assert lp_web._ind_skills_regression(acct, {"skills_known": True}) is False
+        # A saved blob that is not a dict protects nothing.
+        monkeypatch.setattr(lp_web, "_load_last_scan",
+                            lambda a, tag: ["not", "a", "dict"])
+        assert lp_web._ind_skills_regression(acct, {"skills_known": False}) is False
+
+    def test_spawn_starts_the_pass_when_the_lock_is_free(self, esi, monkeypatch):
+        # On success the lock stays held until the pass releases it; the pass
+        # runs on a daemon thread named "ind-sentry".
+        names, done = [], threading.Event()
+
+        def fake_run():
+            names.append(threading.current_thread().name)
             try:
                 lp_web._IND_SENTRY_LOCK.release()
             except RuntimeError:
                 pass
+            done.set()                    # set last: lock state is observed after
 
-        monkeypatch.setattr(lp_web, "_contract_scan_start", fake_start)
+        monkeypatch.setattr(lp_web, "_ind_sentry_run", fake_run)
+        assert lp_web._ind_sentry_spawn() is True
+        assert done.wait(5), "the pass thread never ran"
+        assert names == ["ind-sentry"]
+        assert not lp_web._IND_SENTRY_LOCK.locked()
+
+    def test_spawn_returns_false_when_the_lock_is_held(self, esi, monkeypatch):
+        assert lp_web._IND_SENTRY_LOCK.acquire(blocking=False)   # held elsewhere
+        try:
+            assert lp_web._ind_sentry_spawn() is False
+        finally:
+            lp_web._IND_SENTRY_LOCK.release()
+
+    def test_spawn_releases_the_lock_when_the_thread_fails(self, esi, monkeypatch):
+        # Thread.start() exploding must hand the lock back and be swallowed —
+        # the next interval can still start a pass.
+        def boom(self, *args, **kwargs):
+            raise RuntimeError("cannot start thread")
+
+        monkeypatch.setattr(threading.Thread, "start", boom)
+        assert lp_web._ind_sentry_spawn() is False
+        assert not lp_web._IND_SENTRY_LOCK.locked()
+
+    def test_browser_scan_marks_and_discards_the_account(self, esi, monkeypatch):
+        # While a browser Industry scan streams, the account is marked in
+        # _IND_BROWSER_SCANNING so the headless sentry skips it this round;
+        # the mark is discarded in finally and the scan slot is returned.
+        acct = lp_web.Account(9)
+        lp_web._REQUEST.account = acct
+        seen = []
+
+        def scan_fn(q, emit=None):
+            seen.append(set(lp_web._IND_BROWSER_SCANNING))
+            return {"rows": []}
+
+        h = _FakeSSEHandler()
+        before = lp_web._SCAN_SLOTS._value
+        h._handle_sse_scan({}, scan_fn, "ind")
+        assert seen == [{9}]                            # marked mid-scan...
+        assert 9 not in lp_web._IND_BROWSER_SCANNING    # ...discarded after
+        assert lp_web._SCAN_SLOTS._value == before
+        assert h.emitted and h.emitted[0]["type"] == "result"
+
+    def test_browser_mark_discarded_when_the_scan_explodes(self, esi, monkeypatch):
+        # The finally discards the mark even on failure — a dead browser scan
+        # must not block the sentry's Industry pass forever.
+        acct = lp_web.Account(9)
+        lp_web._REQUEST.account = acct
+
+        def scan_fn(q, emit=None):
+            raise ValueError("boom")
+
+        h = _FakeSSEHandler()
+        h._handle_sse_scan({}, scan_fn, "ind")
+        assert 9 not in lp_web._IND_BROWSER_SCANNING
+        assert h.emitted and h.emitted[0]["type"] == "error"
+
+    def test_unauthenticated_ind_scan_is_not_marked(self, esi, monkeypatch):
+        # _REQUEST.account is None (the esi fixture's default): no key added —
+        # an unauthenticated scan fails the login check anyway.
+        def scan_fn(q, emit=None):
+            return {"rows": []}
+
+        h = _FakeSSEHandler()
+        h._handle_sse_scan({}, scan_fn, "ind")
+        assert not lp_web._IND_BROWSER_SCANNING
+
+    def test_sse_handoff_suppresses_fill_on_skill_regression(self, esi, monkeypatch):
+        # The browser path's guard (same rule as the sentry path): the scan
+        # lost skills_known the saved scan had → no fill (its first act saves
+        # the blob), so the last good scan survives on disk.
+        acct = lp_web.Account(9)
+        lp_web._REQUEST.account = acct
+        monkeypatch.setattr(lp_web, "_load_last_scan",
+                            lambda a, tag: {"rows": [], "skills_known": True})
+        filled = []
+        monkeypatch.setattr(lp_web, "_start_ind_fill",
+                            lambda a, result: filled.append((a, result)))
+
+        def scan_fn(q, emit=None):
+            return {"rows": [], "skills_known": False}
+
+        h = _FakeSSEHandler()
+        h._handle_sse_scan({}, scan_fn, "ind")
+        assert filled == []                             # saving fill suppressed
+        assert h.emitted and h.emitted[0]["type"] == "result"   # still streamed
+
+    def test_sse_handoff_starts_fill_when_skills_hold(self, esi, monkeypatch):
+        # No regression: the handoff starts the fill exactly as before.
+        acct = lp_web.Account(9)
+        lp_web._REQUEST.account = acct
+        monkeypatch.setattr(lp_web, "_load_last_scan",
+                            lambda a, tag: {"rows": [], "skills_known": True})
+        filled = []
+        monkeypatch.setattr(lp_web, "_start_ind_fill",
+                            lambda a, result: filled.append((a, result)))
+
+        def scan_fn(q, emit=None):
+            return {"rows": [], "skills_known": True}
+
+        h = _FakeSSEHandler()
+        h._handle_sse_scan({}, scan_fn, "ind")
+        assert filled == [(acct, {"rows": [], "skills_known": True})]
+
+    def test_tick_starts_both_scans_on_the_same_deadline(self, esi, monkeypatch):
+        # A due tick starts the contract scan; when that scan *succeeds* the
+        # job thread spawns the headless Industry pass (daemon thread named
+        # "ind-sentry") — and the deadline moves one full interval out. The
+        # stubbed region scan lets the real _contract_job_run chain run.
+        name_seen = []
+        ind_ran = threading.Event()
+
+        monkeypatch.setattr(lp_web, "_contract_scan_region",
+                            lambda region: {"rows": []})
+
+        def fake_ind_run():
+            name_seen.append(threading.current_thread().name)
+            try:
+                lp_web._IND_SENTRY_LOCK.release()
+            except RuntimeError:
+                pass
+            ind_ran.set()                   # set last: state is observed after
+
         monkeypatch.setattr(lp_web, "_ind_sentry_run", fake_ind_run)
         lp_web._SENTRY_NEXT_TS = time.time() - 1        # due
         try:
             assert lp_web._sentry_tick() is True
-            assert triggers == ["sentry"]
             assert ind_ran.wait(5), "the Industry pass never started"
             assert name_seen == ["ind-sentry"]
+            assert lp_web._CONTRACT_JOB.get("trigger") == "sentry"
+            assert lp_web._CONTRACT_JOB.get("status") == "done"
             assert lp_web._SENTRY_NEXT_TS == pytest.approx(time.time() + 3600,
                                                            abs=30)
         finally:
@@ -518,14 +745,14 @@ class TestSentryIndustry:
                     pass
 
     def test_busy_industry_lock_skips_only_industry(self, esi, monkeypatch):
-        # A browser-held Industry pass: the contract scan still starts (its
-        # own lock was free) and the deadline still moves — Industry waits
-        # for the next round instead of deferring the whole tick.
-        triggers, ind_ran = [], threading.Event()
+        # The Industry lock is held elsewhere (a previous pass still running):
+        # the contract scan still starts and *succeeds*, the deadline still
+        # moves — only the headless Industry pass is skipped this round
+        # (spawn finds the lock busy and returns False); next interval retries.
+        ind_ran = threading.Event()
 
-        def fake_start(trigger):
-            triggers.append(trigger)
-            return {"status": "running", "trigger": trigger}
+        monkeypatch.setattr(lp_web, "_contract_scan_region",
+                            lambda region: {"rows": []})
 
         def fake_ind_run():
             ind_ran.set()                    # must never fire this round
@@ -534,14 +761,17 @@ class TestSentryIndustry:
             except RuntimeError:
                 pass
 
-        monkeypatch.setattr(lp_web, "_contract_scan_start", fake_start)
         monkeypatch.setattr(lp_web, "_ind_sentry_run", fake_ind_run)
         assert lp_web._IND_SENTRY_LOCK.acquire(blocking=False)   # held elsewhere
         try:
             lp_web._SENTRY_NEXT_TS = time.time() - 1
             assert lp_web._sentry_tick() is True
-            assert triggers == ["sentry"]
-            time.sleep(0.2)                  # give any stray thread a chance
+            for _ in range(500):              # wait for the contract scan
+                if lp_web._CONTRACT_JOB.get("status") == "done":
+                    break
+                time.sleep(0.01)
+            assert lp_web._CONTRACT_JOB.get("status") == "done"
+            time.sleep(0.2)                   # give a stray pass a chance
             assert not ind_ran.is_set()
             assert lp_web._SENTRY_NEXT_TS == pytest.approx(time.time() + 3600,
                                                            abs=30)
@@ -557,9 +787,11 @@ class TestSentryIndustry:
 
     def test_due_tick_runs_one_headless_scan_per_opted_in_account(
             self, esi, monkeypatch, tmp_path):
-        # End to end through the real _ind_sentry_run: tick → thread → saved
-        # prefs → q → do_ind_scan → _start_ind_fill → lock released.
+        # End to end through the real chain: tick → contract job thread →
+        # successful scan spawns the headless Industry pass → saved prefs →
+        # q → do_ind_scan → _start_ind_fill → lock released.
         acct = lp_web.Account(7)
+        acct.characters = {7: {}}             # has a linked character
         self._prefs_file(monkeypatch, tmp_path,
                          {"ind.market_group": "manufacturing",
                           "ind.station": 60003760,
@@ -577,9 +809,8 @@ class TestSentryIndustry:
         monkeypatch.setattr(lp_web, "do_ind_scan", fake_scan)
         monkeypatch.setattr(lp_web, "_start_ind_fill",
                             lambda a, result: filled.append((a, result)))
-        monkeypatch.setattr(lp_web, "_contract_scan_start",
-                            lambda trigger: {"status": "running",
-                                             "trigger": trigger})
+        monkeypatch.setattr(lp_web, "_contract_scan_region",
+                            lambda region: {"rows": []})
         lp_web._SENTRY_NEXT_TS = time.time() - 1
         try:
             assert lp_web._sentry_tick() is True

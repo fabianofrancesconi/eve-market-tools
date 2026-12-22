@@ -6945,11 +6945,18 @@ _SENTRY_WAKE = threading.Event()
 # holds the scan lock while re-arming.
 _SENTRY_LOCK = threading.Lock()
 # Industry's own lock, held for a whole headless pass (every opted-in account
-# in turn) where the contract lock covers one region scan. The tick acquires
-# it non-blocking inside _SENTRY_LOCK — same discipline, no inversion — and
-# the pass thread releases it in finally, like _contract_job_run does for
-# _CONTRACT_LOCK.
+# in turn) where the contract lock covers one region scan. _ind_sentry_spawn
+# (called by the contract job thread after a successful sentry scan, once
+# _CONTRACT_LOCK is already released) acquires it non-blocking — same
+# discipline, no inversion — and the pass thread releases it in finally, like
+# _contract_job_run does for _CONTRACT_LOCK.
 _IND_SENTRY_LOCK = threading.Lock()
+# account_id keys whose browser Industry scan is in flight right now, marked
+# by the SSE handler and checked by the headless sentry so the two never run
+# at once on the same account. Plain set: add/discard are GIL-atomic, and no
+# lock is needed because membership only gates a best-effort skip (a race
+# costs at most one redundant scan, never correctness).
+_IND_BROWSER_SCANNING = set()
 
 
 def _contract_kv(region):
@@ -7166,17 +7173,26 @@ def _contract_scan_region(region):
     }
 
 
-def _contract_job_run(region):
+def _contract_job_run(region, trigger):
+    ok = False
     try:
         info = _contract_scan_region(region)
         _CONTRACT_JOB.update(status="done", phase=None, result=info,
                              finished_at=time.time(), error=None)
+        ok = True
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
         _CONTRACT_JOB.update(status="error", phase=None, finished_at=time.time(),
                              error=f"{type(e).__name__}: {e}")
     finally:
         _CONTRACT_LOCK.release()
+    # A successful sentry-triggered scan hands off to the Industry pass:
+    # do_ind_scan prices rows against the contract store, so running the two
+    # scans concurrently would price Industry against the previous interval.
+    # The spawn happens after the lock release — it never holds the contract
+    # lock while starting anything — and an errored scan skips it entirely.
+    if ok and trigger == "sentry":
+        _ind_sentry_spawn()
 
 
 def _contract_job_state():
@@ -7235,7 +7251,7 @@ def _contract_scan_start(trigger):
     _CONTRACT_JOB.update(status="running", phase="list", done=0, total=0,
                          started_at=time.time(), region_id=CONTRACT_REGION,
                          trigger=trigger)
-    threading.Thread(target=_contract_job_run, args=(CONTRACT_REGION,),
+    threading.Thread(target=_contract_job_run, args=(CONTRACT_REGION, trigger),
                      daemon=True, name="contract-scan").start()
     return _contract_job_state()
 
@@ -7304,23 +7320,66 @@ def _ind_sentry_q(acct):
     return q
 
 
+def _ind_skills_regression(acct, result):
+    """True when a fresh scan lost skill knowledge the saved scan had (the
+    ESI token died and the skill profile came back empty): the fill job's
+    first act is to save the scan, so starting one would overwrite the last
+    good blob — with its buildable flags stripped — on the way to scoring
+    tradeability. The caller then skips the fill; the saved scan survives to
+    the next pass, which retries with (hopefully) working skills."""
+    if result.get("skills_known", True):
+        return False
+    saved = _load_last_scan(acct, "ind")
+    return bool(isinstance(saved, dict) and saved.get("skills_known"))
+
+
 def _ind_sentry_run():
     """Headless Industry pass for every opted-in account, one after another —
     the same full scan the browser runs, minus the browser: no relists param
     (measured from the account's own history), no SDE refresh, no _SCAN_SLOTS
     (only the SSE handler takes those; the sentry must not queue behind a
-    full browser). Each account's failure is isolated: one bad scan never
-    sinks the others'. Released in finally like _contract_job_run: the tick
-    holds _IND_SENTRY_LOCK until the whole pass is done."""
+    full browser). An account whose browser scan is in flight or whose
+    tradeability fill is still running is skipped this round — the next
+    interval retries. Each account's failure is isolated: one bad scan never
+    sinks the others'. Released in finally like _contract_job_run: the
+    spawner holds _IND_SENTRY_LOCK until the whole pass is done."""
     try:
         for acct in _ind_sentry_accounts():
             try:
+                if not acct.characters:
+                    continue          # nothing to scan against (logged out?)
+                if getattr(acct, "account_id", None) in _IND_BROWSER_SCANNING:
+                    continue          # the browser is mid-scan on this account
+                job = _ind_fill_job(acct)
+                if job is not None and job.status == "running":
+                    continue          # a tradeability fill is still running
                 result = do_ind_scan(_ind_sentry_q(acct), emit=None, acct=acct)
+                if _ind_skills_regression(acct, result):
+                    continue          # keep the last good scan on disk
                 _start_ind_fill(acct, result)
             except Exception:   # noqa: BLE001
                 traceback.print_exc()
     finally:
         _IND_SENTRY_LOCK.release()
+
+
+def _ind_sentry_spawn():
+    """Start the headless Industry pass when its lock is free — called by the
+    contract job thread after a successful sentry-triggered scan, once
+    _CONTRACT_LOCK is already released (no nesting, no inversion). Non-
+    blocking like the old tick: when a browser pass holds the lock, Industry
+    waits for the next interval instead of queueing. Returns whether the pass
+    started; a Thread.start failure hands the lock back and is swallowed."""
+    if not _IND_SENTRY_LOCK.acquire(blocking=False):
+        return False
+    try:
+        threading.Thread(target=_ind_sentry_run, daemon=True,
+                         name="ind-sentry").start()
+    except Exception:   # noqa: BLE001
+        _IND_SENTRY_LOCK.release()
+        traceback.print_exc()
+        return False
+    return True
 
 
 def _sentry_tick():
@@ -7329,10 +7388,11 @@ def _sentry_tick():
     due and the lock is free, start one. Returns True when a scan was started.
     A due tick that finds the lock busy (a manual scan running) skips and
     pushes the deadline a full interval out rather than fight for it.
-    Industry rides the same deadline: after the contract scan starts, a
-    headless Industry pass starts too when _IND_SENTRY_LOCK is free — when a
-    browser scan holds it, Industry is skipped this round only (the contract
-    scan already started and the deadline already moved).
+    Industry rides the same deadline but not this code: a successful
+    sentry-triggered contract scan spawns the headless Industry pass when the
+    job finishes (see _contract_job_run / _ind_sentry_spawn), so Industry
+    prices against the contract data the scan just refreshed — and a tick
+    that skips because the contract lock is busy defers Industry too.
     The whole read-decide-write sequence runs under _SENTRY_LOCK, so a
     settings change landing mid-tick cannot be overwritten: _sentry_reschedule
     takes the same lock, so it either runs before the tick (which then sees
@@ -7352,13 +7412,6 @@ def _sentry_tick():
             _SENTRY_NEXT_TS = now + hours * 3600
             return False
         _contract_scan_start("sentry")
-        # Industry rides the same deadline: start a headless pass when its
-        # lock is free; when a browser scan holds it, skip Industry this
-        # round only — the contract scan already started and the deadline
-        # below already moves, so there is nothing left to defer.
-        if _IND_SENTRY_LOCK.acquire(blocking=False):
-            threading.Thread(target=_ind_sentry_run, daemon=True,
-                             name="ind-sentry").start()
         _SENTRY_NEXT_TS = now + hours * 3600
         return True
 
@@ -7918,6 +7971,17 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": "Server busy — too many scans in progress. "
                              "Try again in a moment."}, 503)
             return
+        # Mark this account's browser Industry scan in flight so the headless
+        # sentry skips it this round; discarded in finally. Unauthenticated
+        # requests are not marked (their scans fail the login check anyway).
+        ind_scanning = False
+        ind_key = None
+        if tag == "ind":
+            acct = current_account()
+            if acct is not None:
+                ind_key = getattr(acct, "account_id", None)
+                _IND_BROWSER_SCANNING.add(ind_key)
+                ind_scanning = True
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -7929,9 +7993,12 @@ class Handler(BaseHTTPRequestHandler):
                 result = scan_fn(q, emit=emit)
                 # A full Industry scan hands off to the background tradeability
                 # fill BEFORE the result streams out, so the page's first
-                # fill-status poll already finds the job. The job saves the scan.
+                # fill-status poll already finds the job. The job saves the scan
+                # — unless the scan lost skill knowledge the saved scan had, in
+                # which case that save would clobber the last good blob.
                 if tag == "ind" and not result.get("favorites_only") and not result.get("owned_only"):
-                    _start_ind_fill(current_account(), result)
+                    if not _ind_skills_regression(current_account(), result):
+                        _start_ind_fill(current_account(), result)
                 emit({"type": "result", **result})
                 if tag == "lp":
                     _save_last_scan(current_account(), "lp", result)
@@ -7942,6 +8009,8 @@ class Handler(BaseHTTPRequestHandler):
                 traceback.print_exc(file=sys.stderr)
                 emit({"type": "error", "error": f"{type(e).__name__}: {e}"})
         finally:
+            if ind_scanning:
+                _IND_BROWSER_SCANNING.discard(ind_key)
             _SCAN_SLOTS.release()
 
     def _handle_arb_scan(self, q):

@@ -26,7 +26,14 @@ _CHAR_JS = (_ROOT / "static" / "js" / "char.js").read_text(encoding="utf-8")
 
 
 def _extract(name, src):
-    """Brace-match `function <name>(...) { ... }` out of the given source."""
+    """Brace-match `function <name>(...) { ... }` out of the given source.
+
+    Naive count, so a brace inside a string or comment of the extracted
+    function would skew the match. The functions under test keep their
+    braces balanced, and a skew fails loudly (bad JS under node, or a
+    missing assertion target) rather than passing silently — keep that
+    invariant if you edit the JS.
+    """
     header = "function " + name + "("
     start = src.find(header)
     assert start != -1, "could not find " + header + " in the source"

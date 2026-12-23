@@ -237,6 +237,15 @@ function renderCraft(){
 }
 
 async function loadOpportunities(){
+  // Boot race: this can run before checkAuth's char-data refresh resolves
+  // (the tab restores while the bundle is still in flight), and the wallet
+  // below comes from that bundle. refreshCharData dedupes onto the running
+  // fetch, so wait for it rather than render the craft list with "wallet
+  // unknown" and never revisit it.
+  if(typeof AUTH!=="undefined" && AUTH.loggedIn && !AUTH.data
+     && typeof refreshCharData==="function"){
+    try{ await refreshCharData(); }catch(_){ }   // no char data → render without the wallet
+  }
   const p=new URLSearchParams({window_days:ctWindow()});
   const w=(typeof indWallet==="function")?indWallet():null;
   if(w!=null) p.set("wallet", w);
@@ -252,6 +261,17 @@ async function loadOpportunities(){
     return;
   }
   renderCraft();
+}
+
+// The craft list's affordability check runs on the wallet in char data.
+// Re-pull when the figure the rendered list was built with no longer matches
+// the current one and the tab is on screen: a wallet-less first render that
+// char data later corrects, or an SSE push / periodic refresh changing the
+// wallet. The fast boot path is covered by loadOpportunities' own wait above.
+function contractsOnCharData(){
+  if(ACTIVE_TAB!=="contracts"||!CT.opp||CT.opp.state!=="ok") return;
+  const w=(typeof indWallet==="function")?indWallet():null;
+  if(w!==((CT.opp.wallet!=null)?CT.opp.wallet:null)) loadOpportunities();
 }
 
 // ── Evidence table: what Jita contracts are paying ─────────────────────────

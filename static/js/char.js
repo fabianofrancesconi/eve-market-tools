@@ -372,6 +372,9 @@ async function _doRefreshCharData(force){
      && typeof loadStats==="function") loadStats();
   // Mining's Selling advice reads your live orders and skills from this bundle.
   if(typeof mineOnCharData==="function") mineOnCharData();
+  // …and Contracts — the craft list is filtered by your wallet; it
+  // self-gates on the tab being on screen and the figure having changed.
+  if(typeof contractsOnCharData==="function") contractsOnCharData();
   // …and Research — a job may have finished or a new one started.
   if(ACTIVE_TAB==="ind" && typeof IND!=="undefined" && IND.mode==="research"
      && typeof loadResearch==="function") loadResearch();

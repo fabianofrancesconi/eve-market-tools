@@ -492,8 +492,8 @@ class TestSentry:
         js = (_ROOT / "static" / "js" / "contracts.js").read_text(encoding="utf-8")
         assert "ctSentryNote" in js
         assert "auto-scan off" in js
-        assert "paused — arm it in Settings" in js       # disarmed state
-        assert "armed — clock starts on the next tick" in js  # defensive fallback
+        assert "paused: arm it in Settings" in js        # disarmed state
+        assert "armed: clock starts on the next tick" in js  # defensive fallback
         assert "next at ${sentryNextAt(s.next_scan)} (in ${fmtUntil(s.next_scan)})" in js
 
 

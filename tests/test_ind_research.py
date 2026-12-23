@@ -364,7 +364,7 @@ assert.ok(lab.includes("2d left"));
 assert.ok(lab.includes("1 skill missing"));            // ME still blocked
 assert.ok(!pop(1).includes("In the lab"));             // other blueprints unaffected
 RESEARCH.data.active[0].status = "ready";
-assert.ok(pop(0).includes("Ready — deliver to apply"));
+assert.ok(pop(0).includes("Ready: deliver to apply"));
 delete RESEARCH.data.active;
 assert.ok(_researchBlockedNote(RESEARCH.data).replace(/<[^>]+>/g, "").replace(/\\s+/g, " ").includes("1 blueprint Alt can't research yet"));
 assert.equal(_researchBlockedNote({blueprints:[ok]}), "");

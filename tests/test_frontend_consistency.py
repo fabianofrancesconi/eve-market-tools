@@ -1,6 +1,6 @@
 """Consistency batch for the static/ frontend (2026-12 review findings).
 
-Six convergence items, each guarded here:
+Seven convergence items, each guarded here:
 
 1. Token plumbing — ``var(--text)`` never existed (the fg token is ``--fg``),
    ``--c8a040`` was a typo for ``--gold``, ``--orange``/``--amber`` fallbacks
@@ -17,6 +17,9 @@ Six convergence items, each guarded here:
    ind.js error alerts became toasts, the delete confirm names "your stats",
    and ellipses attach without a preceding comma-space.
 6. (covered by the guards above — convention comments ship with the code)
+7. Em-dash hygiene — user-facing copy never uses ``—`` as a connector;
+   prose dashes are colon/comma/semicolon/period, and the only em dashes
+   left in strings are null/unknown placeholders (allowlisted below).
 """
 import json
 import re
@@ -216,3 +219,134 @@ def test_delete_confirm_names_the_stats():
 def test_ellipses_attach_without_comma_space():
     assert '", …"' not in _COMBAT
     assert '", …"' not in _LP
+
+
+# ── 6. Em-dash hygiene ──────────────────────────────────────────────────────
+
+_DASH = "\u2014"
+
+# Placeholders where the dash IS the value (a null/unknown marker), not prose
+# punctuation. Everything else inside a string literal is a connector and must
+# be colon/comma/semicolon/period. A new em dash in copy needs a ruling first:
+# fix the punctuation, or add the line here with a comment saying why.
+_JS_DASH_KEEPERS = {
+    "ind.js": {127, 130, 4577},   # "— = no contract sale seen yet" tips
+    "mining_sites.js": {433},     # "${v.grade} —" null grade cell
+}
+
+
+def _classify_js_line(line, state):
+    """Walk one JS line tracking string/comment state; return [(col, kind)].
+
+    kind is "str" for a dash inside a string literal, "comment" inside //
+    or /* */. state carries the in_block flag across lines. Line-based and
+    deliberately simple: it mirrors the triage classifier the sweep used.
+    """
+    res = []
+    i, n = 0, len(line)
+    quote = None
+    in_block = state.get("in_block", False)
+    while i < n:
+        c = line[i]
+        if in_block:
+            if c == "*" and i + 1 < n and line[i + 1] == "/":
+                in_block = False
+                i += 2
+                continue
+            if c == _DASH:
+                res.append((i, "comment"))
+            i += 1
+            continue
+        if quote:
+            if c == "\\":
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+            elif c == _DASH:
+                res.append((i, "str"))
+            i += 1
+            continue
+        if c == "/" and i + 1 < n:
+            nxt = line[i + 1]
+            if nxt == "/":
+                for j, ch in enumerate(line[i + 2:]):
+                    if ch == _DASH:
+                        res.append((i + 2 + j, "comment"))
+                break
+            if nxt == "*":
+                in_block = True
+                i += 2
+                continue
+        if c in ("'", '"', "`"):
+            quote = c
+        i += 1
+    state["in_block"] = in_block
+    return res
+
+
+def _is_placeholder(line, col):
+    """True when the dash at col is a null/unknown placeholder, not prose."""
+    q = None
+    for i in range(col - 1, -1, -1):
+        if line[i] in ("'", '"', "`"):
+            q = line[i]
+            break
+    if q:
+        close = None
+        i = col + 1
+        while i < len(line):
+            if line[i] == "\\":
+                i += 2
+                continue
+            if line[i] == q:
+                close = i
+                break
+            i += 1
+        if close is not None:
+            content = line[col + 1:close]
+            if content.strip() in ("", _DASH):
+                return True
+            if len(content.strip()) <= 2 and _DASH in content:
+                return True
+    # HTML null cell: >—<
+    before = line[max(0, col - 3):col]
+    after = line[col + 1:col + 4]
+    return bool(before.rstrip().endswith(">") and after.lstrip().startswith("<"))
+
+
+def _js_prose_dash_lines(text):
+    """Line numbers whose em dashes sit in string literals as prose."""
+    state = {"in_block": False}
+    prose = set()
+    for lineno, line in enumerate(text.splitlines(), 1):
+        for col, kind in _classify_js_line(line, state):
+            if kind == "str" and not _is_placeholder(line, col):
+                prose.add(lineno)
+    return prose
+
+
+def test_no_prose_em_dashes_in_js():
+    for path in sorted((_ROOT / "static" / "js").glob("*.js")):
+        prose = _js_prose_dash_lines(path.read_text(encoding="utf-8"))
+        allowed = _JS_DASH_KEEPERS.get(path.name, set())
+        assert prose <= allowed, (path.name, sorted(prose - allowed))
+
+
+def test_no_prose_em_dashes_in_index_html():
+    # index.html has no allowlist: every dash there was a connector.
+    prose = set()
+    for lineno, line in enumerate(_INDEX.splitlines(), 1):
+        if _DASH not in line or line.lstrip().startswith("<!--"):
+            continue
+        for m in re.finditer(re.escape(_DASH), line):
+            if not _is_placeholder(line, m.start()):
+                prose.add(lineno)
+    assert not prose, sorted(prose)
+
+
+def test_no_em_dash_in_css_content_strings():
+    # style.css dashes are dev-facing comments; the only user-facing CSS
+    # surface is content:, which must stay dash-free.
+    for m in re.finditer(r"content:\s*([^;}]+)", _CSS):
+        assert _DASH not in m.group(1), m.group(0)

@@ -410,7 +410,7 @@ class TestInlineDecider:
         assert "_listedRead(b)" in _sim_fn("_updateBuildDecider")
         assert "_listedRead(b)" in _sim_fn("_tileActionFlag")
         v = _sim_fn("_callVerdict")
-        assert "Dump — buy orders pay nearly your price" in v
+        assert "Dump: buy orders pay nearly your price" in v
         assert "Re-price to move it" in v
         # Only the two act-now verdicts expose an `action`; every hold leaves it
         # null so a caller can cheaply ask "does this need me?". Behaviour is
@@ -436,8 +436,8 @@ class TestInlineDecider:
         assert "(cpu+bfee*curPrice)/(1-stax-bfee)" in ev.replace(" ", "")
         assert "!out.belowBE" in ev
         v = _sim_fn("_callVerdict")
-        assert "Hold — re-pricing won't pay" in v
-        assert "Hold — undercutting would sell at a loss" in v
+        assert "Hold: re-pricing won't pay" in v
+        assert "Hold: undercutting would sell at a loss" in v
         # The shared Listed read feeds the fee-aware gate in.
         assert "_repricePaysOff(" in _sim_fn("_listedRead")
 

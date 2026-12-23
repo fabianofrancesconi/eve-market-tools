@@ -236,7 +236,7 @@ def test_guide_weaves_in_per_site_data(walk):
     # loot summary, and estimated value — not just the generic per-type text.
     for key, val in walk["reps"].items():
         html = val["html"]
-        assert "This site — mechanics" in html, key
+        assert "This site: mechanics" in html, key
         assert "This site drops:" in html, key
 
 

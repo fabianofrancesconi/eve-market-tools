@@ -27,7 +27,9 @@ _CHAR_JS = (_ROOT / "static" / "js" / "char.js").read_text(encoding="utf-8")
 
 def _extract(name, src):
     """Brace-match `function <name>(...) { ... }` out of the given source."""
-    start = src.index("function " + name + "(")
+    header = "function " + name + "("
+    start = src.find(header)
+    assert start != -1, "could not find " + header + " in the source"
     depth, i = 0, src.index("{", start)
     while i < len(src):
         if src[i] == "{":
@@ -126,3 +128,27 @@ class TestHookWiring:
         body = _extract("contractsOnCharData", _CONTRACTS_JS)
         assert 'ACTIVE_TAB!=="contracts"' in body
         assert "CT.opp.state!==\"ok\"" in body
+
+
+class TestExtractHelper:
+    def test_returns_the_whole_function_including_nested_blocks(self):
+        # The depth counter must survive nested if/for/try blocks and stop at
+        # the function's own closing brace — not an earlier one, not the next
+        # function's.
+        src = (
+            "function target(a){\n"
+            "  if(a){ for(;;){ b(); } }\n"
+            "  try{ c(); }catch(e){ d(); }\n"
+            "  return a;\n"
+            "}\n"
+            "function other(){ return 0; }\n"
+        )
+        body = _extract("target", src)
+        assert body.startswith("function target(a){")
+        assert body.endswith("}")
+        assert "other" not in body
+        assert body.count("{") == body.count("}")
+
+    def test_missing_function_fails_loudly(self):
+        with pytest.raises(AssertionError):
+            _extract("nope", "function other(){ return 0; }")

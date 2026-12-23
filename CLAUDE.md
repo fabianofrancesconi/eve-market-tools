@@ -60,6 +60,10 @@ in the browser), all three below fire — installed in the personal skills dir
   `reference/<command>.md` when one fits.
 - **`humanizer`** — every piece of user-facing copy gets a pass (see above).
 
+A repo-level OpenCode plugin at `.opencode/plugins/skill-gate/` enforces this
+mechanically: its `context` hook restates the mandate in every agent-loop model
+call. If the skill list changes, update both this section and the plugin text.
+
 Impeccable is a skill-only copy: no edit hook, no engine auto-download. Set
 `IMPECCABLE_OFFLINE=1` (and `IMPECCABLE_NO_UPDATE_CHECK=1`) so nothing calls
 home — no telemetry, no report uploads, no engine fetch.

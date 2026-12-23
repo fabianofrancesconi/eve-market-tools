@@ -102,7 +102,7 @@ function renderResearch(){
   if(!t.in_progress && !t.completed && !(d.blueprints||[]).length){
     body.innerHTML=head+`<div class="sum-empty-note">${d.levels_known
       ? "No blueprint originals or research jobs found yet. Start an ME or TE research job in game and it'll show up here on the next sync."
-      : "Waiting for the first character sync — your blueprints and research jobs will appear here shortly."}</div>`;
+      : "Waiting for the first character sync: your blueprints and research jobs will appear here shortly."}</div>`;
     return;
   }
   const read=(label,val,cls,note)=>`<div class="sum-read">
@@ -131,9 +131,9 @@ function renderResearch(){
   _researchDrawChart();
 }
 
-// "13d 15h left · Dec 3" / "Ready — deliver to apply" / "Paused" for a lab job.
+// "13d 15h left · Dec 3" / "Ready: deliver to apply" / "Paused" for a lab job.
 function _resJobEta(j, now){
-  if(j.status==="ready") return `<span class="res-ready">Ready — deliver to apply</span>`;
+  if(j.status==="ready") return `<span class="res-ready">Ready: deliver to apply</span>`;
   if(j.status==="paused") return `<span class="res-dim">Paused</span>`;
   return `${_resDur(j.end?Math.max(0, j.end-now):null)} left <span class="res-dim">· ${_resDate(j.end)}</span>`;
 }
@@ -174,7 +174,7 @@ function _researchBlockedNote(d){
   if(!n) return "";
   const who=authEsc(d.character_name||"your Industry character");
   return `<div class="res-skill-note"><span class="res-warn">${n} blueprint${n===1?"":"s"}</span>
-    ${who} can't research yet — hover a name or bar for the missing skills</div>`;
+    ${who} can't research yet: hover a name or bar for the missing skills</div>`;
 }
 
 // Skill level pips: trained levels filled, the levels still to train outlined.

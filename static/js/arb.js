@@ -6,8 +6,8 @@ let ARB_RESIZING = false;
 
 const ARB_COLS = [
   {k:"name",           t:"Item",        w:240, tip:"Item to flip."},
-  {k:"sell_price",     t:"Ask",         w:120, tip:"Lowest sell order — what you pay to buy the item.", f:fmtISK},
-  {k:"buy_price",      t:"Bid",         w:120, tip:"Highest buy order — what you receive when you sell instantly.", f:fmtISK},
+  {k:"sell_price",     t:"Ask",         w:120, tip:"Lowest sell order: what you pay to buy the item.", f:fmtISK},
+  {k:"buy_price",      t:"Bid",         w:120, tip:"Highest buy order: what you receive when you sell instantly.", f:fmtISK},
   {k:"net_per_unit",   t:"Net/u",       w:105, tip:"Profit per unit after sales tax.", f:fmtISK, pn:true},
   {k:"margin_pct",     t:"Margin %",    w: 80, tip:"Net profit as % of ask price.", f:v=>v.toFixed(1)+"%", pn:true},
   {k:"flippable_qty",  t:"Qty",         w: 75, tip:"Units available (min of sell vol and buy vol).", f:fmtNum},
@@ -92,7 +92,7 @@ function renderArbStatus(){
   const mode=d.cross_station?`Cross-station ≤${d.max_jumps}J RT`:"Same-station";
   const stale = d.snap_expires && (Date.now()/1000) > d.snap_expires;
   const staleNote = stale
-    ? ` <span style="color:var(--yellow);font-size:12.5px">· order book expired — click ⟳ Refresh for latest prices</span>`
+    ? ` <span style="color:var(--yellow);font-size:12.5px">· order book expired: click ⟳ Refresh for latest prices</span>`
     : "";
   setStatus(
     `<span class="pill"><b>${d.region_name}</b></span>`
@@ -168,7 +168,7 @@ function scanArb(){
     es.close(); ARB.es=null;
     btn.disabled=false; btn.textContent="Scan";
     hideArbProgress();
-    setStatus("Connection error — server may have stopped.", true);
+    setStatus("Connection error: server may have stopped.", true);
   };
 }
 

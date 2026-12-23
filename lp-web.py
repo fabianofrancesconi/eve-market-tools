@@ -265,7 +265,7 @@ def _require_acct_id(acct):
     unpersistable account (never a normal request)."""
     aid = _acct_id(acct)
     if aid is None:
-        raise LPError("No account to save settings to — please log in again.")
+        raise LPError("No account to save settings to: please log in again.")
     return aid
 
 
@@ -961,7 +961,7 @@ def do_auth_login(q, *, browser_nonce, session_id=None):
     """Begin the PKCE handshake — returns the authorize URL to send the browser to."""
     client_id = _eve_client_id()
     if not client_id:
-        raise LPError("EVE login is not configured — set the EVE_CLIENT_ID environment variable on the server.")
+        raise LPError("EVE login is not configured: set the EVE_CLIENT_ID environment variable on the server.")
     _sweep_expired()
     verifier, challenge = sso_core.make_pkce()
     state = secrets.token_urlsafe(16)
@@ -1648,7 +1648,7 @@ def do_ind_builds_edit(q):
         if not b:
             return {"error": "unknown build"}
         if _is_dead(b):
-            return {"error": "Can't edit a closed build — resume tracking it first."}
+            return {"error": "Can't edit a closed build: resume tracking it first."}
         b["runs"] = runs
         # A stale write-off count would no longer match the new produced total;
         # drop the abandon so the user re-confirms it against the corrected batch.
@@ -1695,7 +1695,7 @@ def do_ind_builds_archive(q):
             if b.get("done_at") is None:
                 return {"error": "Can't archive a build that isn't finished yet."}
             if held > 0 and not b.get("abandoned"):
-                return {"error": f"{held} unsold — sell them, write them off, or "
+                return {"error": f"{held} unsold: sell them, write them off, or "
                                  "stop tracking this build instead of archiving."}
             # Physical sell-out (held from the real-time order-diff) can lead the
             # WALLET feed by hours: the units are gone but the money hasn't landed.
@@ -1708,7 +1708,7 @@ def do_ind_builds_archive(q):
             if not b.get("abandoned") and sold_paid < sold_ct:
                 pending = sold_ct - sold_paid
                 return {"error": f"{pending} unit(s) just sold but the wallet "
-                                 "feed hasn't confirmed the ISK yet — the sale is "
+                                 "feed hasn't confirmed the ISK yet: the sale is "
                                  "still settling. Try again in a few minutes."}
             b["archived"] = True
             b["frozen"] = _freeze_from_record(b, rec)  # lock realized history
@@ -5408,7 +5408,7 @@ def do_scan(q, emit=None):
         pct = 15 + round(done / max(total, 1) * 60)
         _emit({"type": "progress", "pct": pct,
                "msg": f"Fetching {station_name} prices…",
-               "sub": f"batch {batch} of {batches} — {done:,} of {total:,} types priced"})
+               "sub": f"batch {batch} of {batches}: {done:,} of {total:,} types priced"})
 
     prices = fetch_prices(type_ids, SESSION, station_id=station_id,
                           progress_cb=price_progress)
@@ -5906,7 +5906,7 @@ def do_arb_scan(q, emit=None):
             pages = kw.get("pages", 1)
             pct = max(2, min(8, round(2 + kw["page"] / pages * 6)))
             _emit({"type": "progress", "pct": pct,
-                   "msg": f"Fetching type list — page {kw['page']} of {pages}",
+                   "msg": f"Fetching type list: page {kw['page']} of {pages}",
                    "sub": f"{kw['count']:,} types found"})
 
     all_types = arb_core.fetch_region_types(region, SESSION, CACHE_DIR,
@@ -5916,7 +5916,7 @@ def do_arb_scan(q, emit=None):
     def fuzzwork_progress(stage, **kw):
         pct = 8 + round(kw["chunk"] / kw["total"] * 52)
         _emit({"type": "progress", "pct": pct,
-               "msg": f"Price aggregates — batch {kw['chunk']} of {kw['total']}",
+               "msg": f"Price aggregates: batch {kw['chunk']} of {kw['total']}",
                "sub": f"{kw['types_done']:,} of {len(all_types):,} types priced"})
 
     _emit({"type": "progress", "pct": 8,
@@ -5927,14 +5927,14 @@ def do_arb_scan(q, emit=None):
 
     # Phase 3 — per-candidate orders from ESI
     _emit({"type": "progress", "pct": 60,
-           "msg": f"Found {len(candidates)} candidate types — fetching orders…", "sub": ""})
+           "msg": f"Found {len(candidates)} candidate types: fetching orders…", "sub": ""})
     all_orders = []
     for i, type_id in enumerate(candidates):
         all_orders.extend(arb_core.fetch_type_orders(region, type_id, SESSION))
         if i % 10 == 0 or i == len(candidates) - 1:
             pct = 60 + round((i + 1) / max(len(candidates), 1) * 25)
             _emit({"type": "progress", "pct": pct,
-                   "msg": f"Fetching orders — {i + 1} of {len(candidates)} types",
+                   "msg": f"Fetching orders: {i + 1} of {len(candidates)} types",
                    "sub": f"{len(all_orders):,} orders collected"})
 
     _emit({"type": "progress", "pct": 85,
@@ -5954,7 +5954,7 @@ def do_arb_scan(q, emit=None):
                     f"{len(results) - ARB_ENRICH_CAP:,} lower-ranked spreads not resolved)"
                     if capped else "")
         _emit({"type": "progress", "pct": 87,
-               "msg": f"Found {len(results):,} cross-station spreads — resolving stations…",
+               "msg": f"Found {len(results):,} cross-station spreads: resolving stations…",
                "sub": f"Filtering to Jita legs ≤{max_jumps} jumps round-trip{cap_note}"})
         enriched = arb_core.enrich_locations(
             results[:ARB_ENRICH_CAP], round_trip=True, route_flag=route_flag,
@@ -5962,7 +5962,7 @@ def do_arb_scan(q, emit=None):
         )
         from_jita = arb_core.filter_from_jita(enriched, max_jumps)
         _emit({"type": "progress", "pct": 92,
-               "msg": f"{len(from_jita)} deals within {max_jumps} jumps of Jita — checking security…",
+               "msg": f"{len(from_jita)} deals within {max_jumps} jumps of Jita: checking security…",
                "sub": ""})
         shown = []
         for r in from_jita:
@@ -5974,7 +5974,7 @@ def do_arb_scan(q, emit=None):
     else:
         # Same-station: just take the top 40 by ISK opportunity
         _emit({"type": "progress", "pct": 87,
-               "msg": f"Found {len(results):,} same-station spreads — resolving stations…",
+               "msg": f"Found {len(results):,} same-station spreads: resolving stations…",
                "sub": "Looking up station names and security status"})
         shown = arb_core.build_shown(
             results, 40, False, avoid_lowsec, False, route_flag,
@@ -6257,7 +6257,7 @@ def do_ind_scan(q, emit=None, acct=None):
             if extra_fav:
                 candidates += ind_core.candidates_for_blueprints(conn, extra_fav)
         _emit({"type": "progress", "pct": 18,
-               "msg": f"{len(candidates):,} manufacturable items — loading recipes…", "sub": ""})
+               "msg": f"{len(candidates):,} manufacturable items: loading recipes…", "sub": ""})
         bps = ind_core.assemble_blueprints(conn, candidates)
         ind_core.assemble_invention(conn, bps)
 
@@ -8009,7 +8009,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_sse_scan(self, q, scan_fn, tag):
         if not _SCAN_SLOTS.acquire(blocking=False):
-            self._send_json({"error": "Server busy — too many scans in progress. "
+            self._send_json({"error": "Server busy: too many scans in progress. "
                              "Try again in a moment."}, 503)
             return
         # Mark this account's browser Industry scan in flight so the headless
@@ -8069,7 +8069,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": "Not logged in."}, 401)
             return
         if not _STREAM_SLOTS.acquire(blocking=False):
-            self._send_json({"error": "Too many open streams — try again shortly."}, 503)
+            self._send_json({"error": "Too many open streams: try again shortly."}, 503)
             return
         key = id(acct)
         try:

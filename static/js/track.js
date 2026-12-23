@@ -207,14 +207,14 @@ function renderLiveControls(){
   if(st){
     if(viewingLive && active) st.textContent=`● Live${TRACK.online===false?" (waiting for pilot to come online…)":""}`;
     else if(viewingLive && paused) st.textContent=TRACK.pauseReason==="auto"
-      ? "⏸ Auto-paused — pilot offline. Resumes automatically when you're back in game."
+      ? "⏸ Auto-paused: pilot offline. Resumes automatically when you're back in game."
       : "⏸ Paused.";
     else st.textContent="";
     st.className="track-status"+((viewingLive&&active)?" track-live":"");
   }
   const err=$("#track-error");
   const msg=TRACK.error || (!TRACK.scopeOk && !stopped
-    ? "Location access not granted yet — log out and back in to authorise the new permission."
+    ? "Location access not granted yet: log out and back in to authorise the new permission."
     : null);
   if(err){ err.classList.toggle("hidden", !msg); if(msg) err.textContent=msg; }
   // Hide the whole live card unless the live session is on screen or there's an
@@ -365,7 +365,7 @@ function renderTrail(){
       <td class="${band?'sec-'+band:''}">${fmtSec(r.security)}</td>
       <td>${fmtClock(r.entered_at)}</td>
       <td>${fmtDwell(x.dwell)}${here?" · now":""}</td>
-      <td class="track-cargo num"><input type="text" inputmode="numeric" placeholder="—" class="${cargoCls}" data-at="${r.entered_at}" value="${cargoVal}"><button class="track-cargo-fetch" type="button" data-at="${r.entered_at}" title="Fetch this ship's cargo from ESI and value it at Jita best buy-order prices — the actual estimated ISK you'd get dumping to buy orders now (lower than EVE's smoothed 'estimated price'). Assets are cached ~1h.">⟳</button>${delta}${scanAt}</td>
+      <td class="track-cargo num"><input type="text" inputmode="numeric" placeholder="—" class="${cargoCls}" data-at="${r.entered_at}" value="${cargoVal}"><button class="track-cargo-fetch" type="button" data-at="${r.entered_at}" title="Fetch this ship's cargo from ESI and value it at Jita best buy-order prices: the actual estimated ISK you'd get dumping to buy orders now (lower than EVE's smoothed 'estimated price'). Assets are cached ~1h.">⟳</button>${delta}${scanAt}</td>
       <td class="track-note">${noteBtnHtml(r)}</td>
       <td class="track-hide"><button class="track-hide-btn" type="button" data-at="${r.entered_at}" title="Hide this system from the journal">✕</button></td>
     </tr>`;
@@ -611,7 +611,7 @@ function openNoteModal(enteredAt){
   const row=TRACK.trail.find(r=>Math.abs(r.entered_at-enteredAt)<1e-6);
   if(!row) return;
   const modal=$("#trackNoteModal");
-  $("#track-note-title").textContent=`Note — ${row.system_name}`;
+  $("#track-note-title").textContent=`Note: ${row.system_name}`;
   const ta=$("#track-note-text");
   ta.value=row.note||"";
   ta.dataset.at=enteredAt;

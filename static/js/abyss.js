@@ -25,13 +25,13 @@ function abyMissileTag(type){
 
 // ── EWAR module chips ────────────────────────────────────────────────────────
 const ABY_EWAR = {
-  web:   {label:"Stasis Web",      tip:"Stasis Webifier — slows you, kills your kite"},
-  scram: {label:"Warp Scram",      tip:"Warp Scrambler — stops you warping out / shuts off your MWD"},
-  neut:  {label:"Energy Neut",     tip:"Energy Neutralizer — drains your capacitor"},
-  damp:  {label:"Sensor Damp",     tip:"Sensor Dampener — cuts your lock range / scan resolution"},
-  paint: {label:"Target Paint",    tip:"Target Painter — bloats your signature, so you take more damage"},
-  td:    {label:"Tracking Disrupt",tip:"Tracking / Guidance Disruptor — wrecks your weapon application"},
-  rr:    {label:"Remote Reps",     tip:"Remote repair — heals the rest of the room"},
+  web:   {label:"Stasis Web",      tip:"Stasis Webifier: slows you, kills your kite"},
+  scram: {label:"Warp Scram",      tip:"Warp Scrambler: stops you warping out / shuts off your MWD"},
+  neut:  {label:"Energy Neut",     tip:"Energy Neutralizer: drains your capacitor"},
+  damp:  {label:"Sensor Damp",     tip:"Sensor Dampener: cuts your lock range / scan resolution"},
+  paint: {label:"Target Paint",    tip:"Target Painter: bloats your signature, so you take more damage"},
+  td:    {label:"Tracking Disrupt",tip:"Tracking / Guidance Disruptor: wrecks your weapon application"},
+  rr:    {label:"Remote Reps",     tip:"Remote repair: heals the rest of the room"},
 };
 
 // ── Priority ribbons ─────────────────────────────────────────────────────────
@@ -74,16 +74,16 @@ const ABY_TIERS = [
 const ABY_WEATHER = [
   {key:"dark",       name:"Dark",       color:"#8a7fd0",
    bonus:"+50% Maximum Velocity", penalty:"− Turret Optimal & Falloff", exploit:null,
-   note:"No resistance hole — needs raw DPS. Missiles ignore the range penalty. Sansha rooms are hardest here."},
+   note:"No resistance hole: needs raw DPS. Missiles ignore the range penalty. Sansha rooms are hardest here."},
   {key:"electrical", name:"Electrical", color:"#4fc3f7",
    bonus:"−50% Capacitor Recharge Time", penalty:"− EM Resistance", exploit:"em",
-   note:"Widely considered the easiest weather — big cap boon."},
+   note:"Widely considered the easiest weather: big cap boon."},
   {key:"exotic",     name:"Exotic",     color:"#66bb6a",
    bonus:"+50% Scan Resolution", penalty:"− Kinetic Resistance", exploit:"kin",
    note:"Faster locks; kinetic damage is opened up."},
   {key:"firestorm",  name:"Firestorm",  color:"#ff7043",
    bonus:"+50% Armor HP", penalty:"− Thermal Resistance", exploit:"therm",
-   note:"Generally the hardest — the armor buff also fattens the many armor-tanked rats. Favors armor ships."},
+   note:"Generally the hardest: the armor buff also fattens the many armor-tanked rats. Favors armor ships."},
   {key:"gamma",      name:"Gamma",      color:"#c8a040",
    bonus:"+50% Shield HP", penalty:"− Explosive Resistance", exploit:"exp",
    note:"Favors shield ships; explosive damage is opened up."},
@@ -96,45 +96,45 @@ const ABY_FACTIONS = [
     prob:[25,23,21,20,20,20,20],
     spot:"Rust-red, angular hulls named Damavik, Kikimora, Vedmak, Drekavac, Leshak. Their beams glow brighter the longer they keep firing on you.",
     deals:["therm","exp"], weak:"exp",
-    strategy:"Deal Explosive (Thermal second). Disintegrators have no falloff — kite past ~22 km to switch them off and reset their ramping damage; orbit close on slow Leshaks. Kill remote-rep support first.",
+    strategy:"Deal Explosive (Thermal second). Disintegrators have no falloff: kite past ~22 km to switch them off and reset their ramping damage; orbit close on slow Leshaks. Kill remote-rep support first.",
     note:"EWAR is set by the ship's prefix: Tangling=web · Anchoring=scram · Starving=neut · Renewing=remote-rep · Blinding=damp · Ghosting=tracking-disrupt · Harrowing/Shining=painter.",
     enemies:[
       {name:"Damavik", cls:"Frigate", deals:["therm","exp"], weak:"exp", ewar:["web","scram","neut","td"], priority:"tackle",
        tip:"Fast EWAR frigate. Clear Tangling (web) & Anchoring (scram) variants first so you keep range control."},
       {name:"Kikimora", cls:"Destroyer", deals:["therm","exp"], weak:"exp", ewar:[], priority:"normal",
-       tip:"Spawns in numbers at range. Watch the stacked ramping DPS — kite out to reset it."},
+       tip:"Spawns in numbers at range. Watch the stacked ramping DPS: kite out to reset it."},
       {name:"Vedmak", cls:"Cruiser", deals:["therm","exp"], weak:"exp", ewar:["neut"], priority:"normal",
        tip:"Main sustained DPS. Keep it beyond ~22 km to reset its ramp, or alpha it before it spools up."},
       {name:"Drekavac", cls:"Battlecruiser", deals:["therm","exp"], weak:"exp", ewar:[], priority:"normal",
-       tip:"A heavier Vedmak that ramps hard. Spawns pre-damaged — focus it down quickly."},
+       tip:"A heavier Vedmak that ramps hard. Spawns pre-damaged: focus it down quickly."},
       {name:"Leshak", cls:"Battleship", deals:["therm","exp"], weak:"exp", ewar:["neut"], priority:"normal",
        tip:"Enormous ramped damage but poor tracking. Orbit close/fast, or kite past ~22 km to reset. Thin HP buffer once you apply."},
       {name:"Rodiva", cls:"Logistics", deals:[], weak:"exp", ewar:["rr"], priority:"high",
-       tip:"Remote-repair logi. KILL FIRST — its reps spool up to T2-logi strength and will out-heal your DPS."},
+       tip:"Remote-repair logi. KILL FIRST: its reps spool up to T2-logi strength and will out-heal your DPS."},
     ],
   },
   {
     key:"roguedrones", name:"Rogue Drones", glyph:"⬡", color:"#4caf76",
     prob:[38,32,28,25,25,26,26],
-    spot:"Insectoid drone hulls — 'Tessella' frigates, the '…grip' battlecruisers, and the huge Abyssal Overmind. Often a Deviant Automata Suppressor structure floating nearby.",
+    spot:"Insectoid drone hulls: 'Tessella' frigates, the '…grip' battlecruisers, and the huge Abyssal Overmind. Often a Deviant Automata Suppressor structure floating nearby.",
     deals:["therm","kin"], weak:"em",
     strategy:"Deal EM (Thermal second). Kill the remote-rep weaver drones first. You can lure pirate drones into a Deviant Automata Suppressor structure to help kill them.",
     note:"The 'Grip' battlecruisers are named for the damage they deal: Sparkgrip=EM · Strikegrip=Kinetic · Embergrip=Thermal · Blastgrip=Explosive.",
     enemies:[
       {name:"Tessella (drone frigate)", cls:"Frigate", deals:["therm","kin"], weak:"em", ewar:[], priority:"normal",
-       tip:"Basic drone frigate — low individual threat, just numerous."},
+       tip:"Basic drone frigate: low individual threat, just numerous."},
       {name:"Grip-line (Spark/Strike/Ember/Blast)", cls:"Battlecruiser", deals:["em","kin","therm","exp"], weak:"em", ewar:[], priority:"normal",
-       tip:"Named by the damage it deals — Sparkgrip=EM, Strikegrip=Kin, Embergrip=Therm, Blastgrip=Exp."},
+       tip:"Named by the damage it deals: Sparkgrip=EM, Strikegrip=Kin, Embergrip=Therm, Blastgrip=Exp."},
       {name:"Snarecaster", cls:"Drone", deals:[], weak:"em", ewar:["web"], priority:"tackle",
-       tip:"Webbing drone — clear early to keep your speed/kite."},
+       tip:"Webbing drone: clear early to keep your speed/kite."},
       {name:"Fogcaster", cls:"Drone", deals:[], weak:"em", ewar:["td"], priority:"tackle",
-       tip:"Tracking / missile disruption drone — trashes your application."},
+       tip:"Tracking / missile disruption drone: trashes your application."},
       {name:"Gazedimmer", cls:"Drone", deals:[], weak:"em", ewar:["damp"], priority:"normal",
-       tip:"Sensor-dampening drone — cuts your lock range."},
+       tip:"Sensor-dampening drone: cuts your lock range."},
       {name:"Fieldweaver / Plateweaver", cls:"Logistics", deals:[], weak:"em", ewar:["rr"], priority:"high",
        tip:"Shield (Field) / armor (Plate) remote-rep drones. KILL FIRST."},
       {name:"Abyssal Overmind", cls:"Battleship", deals:["therm","kin"], weak:"em", ewar:["web"], priority:"normal",
-       tip:"Rogue-drone battleship boss — railguns deal Therm+Kin; webs you at T5–T6."},
+       tip:"Rogue-drone battleship boss: railguns deal Therm+Kin; webs you at T5–T6."},
     ],
   },
   {
@@ -142,17 +142,17 @@ const ABY_FACTIONS = [
     prob:[1,6,9,11,12,13,13],
     spot:"Big black Jove-style ships named '…Tyrannos' (Karybdis, Scylla) and Ephialtes, with small Seeker drones. Heavily omni-tanked. Barely appear below T1.",
     deals:["em","therm","kin","exp"], weak:null,
-    strategy:"Omni damage incoming — apply your single strongest damage type. Drifters carry heavy (~50%) omni resists; Seekers are lightly tanked (~10%). The Karybdis boss kites away with poor tracking — chase it and orbit close.",
+    strategy:"Omni damage incoming: apply your single strongest damage type. Drifters carry heavy (~50%) omni resists; Seekers are lightly tanked (~10%). The Karybdis boss kites away with poor tracking: chase it and orbit close.",
     note:"Drifter role ships by suffix: Dissipator=neut · Entangler=web · Spearfisher=scram · Illuminator=painter · Obfuscator=damp · Confuser=tracking-disrupt.",
     enemies:[
       {name:"Seeker", cls:"Drone", deals:["em","therm","kin","exp"], weak:null, ewar:[], priority:"normal",
-       tip:"Only ~10% omni resist — quick kills with any damage type."},
+       tip:"Only ~10% omni resist: quick kills with any damage type."},
       {name:"Ephialtes (role variants)", cls:"Cruiser", deals:["em","therm","kin","exp"], weak:null, ewar:["neut","web","scram","paint","damp","td"], priority:"tackle",
        tip:"EWAR by suffix (see note). Clear the scram/web ones early."},
       {name:"Scylla Tyrannos", cls:"Cruiser", deals:["em","therm","kin","exp"], weak:null, ewar:["web","neut"], priority:"normal",
-       tip:"Drifter cruiser; web/neut variants — heavy omni resists, grind it."},
+       tip:"Drifter cruiser; web/neut variants: heavy omni resists, grind it."},
       {name:"Karybdis Tyrannos", cls:"Battleship", deals:["em","therm","kin","exp"], weak:null, ewar:[], priority:"normal",
-       tip:"BOSS — often the hardest room. Kites away ~300 m/s with poor tracking; run it down and orbit close."},
+       tip:"BOSS: often the hardest room. Kites away ~300 m/s with poor tracking; run it down and orbit close."},
     ],
   },
   {
@@ -160,15 +160,15 @@ const ABY_FACTIONS = [
     prob:[14,11,9,8,9,9,9],
     spot:"Every ship is prefixed 'Lucid …' (Aegis, Warden, Firewatcher, Preserver). Sleeper-drone look, omni damage.",
     deals:["em","therm","kin","exp"], weak:null,
-    strategy:"Omni damage — use your strongest type. Kill the Preserver logi first (it reps ~3× a normal logi). Clear web/neut support before the DPS ships.",
+    strategy:"Omni damage: use your strongest type. Kill the Preserver logi first (it reps ~3× a normal logi). Clear web/neut support before the DPS ships.",
     note:"'Lucid' prefix ships. Preserver = logistics; Warden = web; Firewatcher = neut.",
     enemies:[
       {name:"Lucid Aegis / Escort", cls:"Frigate", deals:["em","therm","kin","exp"], weak:null, ewar:[], priority:"normal",
-       tip:"Sleeper damage frigates — omni, low individual threat."},
+       tip:"Sleeper damage frigates: omni, low individual threat."},
       {name:"Lucid Warden", cls:"Cruiser", deals:["em","therm","kin","exp"], weak:null, ewar:["web"], priority:"tackle",
-       tip:"Webbing Sleeper — clear early."},
+       tip:"Webbing Sleeper: clear early."},
       {name:"Lucid Firewatcher", cls:"Frigate", deals:["em","therm","kin","exp"], weak:null, ewar:["neut"], priority:"high",
-       tip:"Neuting frigate — drains your cap; kill it before it caps out your tank."},
+       tip:"Neuting frigate: drains your cap; kill it before it caps out your tank."},
       {name:"Preserver", cls:"Logistics", deals:[], weak:null, ewar:["rr"], priority:"high",
        tip:"Reps ~3× a normal logi. KILL FIRST or nothing else dies."},
     ],
@@ -178,35 +178,35 @@ const ABY_FACTIONS = [
     prob:[6,5,5,5,4,4,4],
     spot:"Every ship is prefixed 'Devoted …' (Hunter, Trapper, Knight). Dark Sansha hulls, slow, long-range lasers. Rare overall.",
     deals:["em","therm"], weak:"em",
-    strategy:"Deal EM (Thermal second). Sansha are slow and fight at long range — control the distance. Kill the Devoted Knight first. Hardest room under Dark weather (their range isn't hurt by it).",
-    note:"'Devoted' prefix. The Devoted Knight is the exception to the EM weakness — it's weak to EM then Explosive, and strong vs Thermal/Kinetic.",
+    strategy:"Deal EM (Thermal second). Sansha are slow and fight at long range: control the distance. Kill the Devoted Knight first. Hardest room under Dark weather (their range isn't hurt by it).",
+    note:"'Devoted' prefix. The Devoted Knight is the exception to the EM weakness: it's weak to EM then Explosive, and strong vs Thermal/Kinetic.",
     enemies:[
       {name:"Devoted Hunter", cls:"Frigate", deals:["em","therm"], weak:"em", ewar:[], priority:"normal",
-       tip:"Slow, long-range frigate — easy once you're inside its game."},
+       tip:"Slow, long-range frigate: easy once you're inside its game."},
       {name:"Devoted Trapper", cls:"Frigate", deals:["em","therm"], weak:"em", ewar:["web","scram"], priority:"tackle",
-       tip:"Tackle frigate — clear early so you keep range control."},
+       tip:"Tackle frigate: clear early so you keep range control."},
       {name:"Devoted Knight", cls:"Cruiser", deals:["em","therm"], weak:"em", weak2:"exp", ewar:["web","neut"], priority:"high",
-       tip:"Strong web + neut + shield booster. KILL FIRST — it will cap out and web down a frigate. Weak to EM, then Explosive."},
+       tip:"Strong web + neut + shield booster. KILL FIRST: it will cap out and web down a frigate. Weak to EM, then Explosive."},
     ],
   },
   {
     key:"angel", name:"Angel Cartel", glyph:"⟁", color:"#f0c040",
     prob:[8,6,5,5,5,5,5],
-    spot:"Real Angel hulls — Dramiel, Cynabal, Ixion — plus 'Lucifer …' support ships. Very fast, red/brown hulls. Rare overall.",
+    spot:"Real Angel hulls, Dramiel, Cynabal, Ixion, plus 'Lucifer …' support ships. Very fast, red/brown hulls. Rare overall.",
     deals:["exp","em"], weak:"exp",
-    strategy:"Deal Explosive (Kinetic second). Angels are FAST and web you — brawl at close range, don't try to kite. Kill the neut (Fury) and logi (Burst) ships first; hit normal Cynabals before Elite ones.",
+    strategy:"Deal Explosive (Kinetic second). Angels are FAST and web you: brawl at close range, don't try to kite. Kill the neut (Fury) and logi (Burst) ships first; hit normal Cynabals before Elite ones.",
     note:"'Lucifer' prefix role ships plus real Angel hulls (Dramiel, Cynabal, Ixion).",
     enemies:[
       {name:"Dramiel", cls:"Frigate", deals:["exp","em"], weak:"exp", ewar:["web"], priority:"tackle",
-       tip:"Blisteringly fast tackle frigate — clear early."},
+       tip:"Blisteringly fast tackle frigate: clear early."},
       {name:"Lucifer Fury", cls:"Cruiser", deals:["exp","em"], weak:"exp", ewar:["neut"], priority:"high",
-       tip:"Neuting ship — drains your cap; kill before your tank/prop dies."},
+       tip:"Neuting ship: drains your cap; kill before your tank/prop dies."},
       {name:"Lucifer Burst", cls:"Logistics", deals:[], weak:"exp", ewar:["rr"], priority:"high",
        tip:"Remote-rep logi. KILL FIRST."},
       {name:"Cynabal", cls:"Cruiser", deals:["exp","em"], weak:"exp", ewar:["web"], priority:"normal",
-       tip:"Fast web cruiser — main DPS. Prioritize normal Cynabals over Elite variants."},
+       tip:"Fast web cruiser: main DPS. Prioritize normal Cynabals over Elite variants."},
       {name:"Ixion", cls:"Cruiser", deals:["exp","em"], weak:"exp", ewar:["paint","td"], priority:"normal",
-       tip:"Paints & tracking-disrupts you — annoying but low direct threat."},
+       tip:"Paints & tracking-disrupts you: annoying but low direct threat."},
     ],
   },
   {
@@ -214,19 +214,19 @@ const ABY_FACTIONS = [
     prob:[9,7,6,5,5,5,5],
     spot:"CONCORD hulls (Marshal, Enforcer, Pacifier) firing missiles, or EDENCOM (Thunderchild, Skybreaker, Stormbringer) firing blue arcing Vorton weapons. Rare overall.",
     deals:["therm","exp","em","kin"], weak:null,
-    strategy:"CONCORD hulls (Marshal/Enforcer/Pacifier): flat resists, Therm/Exp missiles — keep velocity/transversal high to spoil application. EDENCOM hulls (Thunderchild/Skybreaker/Stormbringer): weak to Thermal & EM, fire chaining EM/Kin Vorton arcs. Both bring heavy neuts.",
+    strategy:"CONCORD hulls (Marshal/Enforcer/Pacifier): flat resists, Therm/Exp missiles: keep velocity/transversal high to spoil application. EDENCOM hulls (Thunderchild/Skybreaker/Stormbringer): weak to Thermal & EM, fire chaining EM/Kin Vorton arcs. Both bring heavy neuts.",
     note:"Two sub-factions on one filament type. CONCORD = flat resists (use any type); EDENCOM = weak to Thermal, then EM.",
     enemies:[
       {name:"Pacifier (CONCORD)", cls:"Frigate", deals:["therm","exp"], weak:null, ewar:[], priority:"normal",
-       tip:"Missile frigate — keep moving to reduce its application."},
+       tip:"Missile frigate: keep moving to reduce its application."},
       {name:"Skybreaker (EDENCOM)", cls:"Frigate", deals:["em","kin"], weak:"therm", ewar:[], priority:"normal",
-       tip:"Vorton arc frigate — weak to Thermal/EM."},
+       tip:"Vorton arc frigate: weak to Thermal/EM."},
       {name:"Enforcer / Drainer (CONCORD)", cls:"Cruiser", deals:["therm","exp"], weak:null, ewar:["neut"], priority:"high",
-       tip:"Neuting cruiser — kill before it caps you out."},
+       tip:"Neuting cruiser: kill before it caps you out."},
       {name:"Stormbringer (EDENCOM)", cls:"Cruiser", deals:["em","kin"], weak:"therm", ewar:[], priority:"normal",
-       tip:"High-DPS Vorton cruiser — weak to Thermal/EM."},
+       tip:"High-DPS Vorton cruiser: weak to Thermal/EM."},
       {name:"Marshal (CONCORD)", cls:"Battleship", deals:["therm","exp"], weak:null, ewar:["web","paint"], priority:"normal",
-       tip:"~427 DPS of missiles — flat resists, so keep velocity high and grind it."},
+       tip:"~427 DPS of missiles: flat resists, so keep velocity high and grind it."},
       {name:"Thunderchild (EDENCOM)", cls:"Battleship", deals:["em","kin"], weak:"therm", ewar:[], priority:"normal",
        tip:"Chaining Vorton arcs with huge alpha (~2000). Weak to Thermal, then EM."},
     ],
@@ -309,7 +309,7 @@ function abyRenderConditions(){
   const penaltyBand = ABY.tier<=3 ? "−30% / −50%" : "−50% / −70%";
   const exploit = w.exploit
     ? `<span class="aby-pip aby-pip-lg" style="--pip:${ABY_DMG[w.exploit].color}">${abyEsc(ABY_DMG[w.exploit].short)}</span> ${abyEsc(ABY_DMG[w.exploit].label)} ${abyMissileTag(w.exploit)}`
-    : `<span class="aby-dim">No resistance hole — bring raw DPS</span>`;
+    : `<span class="aby-dim">No resistance hole: bring raw DPS</span>`;
   $("#aby-conditions").innerHTML = `
     <div class="aby-cond-row">
       <div class="aby-cond-chip" style="--wc:${w.color}">
@@ -342,7 +342,7 @@ function abyRenderConditions(){
       <span data-tip="After 20 minutes your ship AND pod are destroyed on the spot.">⏱ 20-min hard timer</span>
       <span data-tip="1 filament = 1 cruiser · 2 filaments = up to 2 destroyers · 3 filaments = up to 3 frigates.">🚀 1 cruiser / 2 destroyers / 3 frigates</span>
       <span data-tip="Strategic (T3) cruisers cannot enter.">⛔ No T3 cruisers</span>
-      <a href="https://caldarijoans.streamlit.app/" target="_blank" rel="noopener" class="aby-fit-link" data-tip="Ship fits live on Caldari Joans — this guide focuses on the enemies.">Need a fit? → Caldari Joans ↗</a>
+      <a href="https://caldarijoans.streamlit.app/" target="_blank" rel="noopener" class="aby-fit-link" data-tip="Ship fits live on Caldari Joans: this guide focuses on the enemies.">Need a fit? → Caldari Joans ↗</a>
     </div>`;
 }
 
@@ -403,7 +403,7 @@ function abyEnemyCard(e, faction, highlight){
   const prio = ABY_PRIO[e.priority] || ABY_PRIO.normal;
   const deals = e.deals.length ? e.deals.map(t=>abyDmgPip(t)).join("") : `<span class="aby-dim">EWAR / support</span>`;
   const weakPips = e.weak ? abyDmgPip(e.weak,{big:true}) + (e.weak2?" "+abyDmgPip(e.weak2):"") + " " + abyMissileTag(e.weak)
-                          : `<span class="aby-dim">omni — use your strongest (match your hull's bonus)</span>`;
+                          : `<span class="aby-dim">omni: use your strongest (match your hull's bonus)</span>`;
   const ewar = e.ewar.length ? e.ewar.map(k=>abyEwarChip(k)).join("") : `<span class="aby-dim">none</span>`;
   return `<div class="aby-card${highlight&&highlight===e.name?" aby-card-hl":""}" style="--fc:${faction.color}">
     ${prio.label?`<div class="aby-ribbon ${prio.cls}">${prio.label}</div>`:""}
@@ -425,7 +425,7 @@ function abyRenderCards(highlight){
   $("#aby-empty").classList.add("hidden");
   $("#aby-cards").classList.remove("hidden");
   // Faction header
-  const facWeak = f.weak ? `Weak to ${abyDmgPip(f.weak,{big:true})}` : `Omni-resist — use your strongest type`;
+  const facWeak = f.weak ? `Weak to ${abyDmgPip(f.weak,{big:true})}` : `Omni-resist: use your strongest type`;
   const facDeals = f.deals.length ? f.deals.map(t=>abyDmgPip(t)).join("") : "";
   const pct = f.prob[ABY.tier];
   $("#aby-faction-hero").innerHTML = `
@@ -434,12 +434,12 @@ function abyRenderCards(highlight){
       <span class="aby-fh-sep">·</span> <span class="aby-stat-v">${facWeak}</span></div>
     ${f.spot?`<div class="aby-spot"><b>Spot the room:</b> ${abyEsc(f.spot)}</div>`:""}
     <div class="aby-fh-missile">${f.weak
-      ? `<b>Best missile:</b> ${abyMissileTag(f.weak)} <span class="aby-dim">— load ${abyEsc(ABY_DMG[f.weak].label)}${f.key==="sansha"?"; switch to Nova on the Devoted Knight":""}</span>`
-      : `<b>Best missile:</b> <span class="aby-dim">omni-resist — no damage hole, so load whatever your hull is bonused for (e.g. a Gila/Cerberus runs Scourge/Kinetic)</span>`}</div>
+      ? `<b>Best missile:</b> ${abyMissileTag(f.weak)} <span class="aby-dim">(load ${abyEsc(ABY_DMG[f.weak].label)}${f.key==="sansha"?"; switch to Nova on the Devoted Knight":""})</span>`
+      : `<b>Best missile:</b> <span class="aby-dim">omni-resist. No damage hole, so load whatever your hull is bonused for (e.g. a Gila/Cerberus runs Scourge/Kinetic)</span>`}</div>
     <div class="aby-fh-prob" data-tip="${abyEsc(abyProbTip(f))}">
       <span class="aby-stat-k">Likelihood</span> ${abyProbBar(f)}
       <span>~${pct}% of T${ABY.tier} rooms · ${abyProbLabel(pct)}</span>
-      <span class="aby-dim">— varies by tier, not weather</span></div>
+      <span class="aby-dim">(varies by tier, not weather)</span></div>
     <div class="aby-fh-strategy">${abyEsc(f.strategy)}</div>
     ${f.note?`<div class="aby-fh-note">${abyEsc(f.note)}</div>`:""}`;
   // Cards, small→large by class

@@ -113,12 +113,12 @@ function indSpikeTip(sp){
   const fading=sp.last<sp.peak*0.95;
   return `Price spike: for the last ${sp.days} day${sp.days===1?"":"s"} it has traded around ${fmtISK(sp.recent_avg)}, `
     +`${Math.round((sp.ratio-1)*100)}% above its old ceiling of ${fmtISK(sp.base_high)}`
-    +(fading?` — and it's fading (peaked at ${fmtISK(sp.peak)}, last ${fmtISK(sp.last)})`:"")
+    +(fading?`, and it's fading (peaked at ${fmtISK(sp.peak)}, last ${fmtISK(sp.last)})`:"")
     +`. A sudden recent rise may revert before your build sells; tradeability is scaled down to match.`;
 }
 
 const IND_COLS = [
-  {k:"_fav",               t:"★",              w: 30, tip:"Add to Watchlist — track blueprints you don't own. Your owned blueprints appear in 'My Blueprints' automatically.", raw:true},
+  {k:"_fav",               t:"★",              w: 30, tip:"Add to Watchlist: track blueprints you don't own. Your owned blueprints appear in 'My Blueprints' automatically.", raw:true},
   {k:"product_name",       t:"Item",           w:210, tip:"The manufactured item. * = an input has no sell price at the source hub."},
   {k:"tech_level",         t:"Tech",           w: 46, tip:"Tech level.", f:v=>v?("T"+v):"—"},
   {k:"_timer",             t:"⏱ Timer",        w: 84, tip:"Live countdown for your running manufacturing job on this blueprint, pulled from EVE (refreshed every 5 min). Log in with EVE to populate.", raw:true},
@@ -133,14 +133,14 @@ const IND_COLS = [
   {k:"margin_contract",    t:"Margin contract",w: 75, tip:"Profit as % of cost when selling via a Jita public contract at the realistic contract exit.", f:fmtPct1, pn:true},
   {k:"build_time",         t:"Build time",     w: 72, tip:"Time for one run after TE + skills.", f:fmtDur},
   {k:"total_cost",         t:"Cost/run",       w: 98, tip:"Materials + job install + blueprint, per run.", f:fmtISK},
-  {k:"bp_price",           t:"BP price",       w:108, tip:"For blueprints you own: the type — BPO (green) or BPC (cyan, with its remaining runs in parentheses). Current BPO ME/TE levels appear under the item name. If only another of your characters owns it, their name is shown below the type. Otherwise the cheapest BPO sell price in The Forge (open an item to see WHERE it's sold). 'invent' = T2, obtained by invention.", f:_bpPriceCell},
+  {k:"bp_price",           t:"BP price",       w:108, tip:"For blueprints you own: the type, BPO (green) or BPC (cyan, with its remaining runs in parentheses). Current BPO ME/TE levels appear under the item name. If only another of your characters owns it, their name is shown below the type. Otherwise the cheapest BPO sell price in The Forge (open an item to see WHERE it's sold). 'invent' = T2, obtained by invention.", f:_bpPriceCell},
   {k:"payback_runs",       t:"Payback",        w: 88, tip:"Runs of profit needed to recoup the BPO purchase (T1 you don't own).", f:(v,r)=> r.owned_bp_me_te?"—":(v==null?"—":fmtNum(v)+" runs")},
-  {k:"ask",                t:"Sell price",     w: 98, tip:"Item's lowest sell order at the source hub. ≈ marks a lowest ask so far above the 30-day median daily high that it's a lone listing the market doesn't pay — the list figures are valued at that high instead (hover for the live ask).", f:(v,r)=>v===null?"—":(r&&r.ask_capped?`<span title="Live lowest ask ${fmtISK(r.ask_live)} is an outlier — valued at the 30-day median daily high">≈${fmtISK(v)}</span>`:(r&&r.spike?`<span class="ind-spike" title="${indSpikeTip(r.spike)}">${fmtISK(v)} ↑</span>`:fmtISK(v)))},
+  {k:"ask",                t:"Sell price",     w: 98, tip:"Item's lowest sell order at the source hub. ≈ marks a lowest ask so far above the 30-day median daily high that it's a lone listing the market doesn't pay: the list figures are valued at that high instead (hover for the live ask).", f:(v,r)=>v===null?"—":(r&&r.ask_capped?`<span title="Live lowest ask ${fmtISK(r.ask_live)} is an outlier: valued at the 30-day median daily high">≈${fmtISK(v)}</span>`:(r&&r.spike?`<span class="ind-spike" title="${indSpikeTip(r.spike)}">${fmtISK(v)} ↑</span>`:fmtISK(v)))},
   {k:"in_vol_run",         t:"Cargo in",       w: 85, tip:"m³ of materials to haul in per run.", f:v=>v?fmtVol(v):"—"},
   {k:"out_vol_run",        t:"Cargo out",      w: 85, tip:"m³ of finished items to haul out per run.", f:v=>v?fmtVol(v):"—"},
-  {k:"daily_vol",          t:"Vol/day",        w: 84, tip:"Units of this item traded per day on the market (~30-day median), at the source hub. The market's appetite — how much it can absorb. Populated by a Scan; spins only while that fill is running.", f:(v,r)=> _indLiqSpin(r) ? _SPIN : (v==null?"no data":fmtNum(v))},
+  {k:"daily_vol",          t:"Vol/day",        w: 84, tip:"Units of this item traded per day on the market (~30-day median), at the source hub. The market's appetite: how much it can absorb. Populated by a Scan; spins only while that fill is running.", f:(v,r)=> _indLiqSpin(r) ? _SPIN : (v==null?"no data":fmtNum(v))},
   {k:"days_to_sell",       t:"Days to sell",   w: 88, tip:"How many days to sell one run's output (output qty ÷ daily volume). Populated by a Scan; spins only while that fill is running.", f:(v,r)=> _indLiqSpin(r) ? _SPIN : fmtDaysSell(v)},
-  {k:"tradeability",       t:"Tradeability",   w: 98, tip:"0–100: how realistically you can sell what you make. Scores daily traded volume against the Volume preset (Quiet 1 / Balanced 50 / Liquidity 1000 units/day = fully tradeable), then gates on the live order book — an empty/thin market scores ~0 no matter its history. Higher is better. Populated by a Scan (profitable rows only).", f:(v,r)=> _indLiqSpin(r) ? _SPIN : (v==null?"—":`<span style="color:${v>=70?'#4caf76':v>=40?'#c8a040':'#e0655a'};font-weight:600">${v}</span>`)},
+  {k:"tradeability",       t:"Tradeability",   w: 98, tip:"0–100: how realistically you can sell what you make. Scores daily traded volume against the Volume preset (Quiet 1 / Balanced 50 / Liquidity 1000 units/day = fully tradeable), then gates on the live order book: an empty/thin market scores ~0 no matter its history. Higher is better. Populated by a Scan (profitable rows only).", f:(v,r)=> _indLiqSpin(r) ? _SPIN : (v==null?"—":`<span style="color:${v>=70?'#4caf76':v>=40?'#c8a040':'#e0655a'};font-weight:600">${v}</span>`)},
   {k:"buildable",          t:"Buildable?",     w: 72, tip:"Can every required skill (at the Skills level) make it? Shows training time if not.", f:(v,r)=>v?"✓":("✗"+(r.train_hours?`<div class="train-time">${fmtTrainTime(r.train_hours)}</div>`:""))},
 ];
 
@@ -257,8 +257,8 @@ function indResearchTip(rz){
   if(rz.end>0){
     const rem=rz.end-Date.now();
     when=rem>0
-      ? ` — frees up in ${fmtCountdownShort(rem)} (${new Date(rz.end).toLocaleString([],{hour:'2-digit',minute:'2-digit',day:'2-digit',month:'short'})})`
-      : " — job ready to deliver";
+      ? `. Frees up in ${fmtCountdownShort(rem)} (${new Date(rz.end).toLocaleString([],{hour:'2-digit',minute:'2-digit',day:'2-digit',month:'short'})})`
+      : ". Job ready to deliver";
   }
   return `Blueprint busy: ${rz.activity||"research"}${who}${when}`.replace(/"/g,'&quot;');
 }
@@ -350,8 +350,8 @@ function indFlagPills(bpId, full){
     const stg=(_STAGE_LABEL[_buildStage(f.occupied[0])]||"tracked").toLowerCase();
     const tip=(anyBuilding
       ? (n===1
-          ? `Blueprint in use — a tracked build is ${stg}. You can't start another run until it's delivered.`
-          : `Blueprint in use — ${n} tracked builds are in progress.`)
+          ? `Blueprint in use: a tracked build is ${stg}. You can't start another run until it's delivered.`
+          : `Blueprint in use: ${n} tracked builds are in progress.`)
       : (n===1
           ? `You're already tracking a planned build of this blueprint (not started yet). Kick it off from Tracked builds rather than planning another.`
           : `You're already tracking ${n} planned builds of this blueprint.`)
@@ -359,7 +359,7 @@ function indFlagPills(bpId, full){
     out+=`<span class="ind-flag-pill ${cls}" title="${tip}">${icon} ${label}</span>`;
   }
   if(f.onSaleUnits>0){
-    const tip=(`You still have ${f.onSaleUnits.toLocaleString()} unsold unit${f.onSaleUnits===1?"":"s"} of this item from an earlier build — already listed or ready to list. Consider clearing that stock before making more.`).replace(/"/g,'&quot;');
+    const tip=(`You still have ${f.onSaleUnits.toLocaleString()} unsold unit${f.onSaleUnits===1?"":"s"} of this item from an earlier build: already listed or ready to list. Consider clearing that stock before making more.`).replace(/"/g,'&quot;');
     out+=`<span class="ind-flag-pill on-sale" title="${tip}">🏷 ${full?`${f.onSaleUnits.toLocaleString()} unsold`:`${fmtNum(f.onSaleUnits)} unsold`}</span>`;
   }
   return out;
@@ -379,7 +379,7 @@ function indRowHtml(r, idx){
       if(!end) return `<td class="timer-cell">—</td>`;
       const rem=end-Date.now();
       if(rem<=0) return `<td class="timer-cell done" title="Ready">✓ Ready</td>`;
-      return `<td class="timer-cell ind-live-timer" data-end="${end}" title="Crafting timer — click the row to view/edit">${fmtCountdownShort(rem)}</td>`;
+      return `<td class="timer-cell ind-live-timer" data-end="${end}" title="Crafting timer: click the row to view/edit">${fmtCountdownShort(rem)}</td>`;
     }
     let v=r[c.k], txt=c.f?c.f(v,r):(v===null||v===undefined?"—":v);
     if(c.k==="product_name"){
@@ -585,7 +585,7 @@ function renderIndTable(){
       t.classList.add("ind-active");
       const dtr=document.createElement("tr");
       dtr.className="ind-detail-row";
-      dtr.innerHTML=`<td colspan="${indVisCols().length}"><div class="ind-d-head ind-d-loading">${_SPIN} Loading — fetching live prices…</div></td>`;
+      dtr.innerHTML=`<td colspan="${indVisCols().length}"><div class="ind-d-head ind-d-loading">${_SPIN} Loading: fetching live prices…</div></td>`;
       t.after(dtr);
     }
   }
@@ -837,7 +837,7 @@ function scanInd(refreshSde, opts){
     es.onerror=()=>{
       if(IND.es!==es) return;   // superseded by a newer scan
       es.close(); IND.es=null; setIndScanning(false);
-      hideIndProgress(); report("Connection error — server may have stopped.",0,true);
+      hideIndProgress(); report("Connection error: server may have stopped.",0,true);
       resolve(null);
     };
   });
@@ -979,7 +979,7 @@ function openIndDetail(row, clickedTr){
   const ncol=indVisCols().length;
   const tr=document.createElement("tr");
   tr.className="ind-detail-row";
-  tr.innerHTML=`<td colspan="${ncol}"><div class="ind-d-head ind-d-loading">${_SPIN} Loading ${row.product_name} — fetching live prices…</div></td>`;
+  tr.innerHTML=`<td colspan="${ncol}"><div class="ind-d-head ind-d-loading">${_SPIN} Loading ${row.product_name}: fetching live prices…</div></td>`;
   clickedTr.after(tr);
   tr.querySelector("td").scrollIntoView({block:"nearest", behavior:"smooth"});
   // Batch size is remembered PER blueprint, not globally: opening a blueprint you
@@ -1040,7 +1040,7 @@ function renderIndDetail(d, container){
       +`<td class="num">${isk(m.unit_price)}</td><td class="num">${isk(costBatch)}</td>`
       +`<td class="num">${mvol(volBatch)}</td></tr>`;
   }).join("");
-  const matTotal=`<tr class="ind-d-total"><td>Total — ${d.required_items.length} material${d.required_items.length===1?"":"s"}</td>`
+  const matTotal=`<tr class="ind-d-total"><td>Total: ${d.required_items.length} material${d.required_items.length===1?"":"s"}</td>`
     +`<td class="num"></td><td class="num"></td><td class="num">${isk(matTotCost)}</td>`
     +`<td class="num">${matHasVol?mvol(matTotVol):"—"}</td></tr>`;
   const inVolRun=d.required_items.reduce((s,m)=>s+((m.volume_each!=null)?m.eff_qty*m.volume_each:0),0);
@@ -1177,7 +1177,7 @@ function renderIndDetail(d, container){
     : null;
   let bpSrc;
   if(esiOwned && !isBpo && d.bp_market){
-    bpSrc = `${ownedLabel} — <b>buy BPO ${isk(d.bp_market.price)}</b> at ${d.bp_market.station}`;
+    bpSrc = `${ownedLabel}: <b>buy BPO ${isk(d.bp_market.price)}</b> at ${d.bp_market.station}`;
   } else if(esiOwned && d.bp_market){
     bpSrc = `${ownedLabel} · market ${isk(d.bp_market.price)} at ${d.bp_market.station}`;
   } else if(esiOwned){
@@ -1186,7 +1186,7 @@ function renderIndDetail(d, container){
     bpSrc = `Buy BPO ${isk(d.bp_market.price)} at ${d.bp_market.station}`
           + ` · ${fmtNum(d.bp_market.orders)} on sale in ${d.bp_market.region}`;
   } else if(d.bp_source==="invention"){
-    bpSrc = "Invent (T2) — no BPO on the market; datacore cost is in Cost/run";
+    bpSrc = "Invent (T2): no BPO on the market; datacore cost is in Cost/run";
   } else {
     bpSrc = "Not obtainable (no BPO for sale in The Forge)";
   }
@@ -1206,10 +1206,10 @@ function renderIndDetail(d, container){
     meTeHtml=`<span class="ind-sim-wrap">
         ME ${was(sim.realMe,meVal)}<input class="ind-sim-me" type="text" inputmode="numeric" pattern="[0-9]*" value="${meVal}" style="width:34px" title="Material Efficiency (0–10). ↑/↓ or scroll to step, Enter to apply">
         TE ${was(sim.realTe,teVal)}<input class="ind-sim-te" type="text" inputmode="numeric" pattern="[0-9]*" value="${teVal}" style="width:34px" title="Time Efficiency (0–20). ↑/↓ or scroll to step, Enter to apply">
-        <button class="ind-sim-reset" title="Stop simulating — revert to the real ME/TE">↺ reset</button>
-        <span class="ind-sim-tag" title="Hypothetical values — not saved, gone when you close the tab">what-if</span></span>`;
+        <button class="ind-sim-reset" title="Stop simulating: revert to the real ME/TE">↺ reset</button>
+        <span class="ind-sim-tag" title="Hypothetical values: not saved, gone when you close the tab">what-if</span></span>`;
   } else {
-    meTeHtml=`${meVal} / ${teVal} <button class="ind-sim-btn" title="Try different Material/Time Efficiency without owning the researched blueprint — session-only, not saved">⚗ Simulate</button>`;
+    meTeHtml=`${meVal} / ${teVal} <button class="ind-sim-btn" title="Try different Material/Time Efficiency without owning the researched blueprint: session-only, not saved">⚗ Simulate</button>`;
   }
   // Payback shown regardless of ownership: how many runs of profit recoup the
   // BPO's market price (informational even if you already own it).
@@ -1218,7 +1218,7 @@ function renderIndDetail(d, container){
     const pl=d.payback_runs_patient!=null ? `${fmtNum(d.payback_runs_patient)} list` : "never (list)";
     const pi=d.payback_runs_instant!=null ? `${fmtNum(d.payback_runs_instant)} instant` : "never (instant)";
     payback=`${pl} / ${pi}`+(d.bp_market?` (BPO ${isk(d.bp_market.price)})`:"");
-  } else if(d.bp_source==="invention") payback="n/a — invented per run";
+  } else if(d.bp_source==="invention") payback="n/a: invented per run";
   else if(d.bp_market) payback="never at current profit";
   else payback="—";
   // Industry job timer — read-only, driven by the character's running jobs (ESI).
@@ -1233,7 +1233,7 @@ function renderIndDetail(d, container){
     timerHtml=`<span class="ind-timer-remaining ind-live-timer" data-end="${tEnd}">${fmtCountdown(tEnd-nowMs)}</span>
         on your manufacturing job · ETA ${new Date(tEnd).toLocaleString([],{hour:'2-digit',minute:'2-digit',day:'2-digit',month:'short'})}${jobRuns}`;
   } else if(tEnd){
-    timerHtml=`<b>✓ Job ready</b> — finished ${new Date(tEnd).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}`;
+    timerHtml=`<b>✓ Job ready</b>: finished ${new Date(tEnd).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}`;
   }
   // Busy-being-researched note: the blueprint is tied up in a ME/TE research or
   // copy job, so it can't be used for manufacturing until that job finishes.
@@ -1245,8 +1245,8 @@ function renderIndDetail(d, container){
     if(rz.end>0){
       const rem=rz.end-nowMs;
       when=rem>0
-        ? ` — frees up in <b>${fmtCountdownShort(rem)}</b>, ETA ${new Date(rz.end).toLocaleString([],{hour:'2-digit',minute:'2-digit',day:'2-digit',month:'short'})}`
-        : " — <b>job ready</b> to deliver";
+        ? `. Frees up in <b>${fmtCountdownShort(rem)}</b>, ETA ${new Date(rz.end).toLocaleString([],{hour:'2-digit',minute:'2-digit',day:'2-digit',month:'short'})}`
+        : ". <b>Job ready</b> to deliver";
     }
     researchHtml=`🔬 Blueprint busy: <b>${rz.activity||"research"}</b>${who}${when}.`;
   }
@@ -1308,10 +1308,10 @@ function renderIndDetail(d, container){
   // many units — and only orders whose min_volume the batch can meet count at all.
   // fillQty is what the reachable buy book actually takes (from walkBook above);
   // null = we don't know the depth (no book / aggregate unknown).
-  const instantDepthNote=(fillQty==null)?"paid to buy orders, sales tax only — no broker fee"
-    : fillQty>=qtyBatchTot ? `buy orders can take all ${fmtNum(qtyBatchTot)} — sales tax only`
-    : fillQty>0 ? `only ${fmtNum(fillQty)} wanted on buy orders vs ${fmtNum(qtyBatchTot)} made — the rest needs listing`
-    : `no buy order will take ${fmtNum(qtyBatchTot)} units (all demand a larger minimum) — you must list`;
+  const instantDepthNote=(fillQty==null)?"paid to buy orders, sales tax only: no broker fee"
+    : fillQty>=qtyBatchTot ? `buy orders can take all ${fmtNum(qtyBatchTot)}: sales tax only`
+    : fillQty>0 ? `only ${fmtNum(fillQty)} wanted on buy orders vs ${fmtNum(qtyBatchTot)} made: the rest needs listing`
+    : `no buy order will take ${fmtNum(qtyBatchTot)} units (all demand a larger minimum): you must list`;
   // Market health strip — can the market actually absorb this batch? Units traded
   // per day, days to offload the whole batch at that rate, competing sell orders
   // already listed, and buy-side depth for an instant exit.
@@ -1323,7 +1323,7 @@ function renderIndDetail(d, container){
   const mkt=(val,lbl,cls,tip)=>`<div class="ind-mkt-cell"${tip?` title="${tip}"`:""}>`
     +`<b class="${cls||""}">${val}</b><span>${lbl}</span></div>`;
   const ownStr=d.owned_me_te
-      ? `<span class="ind-yours">✓ You own this blueprint${isBpo?" (Original — infinite runs)":" (Copy)"}</span>`
+      ? `<span class="ind-yours">✓ You own this blueprint${isBpo?" (Original: infinite runs)":" (Copy)"}</span>`
       : (d.other_owners&&d.other_owners.length
         ? `<span class="ind-alt-owns">✓ Owned by ${d.other_owners.map(o=>`${o.name} (${o.is_bpo?"BPO":"BPC"}${o.is_bpo?"":", "+o.max_runs+" runs"} · ME ${o.me} / TE ${o.te})`).join(", ")}</span>`
         : `<span class="ind-not-yours">✗ Not in your blueprints</span>`);
@@ -1337,7 +1337,7 @@ function renderIndDetail(d, container){
   if(timerHtml) addAlert(tEnd>nowMs?"info":"ok", "ind-timer-alert", timerHtml);
   if(researchHtml) addAlert("warn", "ind-busy-warn", researchHtml);
   if(esiOwned && !isBpo) addAlert("warn", "ind-bpc-warn",
-    `Only a <b>Blueprint Copy</b> with <b>${bpcRuns} run${bpcRuns===1?"":"s"}</b> left — it will be consumed. `
+    `Only a <b>Blueprint Copy</b> with <b>${bpcRuns} run${bpcRuns===1?"":"s"}</b> left: it will be consumed. `
     +(d.bp_market
       ? `<span class="ind-bpc-buy">Permanent BPO: <b>${isk(d.bp_market.price)}</b> at ${d.bp_market.station} (${fmtNum(d.bp_market.orders)} on sale in ${d.bp_market.region})</span>`
       : `<span class="ind-bpc-buy">No BPO on the market in ${d.region_name}. <button class="ind-bpo-expand" data-bp="${d.blueprint_id}">Search other regions</button></span>`));
@@ -1349,18 +1349,18 @@ function renderIndDetail(d, container){
     if(outputBatch!=null && outputBatch>cargoCap) over.push(`outputs need <b>${fmtVol(outputBatch)}</b>`);
     if(over.length) addAlert("warn", "ind-cargo-warn",
       `Doesn't fit your ${fmtVol(cargoCap)} cargo: ${over.join(" · ")}.`,
-      `This batch won't fit your Max cargo (${fmtVol(cargoCap)}) in one trip — reduce runs or haul in multiple loads.`);
+      `This batch won't fit your Max cargo (${fmtVol(cargoCap)}) in one trip: reduce runs or haul in multiple loads.`);
   }
   if(profitInstUnits!=null && profitInstUnits<qtyBatchTot){
     addAlert("warn", "ind-instant-warn", profitInstUnits===0
-      ? `Dumping loses ISK — no reachable buy order clears your break-even${beInstantUnit!=null?` of <b>${isk(beInstantUnit)}</b>/unit`:""}. List &amp; wait, or build fewer.`
-      : `Only <b>${fmtNum(profitInstUnits)}</b> of ${fmtNum(qtyBatchTot)} units dump at a profit${beInstantUnit!=null?` (break-even <b>${isk(beInstantUnit)}</b>/unit)`:""} — sell those instantly and list the rest, or size the batch to ${fmtNum(profitInstUnits)}.`,
+      ? `Dumping loses ISK: no reachable buy order clears your break-even${beInstantUnit!=null?` of <b>${isk(beInstantUnit)}</b>/unit`:""}. List &amp; wait, or build fewer.`
+      : `Only <b>${fmtNum(profitInstUnits)}</b> of ${fmtNum(qtyBatchTot)} units dump at a profit${beInstantUnit!=null?` (break-even <b>${isk(beInstantUnit)}</b>/unit)`:""}: sell those instantly and list the rest, or size the batch to ${fmtNum(profitInstUnits)}.`,
       "Instant profit walks the live buy book: the top bids clear your per-unit break-even, but demand thins out and the tail of the book pays below cost. The batch total mixes both, so only the first slice actually dumps at a profit.");
   } else if(instBidWarn){
     addAlert("warn", "ind-instant-warn", effBid==null||fillQty===0
-      ? `No buy order will take ${fmtNum(qtyBatchTot)} units — every bid demands a larger minimum volume, so there's no real instant sale.`
+      ? `No buy order will take ${fmtNum(qtyBatchTot)} units: every bid demands a larger minimum volume, so there's no real instant sale.`
       : `Instant profit differs from the table: reachable bid is <b>${isk(effBid)}</b>, not the table's <b>${isk(aggBid)}</b> (bigger bids need a minimum volume you can't meet).`,
-      `The table's instant figures use the aggregate top buy price and total buy volume, ignoring each buy order's minimum volume. This panel walks the live buy book for your ${fmtNum(qtyBatchTot)}-unit batch and skips orders whose minimum you can't meet — so the reachable price here is the honest one.`);
+      `The table's instant figures use the aggregate top buy price and total buy volume, ignoring each buy order's minimum volume. This panel walks the live buy book for your ${fmtNum(qtyBatchTot)}-unit batch and skips orders whose minimum you can't meet: so the reachable price here is the honest one.`);
   }
   if(d.spike){
     // A sudden recent rise: the list price is real today, but you sell after the
@@ -1376,11 +1376,11 @@ function renderIndDetail(d, container){
       indSpikeTip(sp));
   }
   if(d.ask_capped) addAlert("warn", "ind-list-warn",
-    `Lowest ask <b>${isk(d.ask_live)}</b> is <b>${(d.ask_live/d.ask).toFixed(1)}×</b> the 30-day median high — a lone listing the market doesn't pay. List &amp; wait is valued at <b>${isk(d.ask)}</b> instead.`,
+    `Lowest ask <b>${isk(d.ask_live)}</b> is <b>${(d.ask_live/d.ask).toFixed(1)}×</b> the 30-day median high: a lone listing the market doesn't pay. List &amp; wait is valued at <b>${isk(d.ask)}</b> instead.`,
     `The cheapest sell order sits more than ${IND_ASK_OUTLIER}× above the 30-day median daily high (the most the market actually paid on a typical day), so "list at the ask" would be fiction. Profit, margin and ISK/hr for listing are computed at the median high of ${isk(d.ask)} ISK.`);
   else if(listOverHigh && !d.spike) addAlert("warn", "ind-list-warn",
-    `Ask <b>${isk(d.ask)}</b> is <b>${fmtPct1(listOverPct)}</b> above the 30-day median high of <b>${isk(histHigh)}</b> — it may not sell at that price.`,
-    `The list price is the current lowest sell order, which can be an aspirational relist. The 30-day median daily high — the most the market actually paid on a typical day — is ${isk(histHigh)} ISK. Listing above what genuinely clears means sitting at the back of the queue; the profit shown is theoretical.`);
+    `Ask <b>${isk(d.ask)}</b> is <b>${fmtPct1(listOverPct)}</b> above the 30-day median high of <b>${isk(histHigh)}</b>: it may not sell at that price.`,
+    `The list price is the current lowest sell order, which can be an aspirational relist. The 30-day median daily high, the most the market actually paid on a typical day, is ${isk(histHigh)} ISK. Listing above what genuinely clears means sitting at the back of the queue; the profit shown is theoretical.`);
   const alertsHtml=alerts.length?`<ul class="ind-d-alerts">${alerts.join("")}</ul>`:"";
   const noteTxt=indNote(d.blueprint_id)||"";
   box.innerHTML=`
@@ -1388,7 +1388,7 @@ function renderIndDetail(d, container){
       <span class="ind-d-title">${tier?`<span class="ind-d-tier">${tier}</span>`:""}<b>${d.product.name}</b>${indFlagPills(d.blueprint_id, true)}</span>
       <span class="ind-d-acts">
         <button class="ind-fav-btn${IND.favorites.has(d.blueprint_id)?" on":""}" title="${esiOwned?"Owned blueprints appear in My Blueprints automatically":"Add to Watchlist — track blueprints you don't own yet"}">${IND.favorites.has(d.blueprint_id)?"★ Watchlist":"☆ Watchlist"}</button>
-        <button class="ind-d-note-add" title="Attach a note to this blueprint — it's shown beside the sell numbers here and under the item name in the table"${noteTxt?" hidden":""}>📝 Add note</button>
+        <button class="ind-d-note-add" title="Attach a note to this blueprint: it's shown beside the sell numbers here and under the item name in the table"${noteTxt?" hidden":""}>📝 Add note</button>
         <button class="ind-copy" title="Copy item name to clipboard">⧉ Copy name</button>
         <button class="ind-hist-btn" title="Open the price history for ${d.product.name} at ${d.station_name}: trend over days, weeks and months, moving averages, RSI and volume">📈 Price history</button>
       </span>
@@ -1396,7 +1396,7 @@ function renderIndDetail(d, container){
     </div>
     <div class="ind-d-controls">
       <span class="ind-d-runs-wrap"><span class="ind-d-ctl-lbl">Batch</span><input class="ind-d-runs" type="text" inputmode="numeric" pattern="[0-9]*" value="${n}" style="width:68px"><span class="ind-d-runs-step"><button class="ind-d-runs-inc" title="Increase runs" tabindex="-1">▲</button><button class="ind-d-runs-dec" title="Decrease runs" tabindex="-1">▼</button></span><button class="ind-d-runs-add" data-n="10" title="Add 10 runs">+10</button><button class="ind-d-runs-add" data-n="100" title="Add 100 runs">+100</button><button class="ind-d-runs-add" data-n="1000" title="Add 1000 runs">+1000</button><button class="ind-d-runs-mul" data-m="2" title="Double the runs">×2</button><button class="ind-d-runs-mul" data-m="5" title="5× the runs">×5</button><button class="ind-d-runs-mul" data-m="10" title="10× the runs">×10</button></span>
-      <span class="ind-d-maxwrap">${maxIskRuns!=null?`<button class="ind-d-max-isk" title="Set runs to the most this batch's wallet can afford — materials + job install + broker fee + sales tax at the suggested list price (${isk(costPerRun)}/run against ${isk(walletBal)} in ${maxWho}'s wallet)">💰 Max wallet (${fmtNum(maxIskRuns)})</button>`:""}<span class="ind-d-cargo-box" title="Set runs to the most that fit this cargo hold — each run takes max(input, output) m³ of hold space (haul materials in, haul product out). Your m³ is saved across sessions."><span class="ind-d-cargo-ico">📦</span><input class="ind-d-cargo-cap" type="text" inputmode="decimal" placeholder="m³" value="${cargoCap!=null?cargoCap:""}"><button class="ind-d-max-cargo"${perRunVol>0?"":" disabled"}>Max cargo${(()=>{const r=maxCargoRuns(cargoCap);return r!=null?` (${fmtNum(r)})`:"";})()}</button></span>${(maxIskRuns!=null&&perRunVol>0)?(()=>{const r=maxBothRuns(cargoCap);return `<button class="ind-d-max-both"${r==null?" hidden":""} title="Set runs to the most that BOTH your wallet can afford and your cargo hold can carry — the lower of Max wallet and Max cargo">⚖ Max both${r!=null?` (${fmtNum(r)})`:""}</button>`;})():""}</span>
+      <span class="ind-d-maxwrap">${maxIskRuns!=null?`<button class="ind-d-max-isk" title="Set runs to the most this batch's wallet can afford: materials + job install + broker fee + sales tax at the suggested list price (${isk(costPerRun)}/run against ${isk(walletBal)} in ${maxWho}'s wallet)">💰 Max wallet (${fmtNum(maxIskRuns)})</button>`:""}<span class="ind-d-cargo-box" title="Set runs to the most that fit this cargo hold: each run takes max(input, output) m³ of hold space (haul materials in, haul product out). Your m³ is saved across sessions."><span class="ind-d-cargo-ico">📦</span><input class="ind-d-cargo-cap" type="text" inputmode="decimal" placeholder="m³" value="${cargoCap!=null?cargoCap:""}"><button class="ind-d-max-cargo"${perRunVol>0?"":" disabled"}>Max cargo${(()=>{const r=maxCargoRuns(cargoCap);return r!=null?` (${fmtNum(r)})`:"";})()}</button></span>${(maxIskRuns!=null&&perRunVol>0)?(()=>{const r=maxBothRuns(cargoCap);return `<button class="ind-d-max-both"${r==null?" hidden":""} title="Set runs to the most that BOTH your wallet can afford and your cargo hold can carry: the lower of Max wallet and Max cargo">⚖ Max both${r!=null?` (${fmtNum(r)})`:""}</button>`;})():""}</span>
       ${(()=>{
         // The Track action sits at the END of the batch row — you pick the run
         // count, then commit it right there (it used to live in the header's
@@ -1414,11 +1414,11 @@ function renderIndDetail(d, container){
             ? `${runsList[0].toLocaleString()} run${runsList[0]===1?"":"s"} · ${stg}`
             : `${active.length} builds`;
           const statusTip=active.length===1
-            ? `Already tracking a build of ${d.product.name} — ${runsList[0].toLocaleString()} run${runsList[0]===1?"":"s"}, ${stg}.`
+            ? `Already tracking a build of ${d.product.name}: ${runsList[0].toLocaleString()} run${runsList[0]===1?"":"s"}, ${stg}.`
             : `Already tracking ${active.length} builds of ${d.product.name} (${runsList.map(r=>r.toLocaleString()).join(", ")} runs).`;
-          return `<span class="ind-d-track"><span class="ind-d-track-status" title="${statusTip}">✓ Tracking ${status}</span><button class="ind-track-btn" title="Track a separate ${runsLbl} batch of ${d.product.name} in addition — you'll be asked to confirm.">＋ Track another ${runsLbl}</button></span>`;
+          return `<span class="ind-d-track"><span class="ind-d-track-status" title="${statusTip}">✓ Tracking ${status}</span><button class="ind-track-btn" title="Track a separate ${runsLbl} batch of ${d.product.name} in addition: you'll be asked to confirm.">＋ Track another ${runsLbl}</button></span>`;
         }
-        return `<span class="ind-d-track"><button class="ind-track-btn primary" title="Freeze these stats for ${runsLbl} so you can revisit them after the batch finishes — the numbers stay put even as market prices move. Appears under 'Tracked builds' up top.">＋ Track ${runsLbl}</button></span>`;
+        return `<span class="ind-d-track"><button class="ind-track-btn primary" title="Freeze these stats for ${runsLbl} so you can revisit them after the batch finishes: the numbers stay put even as market prices move. Appears under 'Tracked builds' up top.">＋ Track ${runsLbl}</button></span>`;
       })()}
       <span class="ind-d-source" title="Trade hub these prices come from">${d.station_name}</span>
     </div>
@@ -1436,7 +1436,7 @@ function renderIndDetail(d, container){
         ${sellPath("instant", "② Instant", "Dump now", effBid, "at bid", batchProfitI, marginI,
           instantDepthNote, instWins)}
         ${d.contract_price!=null?sellPath("contract", "③ Contract", "Sell via Jita public contract", d.contract_price, "realistic exit", batchProfitC, marginC,
-          `${fmtNum(qtyBatchTot)} × ${isk(d.contract_price)}, less 1% contract fee (cap 500K) — no broker, no sales tax. `
+          `${fmtNum(qtyBatchTot)} × ${isk(d.contract_price)}, less 1% contract fee (cap 500K): no broker, no sales tax. `
           +(d.contract_signal
             ? `Jita public contracts: ${d.contract_signal.n_sold} sold (≈${(d.contract_signal.units_per_week||0).toFixed(1)} units/week), paid ${isk(d.contract_signal.sold_median)}; cheapest still listed ${isk(d.contract_signal.ask_min)}. The exit is the lower of the two.`
               +(d.contract_signal.stability
@@ -1462,7 +1462,7 @@ function renderIndDetail(d, container){
         return `<div class="ind-asks"><div class="ind-asks-head">Open contracts asking for this item`
           +`<span>${sig.n_listed!=null?fmtNum(sig.n_listed)+" still listed":""}${sig.ask_min!=null?` · cheapest ${isk(sig.ask_min)}`:""}${sig.ask_median!=null?` · median ask ${isk(sig.ask_median)}`:""}</span></div>`
           +rows
-          +`<div class="ind-asks-note">Asks, not sales — nobody has bought these yet, so they may expire unsold. They are <b>not</b> used as a sell price unless a sale is proven${d.contract_price!=null?" (see ③ Contract above)":" — none yet"}.</div></div>`;
+          +`<div class="ind-asks-note">Asks, not sales: nobody has bought these yet, so they may expire unsold. They are <b>not</b> used as a sell price unless a sale is proven${d.contract_price!=null?" (see ③ Contract above)":". None yet"}.</div></div>`;
       })()}
       ${(()=>{
         // Buy contracts asking for this item: somebody is *offering* to buy.
@@ -1479,7 +1479,7 @@ function renderIndDetail(d, container){
         return `<div class="ind-asks ind-bids"><div class="ind-asks-head">Buy contracts asking for this item`
           +`<span>${fmtNum(bb.n_bids)} contract${bb.n_bids>1?"s":""} · best bid ${isk(bb.best_bid)} · ${fmtNum(bb.total_qty)} units wanted</span></div>`
           +rows
-          +`<div class="ind-asks-note">Bids, not sales — nobody has sold to these yet, so they may expire unfilled. They are <b>not</b> used as a sell price and do not change the profit above.</div></div>`;
+          +`<div class="ind-asks-note">Bids, not sales: nobody has sold to these yet, so they may expire unfilled. They are <b>not</b> used as a sell price and do not change the profit above.</div></div>`;
       })()}
       <div class="ind-d-stats">
       <div class="ind-sell-rail">
@@ -1492,11 +1492,11 @@ function renderIndDetail(d, container){
           "Units traded per day (~30-day median). The market's daily appetite for this item.")}
         ${mkt(fmtDaysOff(daysToOffload), "to offload batch",
           daysToOffload==null?"":daysToOffload>14?"neg":daysToOffload>4?"warn":"pos",
-          "How long your whole batch would take to clear at the recent daily volume — lower is more liquid.")}
+          "How long your whole batch would take to clear at the recent daily volume: lower is more liquid.")}
         ${mkt(d.sell_volume==null?"—":fmtNum(d.sell_volume), "listed vs you",
-          "", "Units already on sell orders here — your competition. Fewer means less undercutting.")}
+          "", "Units already on sell orders here: your competition. Fewer means less undercutting.")}
         ${mkt(fillQty==null?"—":fmtNum(fillQty), "wanted now",
-          "", "Units on buy orders this batch could actually fill — big buyers whose minimum volume exceeds your batch are excluded (you can't sell them what they demand).")}
+          "", "Units on buy orders this batch could actually fill: big buyers whose minimum volume exceeds your batch are excluded (you can't sell them what they demand).")}
         ${mkt(d.tradeability==null?"—":d.tradeability, "liquidity", tradeCls,
           "0–100 liquidity score from daily volume vs your Volume preset, gated on the live book. Higher sells more reliably.")}
       </div>
@@ -1620,7 +1620,7 @@ function renderIndDetail(d, container){
         const jmp=m.jumps!=null?` · ${m.jumps} jump${m.jumps===1?"":"s"}`:"";
         bpoExpBtn.parentElement.innerHTML=`Buy permanent BPO: ${isk(m.price)} at ${m.station} (${m.region}${jmp})`;
       } else {
-        bpoExpBtn.textContent="Not sold anywhere — LP store / event only";
+        bpoExpBtn.textContent="Not sold anywhere: LP store / event only";
       }
     }).catch(()=>{ bpoExpBtn.disabled=false; bpoExpBtn.textContent="Search other regions"; });
   };
@@ -1857,7 +1857,7 @@ function _confirmTrackNotDuplicate(d, runs){
   return confirm(
     `Already tracking ${name}\n\n`
     +`You're already tracking ${others.length===1?"a build":others.length+" builds"} of ${name}: ${runList}. `
-    +`This one is ${runs} run${runs===1?"":"s"}. If it's a separate batch, go ahead — otherwise you may be double-tracking.\n\n`
+    +`This one is ${runs} run${runs===1?"":"s"}. If it's a separate batch, go ahead: otherwise you may be double-tracking.\n\n`
     +`Track this ${runs}-run build too?`);
 }
 
@@ -2417,7 +2417,7 @@ function _buildBreakEven(b){
 // the end. Keyed by _buildStage()'s output.
 const _BUILD_GROUP_ORDER=["planned","building","built","listed","sold"];
 const _BUILD_GROUP_LABEL={
-  planned:"⚠ Planned", building:"⏳ Building", built:"✓ Built — ready to list",
+  planned:"⚠ Planned", building:"⏳ Building", built:"✓ Built: ready to list",
   listed:"🏷 Listed for sale", sold:"💰 Sold",
 };
 // Terse lane headers for the board — the full labels above are used elsewhere
@@ -2503,7 +2503,7 @@ function renderIndBuilds(){
           .map(o=>`<li><b>${o.units.toLocaleString()}×</b> ${o.name}</li>`).join("");
         warnHtml=`<div class="ind-orphan-warn" role="status">
           <div class="ind-orphan-head">⚠ Untracked stock on the market</div>
-          <div class="ind-orphan-sub">You stopped tracking builds that still had unsold units. Their sales won't accrue to any build — check these:</div>
+          <div class="ind-orphan-sub">You stopped tracking builds that still had unsold units. Their sales won't accrue to any build. Check these:</div>
           <ul class="ind-orphan-list">${items}</ul></div>`;
       }
       let html=warnHtml+`<div class="ind-board" role="list">${laneHtml}</div>`;
@@ -2679,7 +2679,7 @@ function _buildTileHtml(b, linked){
       const eta=(rem!=null&&rem>0)?` · ~${fmtDur(rem)}`:"";
       const tip=(rem!=null&&rem>0)
         ?`Sold, but ESI's wallet feed hasn't priced every unit yet. The feed refreshes in about ${fmtDur(rem)}, when the profit should finish settling.`
-        :"Sold, but ESI's wallet feed hasn't priced every unit yet — the profit shown is still settling and will finish updating shortly.";
+        :"Sold, but ESI's wallet feed hasn't priced every unit yet: the profit shown is still settling and will finish updating shortly.";
       line+=` <span class="ind-tile-warn" title="${tip}">⏳ settling${eta}</span>`;
     }
     // Finished builds can be archived straight from the board — the same
@@ -2687,11 +2687,11 @@ function _buildTileHtml(b, linked){
     // batch can be filed away without opening it. Dead builds (archived/stopped)
     // already live in the drawer and offer their own resume/unarchive actions.
     if(!b.archived&&!b.stopped) foot=`<div class="ind-tile-foot">`
-      +`<button class="ind-tile-archive" title="Archive this sold build — hides it in the collapsed Archived section below. It still counts in your portfolio stats.">📦 Archive</button></div>`;
+      +`<button class="ind-tile-archive" title="Archive this sold build: hides it in the collapsed Archived section below. It still counts in your portfolio stats.">📦 Archive</button></div>`;
   }
 
   return `<div class="ind-tile stage-${stage}${focused?" focused":""}${ready?" ready":""}" role="listitem"
-      tabindex="0" data-id="${b.id}" data-stage="${stage}" title="${_indEsc(b.product_name)} — click for full detail">
+      tabindex="0" data-id="${b.id}" data-stage="${stage}" title="${_indEsc(b.product_name)}: click for full detail">
     <div class="ind-tile-name">${_indEsc(b.product_name||"?")}</div>
     ${indBpoLevelsHtml(b.blueprint_id)}
     <div class="ind-tile-runs">${n.toLocaleString()} run${n===1?"":"s"}</div>
@@ -2814,7 +2814,7 @@ function _buildCardHtml(b, linked){
       <span class="ind-build-status ${badge.key}">${badge.label}</span>
       <span class="ind-build-name">${_indEsc(b.product_name||"?")}${indBpoLevelsHtml(b.blueprint_id)}</span>
       <span class="ind-build-runs">${n.toLocaleString()} run${n===1?"":"s"}</span>
-      <button class="ind-build-toggle${expanded?" open":""}" aria-expanded="${expanded}" title="Show or hide the nitty gritty — pricing tools, cost basis, materials and build management">${expanded?"Hide details ▴":"Details ▾"}</button>
+      <button class="ind-build-toggle${expanded?" open":""}" aria-expanded="${expanded}" title="Show or hide the nitty gritty: pricing tools, cost basis, materials and build management">${expanded?"Hide details ▴":"Details ▾"}</button>
       <button class="ind-focus-close" title="Close (Esc)">✕</button>
     </div>
     ${_buildStepperHtml(b, stage)}
@@ -2854,7 +2854,7 @@ function _stageTip(b, s, cls){
   const done=cls==="done", active=cls==="active";
   if(s==="planned"){
     const when=_stageTs(b.created_at);
-    return `Planned — build tracked${when?" "+when:""}.`;
+    return `Planned: build tracked${when?" "+when:""}.`;
   }
   if(s==="building"){
     if(active){
@@ -2862,35 +2862,35 @@ function _stageTip(b, s, cls){
       const loc=_indEsc(_buildJobLocation(b));
       const meta=(b.char_name?" · "+_indEsc(b.char_name):"")+(loc?" · 📍 "+loc:"");
       return end&&isFinite(end)
-        ? `Building — manufacturing job running, ETA ${_stageTs(end/1000)}${meta}.`
-        : (b.job_id!=null?`Building — job running${meta}.`
-                        :"Building — no in-game job linked yet; start the runs in EVE.");
+        ? `Building: manufacturing job running, ETA ${_stageTs(end/1000)}${meta}.`
+        : (b.job_id!=null?`Building: job running${meta}.`
+                        :"Building: no in-game job linked yet; start the runs in EVE.");
     }
-    if(done) return `Building — job delivered${b.done_at?" "+_stageTs(b.done_at):""}.`;
-    return "Building — manufacturing job not started yet.";
+    if(done) return `Building: job delivered${b.done_at?" "+_stageTs(b.done_at):""}.`;
+    return "Building: manufacturing job not started yet.";
   }
   if(s==="built"){
-    if(active) return `Built — job delivered${b.done_at?" "+_stageTs(b.done_at):""}; ready to list for sale.`;
-    if(done) return `Built — completed${b.done_at?" "+_stageTs(b.done_at):""}, now selling.`;
-    return "Built — waiting on the manufacturing job.";
+    if(active) return `Built: job delivered${b.done_at?" "+_stageTs(b.done_at):""}; ready to list for sale.`;
+    if(done) return `Built: completed${b.done_at?" "+_stageTs(b.done_at):""}, now selling.`;
+    return "Built: waiting on the manufacturing job.";
   }
   if(s==="listed"){
     const rz=_buildRealized(b);
     const target=_buildUnits(b)||0;
     if(active){
       const sold=rz.units>0?` · ${rz.units.toLocaleString()}/${target.toLocaleString()} sold`:"";
-      return `Listed — units of this item are on the market${sold}. Sales accrue from your wallet automatically.`;
+      return `Listed: units of this item are on the market${sold}. Sales accrue from your wallet automatically.`;
     }
-    if(done) return "Listed — all units sold.";
-    return "Listed — not on the market yet.";
+    if(done) return "Listed: all units sold.";
+    return "Listed: not on the market yet.";
   }
   // sold
   if(active){
     return b.abandoned
-      ? "Sold — closed early; unsold remainder written off."
-      : "Sold — every produced unit has sold.";
+      ? "Sold: closed early; unsold remainder written off."
+      : "Sold: every produced unit has sold.";
   }
-  return "Sold — sale not finished yet.";
+  return "Sold: sale not finished yet.";
 }
 
 // Proposed list price for a built batch: the current ask if we have one, else
@@ -2933,7 +2933,7 @@ function _beWarn(ctx, price, lead){
   const be=ctx.be.list, {stax, bfee}=ctx.fees;
   if(be==null || price==null) return "";
   const per=(be-price)*(1-stax-bfee), n=ctx.remaining;
-  return `${lead} (${fmtISKFull(be)}) — each sale at ${fmtISKFull(price)} loses ${fmtISK(per)}/unit`
+  return `${lead} (${fmtISKFull(be)}): each sale at ${fmtISKFull(price)} loses ${fmtISK(per)}/unit`
     +(n>1?`, ${fmtISK(per*n)} on the ${n.toLocaleString()} left.`:".");
 }
 // The shared shell every stage fills — the single source of the insight layout.
@@ -3002,13 +3002,13 @@ function _buyBidsNote(b, listPrice){
     // (old payload) falls back to the strong claim.
     const small=bb.smallest_bid_qty;
     if(typeof small==="number" && small<=r.cap)
-      txt+=`. Each of the ${bb.bids.length} bid${bb.bids.length===1?"":"s"} shown wants more than the ${r.cap.toLocaleString()} unit${r.cap===1?"":"s"} you have here — a contract must be filled whole, but a smaller bid elsewhere on the board does fit this batch.`;
+      txt+=`. Each of the ${bb.bids.length} bid${bb.bids.length===1?"":"s"} shown wants more than the ${r.cap.toLocaleString()} unit${r.cap===1?"":"s"} you have here: a contract must be filled whole, but a smaller bid elsewhere on the board does fit this batch.`;
     else
-      txt+=`. Each wants more than the ${r.cap.toLocaleString()} unit${r.cap===1?"":"s"} you have here — a contract must be filled whole, so none can take this batch.`;
+      txt+=`. Each wants more than the ${r.cap.toLocaleString()} unit${r.cap===1?"":"s"} you have here: a contract must be filled whole, so none can take this batch.`;
   } else if(r){
-    txt+=` — vs your ${fmtISKFull(listPrice)}/unit`;
+    txt+=`: vs your ${fmtISKFull(listPrice)}/unit`;
     if(r.gain>0)
-      txt+=`. Alternative exit: accepting ${r.taken===1?"that contract":`those ${r.taken} contracts`} whole would bank ${_signIsk(r.bidProfit)} on ${r.covered.toLocaleString()} unit${r.covered===1?"":"s"} — ${_signIsk(r.gain)} more than listing them at your price.`;
+      txt+=`. Alternative exit: accepting ${r.taken===1?"that contract":`those ${r.taken} contracts`} whole would bank ${_signIsk(r.bidProfit)} on ${r.covered.toLocaleString()} unit${r.covered===1?"":"s"}: ${_signIsk(r.gain)} more than listing them at your price.`;
     else
       txt+=`, below what listing those units at your price would net.`;
   }
@@ -3025,7 +3025,7 @@ function _buyBidsNote(b, listPrice){
       &&_buildStage(s)!=="sold");
     if(sib.length){
       const units=sib.reduce((a,s)=>a+(_deciderCtx(s).remaining||0),0);
-      txt+=` Other builds of this product: ${sib.length} — ${units.toLocaleString()} unsold unit${units===1?"":"s"} between them.`;
+      txt+=` Other builds of this product: ${sib.length}, with ${units.toLocaleString()} unsold unit${units===1?"":"s"} between them.`;
       // The "together you could fill it" promise only when this batch alone
       // can't take a real bid AND the combined units actually cover one:
       // smallest_bid_qty (spans ALL listed bids, pre-truncation) when known,
@@ -3040,7 +3040,7 @@ function _buyBidsNote(b, listPrice){
       }
     }
   }
-  return txt+` A bid is not a sale and doesn't change the profit above — accept it in EVE if you want a faster exit.`;
+  return txt+` A bid is not a sale and doesn't change the profit above: accept it in EVE if you want a faster exit.`;
 }
 function _insightInner(b, stage, close){
   const isk=v=>v==null?"—":fmtISK(v);
@@ -3058,21 +3058,21 @@ function _insightInner(b, stage, close){
     const contractStat=(liveC && !liveC.loading)
       ? (liveC.contractProfit!=null && (liveC.listProfit==null || liveC.contractProfit>liveC.listProfit))
         ? {k:"Profit via contracts", v:_signIsk(liveC.contractProfit), cls:pn(liveC.contractProfit),
-           tip:`At the live contract reference ${full(liveC.contractPrice)}/unit — 1% fee capped at 500K per run's lot, no tax/broker`}
+           tip:`At the live contract reference ${full(liveC.contractPrice)}/unit: 1% fee capped at 500K per run's lot, no tax/broker`}
         : null
       : (econ.profitC!=null && (econ.profitL==null || econ.profitC>econ.profitL))
         ? {k:"Profit via contracts", v:_signIsk(econ.profitC), cls:pn(econ.profitC),
-           tip:`Forecast at the frozen contract reference ${full(s.contract_price)}/unit — 1% fee capped at 500K per run's lot, no tax/broker`}
+           tip:`Forecast at the frozen contract reference ${full(s.contract_price)}/unit: 1% fee capped at 500K per run's lot, no tax/broker`}
         : null;
     const stats=[
       {k:"Batch cost", v:isk(econ.cost), tip:"Materials + job install (+ invention) for the whole batch, at the prices frozen when tracked"},
-      {k:"Profit if listed", v:_signIsk(econ.profitL), cls:pn(econ.profitL), tip:"Forecast at the frozen ask — the market can move by delivery"},
+      {k:"Profit if listed", v:_signIsk(econ.profitL), cls:pn(econ.profitL), tip:"Forecast at the frozen ask: the market can move by delivery"},
       contractStat,
       {k:"Build time", v:econ.time!=null?fmtDur(econ.time):"—"},
     ];
     const fbe=_buildBreakEven(b).list;
     const planWarn=(econ.profitL!=null && econ.profitL<0 && fbe!=null)
-      ? `At the ask when you tracked it (${full(s.ask)}) this batch loses money — break-even is ${full(eveSnapUp(fbe))}/unit.`:"";
+      ? `At the ask when you tracked it (${full(s.ask)}) this batch loses money: break-even is ${full(eveSnapUp(fbe))}/unit.`:"";
     if(close){
       const cn=close.runs;
       return _insightShell({eyebrow:"Next step", title:`A ${cn.toLocaleString()}× job is already running`,
@@ -3128,7 +3128,7 @@ function _insightInner(b, stage, close){
     if(r.loading) return _insightShell({eyebrow:"Ready to sell", title:"Reading the market…",
       sub:"Fetching the live best ask and buy orders.", stats:[]});
     if(r.price==null && r.bid==null) return _insightShell({eyebrow:"Ready to sell",
-      title:"No live price right now", sub:"Couldn't read the market — open Details to price it by hand.", stats:[]});
+      title:"No live price right now", sub:"Couldn't read the market: open Details to price it by hand.", stats:[]});
     const odds=r.weekAll!=null
       ? {k:"Sells within a week", v:`${(r.weekAll*100).toFixed(0)}%`, cls:r.weekAll>=0.66?"pos":(r.weekAll<0.33?"neg":"warn"),
          tip:"Odds the whole batch sells within 7 days at this price, from recent trading volume and the queue ahead of you"}
@@ -3137,7 +3137,7 @@ function _insightInner(b, stage, close){
       :` · market is ${Math.abs(r.driftPct).toFixed(1)}% ${r.driftPct>0?"above":"below"} your plan`);
     const contractStat=(r.contractProfit!=null && (r.listProfit==null || r.contractProfit>r.listProfit))
       ? {k:"Profit via contracts", v:_signIsk(r.contractProfit), cls:pn(r.contractProfit),
-         tip:`At the live contract reference ${full(r.contractPrice)}/unit — 1% fee capped at 500K per run's lot, no tax/broker`}
+         tip:`At the live contract reference ${full(r.contractPrice)}/unit: 1% fee capped at 500K per run's lot, no tax/broker`}
       : null;
     const stats=[
       {k:"Profit if listed", v:_signIsk(r.listProfit), cls:pn(r.listProfit), tip:"At the suggested price, after sales tax + broker fee"},
@@ -3150,17 +3150,17 @@ function _insightInner(b, stage, close){
     ];
     // Dumping pays sales tax only, so its break-even is the lower "instant" one.
     const dumpWarn=(r.bid!=null && r.be.instant!=null && r.bid<r.be.instant-0.005)
-      ? `Dumping is under break-even (${full(eveSnapUp(r.be.instant))} after tax) — it loses ${isk(-r.instProfit)} on the batch.`:"";
+      ? `Dumping is under break-even (${full(eveSnapUp(r.be.instant))} after tax): it loses ${isk(-r.instProfit)} on the batch.`:"";
     if(r.dump && r.price==null) return _insightShell({eyebrow:"Ready to sell", title:"No sell orders to list against", titleCls:"warn",
-      sub:`Nobody's listing this right now — buy orders pay ${full(r.bid)}/unit for the whole batch.`,
+      sub:`Nobody's listing this right now: buy orders pay ${full(r.bid)}/unit for the whole batch.`,
       warn:dumpWarn, note:_buyBidsNote(b, r.price), stats, actions:copyBtn(r.bid, "Copy bid")});
     if(r.dump) return _insightShell({eyebrow:"Ready to sell", title:"Dump into buy orders", titleCls:"warn",
-      sub:`Buy orders pay ${full(r.bid)}/unit — at least what a listing at ${full(r.price)} would net after the broker fee.`,
+      sub:`Buy orders pay ${full(r.bid)}/unit: at least what a listing at ${full(r.price)} would net after the broker fee.`,
       warn:dumpWarn, note:_buyBidsNote(b, r.price), stats, actions:copyBtn(r.bid, "Copy bid")});
     const listWarn=(r.price!=null && r.be.list!=null && r.price<r.be.list-0.005)
       ? _beWarn(r.ctx, r.price, "The market is under your break-even"):"";
     return _insightShell({eyebrow:"Ready to sell", title:`List at ${full(r.price)}`,
-      sub:(r.bestAsk!=null?"Just under the current best ask":"At your planned ask — no live quote")+driftTxt+".",
+      sub:(r.bestAsk!=null?"Just under the current best ask":"At your planned ask: no live quote")+driftTxt+".",
       warn:listWarn, note:_buyBidsNote(b, r.price), stats, actions:copyBtn(r.price)});
   }
 
@@ -3183,7 +3183,7 @@ function _insightInner(b, stage, close){
     ];
     const contractStat=(lr && lr.contractProfit!=null && (lr.listProfit==null || lr.contractProfit>lr.listProfit))
       ? {k:"Profit via contracts", v:_signIsk(lr.contractProfit), cls:pn(lr.contractProfit),
-         tip:`At the live contract reference ${full(lr.contractPrice)}/unit — 1% fee capped at 500K per run's lot, no tax/broker`}
+         tip:`At the live contract reference ${full(lr.contractPrice)}/unit: 1% fee capped at 500K per run's lot, no tax/broker`}
       : null;
     if(contractStat) stats.push(contractStat);
     const bar=target>0?rz.units/target*100:0;
@@ -3192,7 +3192,7 @@ function _insightInner(b, stage, close){
       const loading=st.marketState==="idle"||st.marketState==="loading";
       return _insightShell({eyebrow:"On the market", title:loading?"Reading the market…":"Selling",
         sub:loading?"Checking your place in the queue and recent demand."
-          :`${rz.units.toLocaleString()} of ${target.toLocaleString()} sold — sales accrue from your wallet automatically.`,
+          :`${rz.units.toLocaleString()} of ${target.toLocaleString()} sold: sales accrue from your wallet automatically.`,
         warn, note:_buyBidsNote(b, listedAt), bar, stats});
     }
     const v=lr.v, rp=lr.reprice||{};
@@ -3200,21 +3200,21 @@ function _insightInner(b, stage, close){
     let sub, actions="";
     switch(v.kind){
       case "noorder":
-        sub="No open sell order for this item on your characters yet — it appears with the next character sync, and the call needs your real price.";
+        sub="No open sell order for this item on your characters yet: it appears with the next character sync, and the call needs your real price.";
         break;
       case "dump":
-        sub=`Buy orders take all ${lr.qty.toLocaleString()} left at ${full(lr.dumpBid)} — within 1% of your price, so waiting earns next to nothing.`;
+        sub=`Buy orders take all ${lr.qty.toLocaleString()} left at ${full(lr.dumpBid)}: within 1% of your price, so waiting earns next to nothing.`;
         actions=copyBtn(lr.dumpBid, "Copy bid");
         break;
       case "reprice":
-        sub=`${lr.queueShort}. Undercutting to ${full(rp.target)} should sell ${units(rp.eRep)} of ${lr.qty.toLocaleString()} this week vs ${units(rp.eHold)} at your price — ${_signIsk(rp.gain)} after the new broker fee, still above break-even (${full(eveSnapUp(rp.repBE))}).`;
+        sub=`${lr.queueShort}. Undercutting to ${full(rp.target)} should sell ${units(rp.eRep)} of ${lr.qty.toLocaleString()} this week vs ${units(rp.eHold)} at your price: ${_signIsk(rp.gain)} after the new broker fee, still above break-even (${full(eveSnapUp(rp.repBE))}).`;
         actions=copyBtn(rp.target);
         break;
       case "underbe":
         // Still say when the undercut would out-earn holding: selling at a loss can
         // be the right stop-loss — that's the user's call, so give them the number.
         sub=`${lr.queueShort}, but undercutting to ${full(rp.target)} would be under your break-even of ${full(eveSnapUp(rp.repBE))} once the new broker fee is paid.`
-          +(rp.gain!=null&&rp.gain>0?` It would still bank ${isk(rp.gain)} more than holding this week — a stop-loss, only if you've given up on your price.`:"");
+          +(rp.gain!=null&&rp.gain>0?` It would still bank ${isk(rp.gain)} more than holding this week: a stop-loss, only if you've given up on your price.`:"");
         break;
       case "fee":
         // gain is already net of the new fee: ≤0 loses ISK, a sliver isn't worth it.
@@ -3224,13 +3224,13 @@ function _insightInner(b, stage, close){
             :`only ${_signIsk(rp.gain)} after the new broker fee (${isk(rp.fee)}), too little to be worth re-listing.`);
         break;
       case "slow":
-        sub=`${lr.queueShort}. Slow market — ${lr.weekAll==null?"low":`${(lr.weekAll*100).toFixed(0)}%`} odds the rest sells within a week.`;
+        sub=`${lr.queueShort}. Slow market: ${lr.weekAll==null?"low":`${(lr.weekAll*100).toFixed(0)}%`} odds the rest sells within a week.`;
         break;
       case "front":
-        sub="No one's listed at or under your price — sales come as buyers arrive.";
+        sub="No one's listed at or under your price: sales come as buyers arrive.";
         break;
       case "offhub":
-        sub="Your order's market has cheaper listings — undercut there to climb the queue.";
+        sub="Your order's market has cheaper listings: undercut there to climb the queue.";
         break;
       case "nohistory":
         sub="Too little recent trading to estimate demand at your price.";
@@ -3249,9 +3249,9 @@ function _insightInner(b, stage, close){
     const rz=_buildRealized(b);
     const orphan=b.stopped_held||0;
     return _insightShell({eyebrow:"Stopped tracking", title:_signIsk(rz.profit), titleCls:pn(rz.profit),
-      sub:orphan>0?`${orphan.toLocaleString()} unit${orphan===1?"":"s"} left on the market, untracked — their sales won't count here.`:"Nothing left unsold.",
+      sub:orphan>0?`${orphan.toLocaleString()} unit${orphan===1?"":"s"} left on the market, untracked: their sales won't count here.`:"Nothing left unsold.",
       stats:[{k:"Sold", v:rz.units.toLocaleString()}, {k:"Realized", v:_signIsk(rz.profit), cls:pn(rz.profit)}],
-      actions:`<button class="ind-sell-resume" title="Resume tracking this build — reconcile picks its lots back up and later sales of this item can accrue to it again.">Resume tracking</button>`});
+      actions:`<button class="ind-sell-resume" title="Resume tracking this build: reconcile picks its lots back up and later sales of this item can accrue to it again.">Resume tracking</button>`});
   }
 
   if(stage==="sold"){
@@ -3259,7 +3259,7 @@ function _insightInner(b, stage, close){
     // counterfactual are the two yardsticks it's judged against.
     const r=_soldRead(b);
     const verdict=r.delta==null?"":(r.delta>=0?`Beat your plan by ${isk(Math.abs(r.delta))}`:`Missed your plan by ${isk(Math.abs(r.delta))}`);
-    const early=b.abandoned?`Closed early — ${r.rz.units.toLocaleString()} of ${r.target.toLocaleString()} sold`:"";
+    const early=b.abandoned?`Closed early: ${r.rz.units.toLocaleString()} of ${r.target.toLocaleString()} sold`:"";
     const settling=b.settling?"⏳ still settling as the wallet feed catches up":"";
     return _insightShell({eyebrow:b.abandoned?"Closed early":"Result", title:`${_signIsk(r.actual)} profit`, titleCls:pn(r.actual),
       sub:[verdict, early, settling].filter(Boolean).join(" · ")||"Fully sold.",
@@ -3320,7 +3320,7 @@ function _readyOutlook(b){
   const pn=v=>v==null?"":(v>0?"pos":(v<0?"neg":""));
   const r=_builtRead(b);
   if(r.loading) return {text:"Reading the market for a sales outlook…", stats:[]};
-  if(r.price==null && r.bid==null) return {text:"No live market read — open Details once it's delivered to price it by hand.", stats:[]};
+  if(r.price==null && r.bid==null) return {text:"No live market read: open Details once it's delivered to price it by hand.", stats:[]};
   const odds=r.weekAll!=null
     ? {k:"Sells within a week", v:`${(r.weekAll*100).toFixed(0)}%`, cls:r.weekAll>=0.66?"pos":(r.weekAll<0.33?"neg":"warn"),
        tip:"Odds the whole batch sells within 7 days at the suggested price, from recent trading volume and the queue ahead of you"}
@@ -3335,7 +3335,7 @@ function _readyOutlook(b){
       stats:[{k:"Profit if dumped", v:_signIsk(r.instProfit), cls:pn(r.instProfit)}, odds],
       actions:copy(r.bid, "Copy bid")};
   }
-  const parts=[`Once delivered, list at <b>${full(r.price)}</b>${r.bestAsk!=null?" (just under the best ask)":" (your planned ask — no live quote)"}`];
+  const parts=[`Once delivered, list at <b>${full(r.price)}</b>${r.bestAsk!=null?" (just under the best ask)":" (your planned ask: no live quote)"}`];
   if(r.weekAll!=null) parts.push(`${(r.weekAll*100).toFixed(0)}% odds the whole batch sells within a week`);
   if(r.eta!=null) parts.push(`${_fmtEtaDays(r.eta)} to clear at recent volume`);
   const warn=(r.price!=null && r.be.list!=null && r.price<r.be.list-0.005)
@@ -3344,7 +3344,7 @@ function _readyOutlook(b){
     stats:[{k:"Profit if listed", v:_signIsk(r.listProfit), cls:pn(r.listProfit), tip:"At the suggested price, after sales tax + broker fee"},
       ...(r.contractProfit!=null && (r.listProfit==null || r.contractProfit>r.listProfit)
         ? [{k:"Profit via contracts", v:_signIsk(r.contractProfit), cls:pn(r.contractProfit),
-            tip:`At the live contract reference ${full(r.contractPrice)}/unit — 1% fee capped at 500K per run's lot, no tax/broker`}] : []),
+            tip:`At the live contract reference ${full(r.contractPrice)}/unit: 1% fee capped at 500K per run's lot, no tax/broker`}] : []),
       odds, eta],
     warn, actions:copy(r.price, "Copy list price")};
 }
@@ -3447,11 +3447,11 @@ function _buildDetailsHtml(b, stage){
 
   if(stage==="built"||stage==="listed"){
     html+=sec("Pricing", _buildDeciderHtml(b, stage)
-      +`<div class="ind-dt-note">List it in EVE or dump into buy orders — sales track themselves from your wallet, oldest batch first. Nothing to link.</div>`);
+      +`<div class="ind-dt-note">List it in EVE or dump into buy orders: sales track themselves from your wallet, oldest batch first. Nothing to link.</div>`);
   }
   if(stage==="building"){
     html+=sec("Market since you started", `<div class="ind-watch" data-id="${b.id}" data-role="watch"></div>
-      <button class="ind-sell-analyze ind-dt-link" title="Open the price decision tool: market trend + the odds this batch sells at a given price — look ahead before it's delivered">See the full market ▸</button>`);
+      <button class="ind-sell-analyze ind-dt-link" title="Open the price decision tool: market trend + the odds this batch sells at a given price: look ahead before it's delivered">See the full market ▸</button>`);
   }
   if(stage==="sold"){
     const r=_soldRead(b);
@@ -3486,7 +3486,7 @@ function _buildDetailsHtml(b, stage){
         </div>`:""}
       </div>`);
   }
-  html+=sec(`Economics <small>frozen when tracked${stage==="planned"?" · a forecast — the market can move by delivery":""}</small>`, _buildDetailHtml(b));
+  html+=sec(`Economics <small>frozen when tracked${stage==="planned"?" · a forecast: the market can move by delivery":""}</small>`, _buildDetailHtml(b));
 
   // Management: every stage's non-primary actions, in one quiet row at the end.
   const btns=[];
@@ -3500,7 +3500,7 @@ function _buildDetailsHtml(b, stage){
   if(stage==="planned"||stage==="building")
     btns.push(`<button class="ind-build-del" title="Stop tracking this build">Stop tracking</button>`);
   else
-    btns.push(`<button class="ind-sell-delete" title="Delete this build — its share of the tracked realized profit is removed from your stats. Can't be undone.">Delete</button>`);
+    btns.push(`<button class="ind-sell-delete" title="Delete this build: its share of the tracked realized profit is removed from your stats. Can't be undone.">Delete</button>`);
   const when=_stageTs(b.created_at);
   const loc=_indEsc(_buildJobLocation(b));
   const facts=[when?"Tracked "+when:"", _indEsc(b.char_name), loc?"📍 "+loc:""].filter(Boolean).join(" · ");
@@ -3718,10 +3718,10 @@ function _renderDeciderDrift(b){
     if(diff!=null && pctN!=null && pctN>=1){
       const up=diff>0;
       const framed=(stage==="built")
-        ? (up?`You planned to list at ${isk(frozen)} — the market now bears more. A pleasant surprise.`
-             :`You planned to list at ${isk(frozen)} — the market softened since. Mind the routes below.`)
-        : (up?`The market's climbed above your frozen plan — room to ask more.`
-             :`The market's slipped below your frozen plan — your price may be optimistic.`);
+        ? (up?`You planned to list at ${isk(frozen)}: the market now bears more. A pleasant surprise.`
+             :`You planned to list at ${isk(frozen)}: the market softened since. Mind the routes below.`)
+        : (up?`The market's climbed above your frozen plan: room to ask more.`
+             :`The market's slipped below your frozen plan: your price may be optimistic.`);
       verdict=`<div class="ind-dec-drift-verdict ${up?"pos":"neg"}">${up?"↑":"↓"} ${framed}</div>`;
     }
   }
@@ -3745,7 +3745,7 @@ function _renderBuildWatch(b){
     return;
   }
   if(w.now==null){
-    slot.innerHTML=`<div class="ind-watch-load">Market read unavailable right now — nothing to act on yet anyway; it's still in production.</div>`;
+    slot.innerHTML=`<div class="ind-watch-load">Market read unavailable right now: nothing to act on yet anyway; it's still in production.</div>`;
     return;
   }
   const {frozen, now, diff, pctN, up, still, pdiff}=w;
@@ -3762,8 +3762,8 @@ function _renderBuildWatch(b){
       <span class="ind-watch-now">now <b>${isk(now)}</b></span>
       ${diff!=null&&diff!==0?`<span class="ind-dec-delta ${cls}">${arrow} ${pctN.toFixed(1)}%</span>`:""}
     </div>
-    ${pdiff!=null&&!still?`<div class="ind-watch-note">At today's ask the lot would clear <b class="${pdiff>=0?"pos":"neg"}">${pdiff>=0?"+":"−"}${isk(Math.abs(pdiff))}</b> ${pdiff>=0?"more":"less"} than planned — nothing to do yet, but worth knowing when it lands.</div>`
-      :`<div class="ind-watch-note">Still in production — nothing to act on. You'll set the real price once it's built.</div>`}`;
+    ${pdiff!=null&&!still?`<div class="ind-watch-note">At today's ask the lot would clear <b class="${pdiff>=0?"pos":"neg"}">${pdiff>=0?"+":"−"}${isk(Math.abs(pdiff))}</b> ${pdiff>=0?"more":"less"} than planned: nothing to do yet, but worth knowing when it lands.</div>`
+      :`<div class="ind-watch-note">Still in production: nothing to act on. You'll set the real price once it's built.</div>`}`;
 }
 // The numbers behind the building-stage watch, shared by the insight (a compact
 // drift stat + profit at today's ask) and the Details watch (the full sentence).
@@ -3810,7 +3810,7 @@ function _renderDeciderBody(b){
   const undercut=bestAsk!=null?eveUndercut(bestAsk):null;
   const refs=[be,frozen,bestAsk,undercut].filter(v=>v!=null);
   if(!refs.length){
-    slot.innerHTML=`<div class="ind-dec-loading">Live market unavailable — can't suggest a price right now.</div>`;
+    slot.innerHTML=`<div class="ind-dec-loading">Live market unavailable: can't suggest a price right now.</div>`;
     return;
   }
   const lo=Math.min(...refs)*0.9, hi=Math.max(...refs)*1.1;
@@ -3878,7 +3878,7 @@ function _updateBuildDecider(b, price){
   // a listed build can differ from your real order (the "Why" block covers that).
   const underBE=(ctx.be.list!=null)?ctx.be.list-price:null;
   const beLine=(underBE!=null && underBE>0)
-    ? `<span class="ind-dec-be bad">⚠ ${isk(price)} is under break-even (${isk(eveSnapUp(ctx.be.list))}) — listing there loses ${isk(underBE*(1-ctx.fees.stax-ctx.fees.bfee))}/unit</span>`
+    ? `<span class="ind-dec-be bad">⚠ ${isk(price)} is under break-even (${isk(eveSnapUp(ctx.be.list))}): listing there loses ${isk(underBE*(1-ctx.fees.stax-ctx.fees.bfee))}/unit</span>`
     : "";
 
   // Sell-through odds + the raw market signals behind them (queue depth, the
@@ -3924,13 +3924,13 @@ function _updateBuildDecider(b, price){
           <span class="ind-dec-route-p">${bid!=null?isk(bid)+"/u":"no bid"}</span>
           ${bid!=null?`<button class="ind-dec-copy-inst" title="Copy the instant-sell price (the live buy-order bid) to paste into EVE">⧉</button>`:""}</div>
         <div class="ind-dec-route-profit ${pn(instProfit)}">${_signIsk(instProfit)}</div>
-        <div class="ind-dec-route-note">${bid==null?(buyBook?`no buy order will take ${qty.toLocaleString()} units (all demand a larger minimum)`:"nobody's buying right now"):fillQty<qty?`only ${fillQty.toLocaleString()} of ${qty.toLocaleString()} fit buy orders — rest unsold`:"into buy orders, immediate"}</div>
+        <div class="ind-dec-route-note">${bid==null?(buyBook?`no buy order will take ${qty.toLocaleString()} units (all demand a larger minimum)`:"nobody's buying right now"):fillQty<qty?`only ${fillQty.toLocaleString()} of ${qty.toLocaleString()} fit buy orders: rest unsold`:"into buy orders, immediate"}</div>
       </div>
       ${contractProfit!=null?`<div class="ind-dec-route contract">
         <div class="ind-dec-route-top"><span class="ind-dec-route-lbl">Sell via contracts</span>
           <span class="ind-dec-route-p">${isk(cPrice)}/u</span></div>
         <div class="ind-dec-route-profit ${pn(contractProfit)}">${_signIsk(contractProfit)}</div>
-        <div class="ind-dec-route-note">contract reference, 1% fee capped at 500K per run's lot — no tax or broker fee</div>
+        <div class="ind-dec-route-note">contract reference, 1% fee capped at 500K per run's lot: no tax or broker fee</div>
       </div>`:""}
     </div>`;
 
@@ -3948,14 +3948,14 @@ function _updateBuildDecider(b, price){
     const rp=lr.reprice||{};
     const u=x=>x==null?"?":`~${Math.round(x).toLocaleString()}`;
     const repLine=rp.candidate
-      ? `<div class="ind-wait-rep">Re-price check — undercut to <b>${isk(rp.target)}</b>:
+      ? `<div class="ind-wait-rep">Re-price check: undercut to <b>${isk(rp.target)}</b>:
           sells ${u(rp.eRep)} of ${lr.qty.toLocaleString()} in a week vs ${u(rp.eHold)} at your price;
           new broker fee ${isk(rp.fee)}; net <b class="${pn(rp.gain)}">${rp.gain==null?"—":_signIsk(rp.gain)}</b> vs holding
           (anything unsold after a week valued at today's bid).
-          Break-even after the new fee: <b class="${rp.belowBE?"neg":""}">${isk(eveSnapUp(rp.repBE))}</b>${rp.belowBE?" — the undercut is below it, so it would sell at a loss":""}.</div>`
+          Break-even after the new fee: <b class="${rp.belowBE?"neg":""}">${isk(eveSnapUp(rp.repBE))}</b>${rp.belowBE?": the undercut is below it, so it would sell at a loss":""}.</div>`
       : "";
     const beRow=(lr.be!=null && lr.haveReal)
-      ? `<div class="ind-wait-be${lr.underBE!=null?" bad":""}">Break-even <b>${isk(eveSnapUp(lr.be))}</b> / unit — you're listed
+      ? `<div class="ind-wait-be${lr.underBE!=null?" bad":""}">Break-even <b>${isk(eveSnapUp(lr.be))}</b> / unit: you're listed
           ${lr.curPrice>=lr.be?`${isk(lr.curPrice-lr.be)} above it`:`<b>${isk(lr.be-lr.curPrice)} below it: every sale loses money</b>`}.</div>`
       : "";
     waitBlock=`
@@ -3970,7 +3970,7 @@ function _updateBuildDecider(b, price){
 
   out.innerHTML=routes
     +waitBlock
-    +(gain!=null&&gain>0?`<div class="ind-dec-gain">Listing earns <b>${isk(gain)}</b> more than dumping — if it sells.</div>`:"")
+    +(gain!=null&&gain>0?`<div class="ind-dec-gain">Listing earns <b>${isk(gain)}</b> more than dumping: if it sells.</div>`:"")
     +(beLine?`<div class="ind-dec-belines">${beLine}</div>`:"");
 }
 // The price the Listed-stage queue position, diagnosis and Call must reason about:
@@ -4122,19 +4122,19 @@ function _callVerdict({noOrder, reprice, offHub, atFront, noHistory, thinSpread,
   const v=(kind, rec, recCls, action=null)=>({kind, rec, recCls, action});
   if(noOrder) return v("noorder", "Can't see your sell order", "muted");
   if(offHub){
-    if(offHub.is_best) return v("front", "Hold — you're the best ask", "good");
-    return v("offhub", `Hold — #${offHub.rank} of ${offHub.total} at your market`, "warn");
+    if(offHub.is_best) return v("front", "Hold: you're the best ask", "good");
+    return v("offhub", `Hold: #${offHub.rank} of ${offHub.total} at your market`, "warn");
   }
-  if(thinSpread) return v("dump", "Dump — buy orders pay nearly your price", "warn", "dump");
-  if(noHistory) return v("nohistory", "Hold — not enough trading history to judge", "muted");
+  if(thinSpread) return v("dump", "Dump: buy orders pay nearly your price", "warn", "dump");
+  if(noHistory) return v("nohistory", "Hold: not enough trading history to judge", "muted");
   if(reprice && reprice.candidate){
-    if(reprice.belowBE) return v("underbe", "Hold — undercutting would sell at a loss", "warn");
+    if(reprice.belowBE) return v("underbe", "Hold: undercutting would sell at a loss", "warn");
     if(reprice.worth) return v("reprice", "Re-price to move it", "warn", "reprice");
-    return v("fee", "Hold — re-pricing won't pay", "warn");
+    return v("fee", "Hold: re-pricing won't pay", "warn");
   }
-  if(weekAll!=null && weekAll<0.33) return v("slow", "Hold — but slow going", "warn");
-  if(atFront) return v("front", "Hold — you're the best ask", "good");
-  return v("hold", "Hold — waiting pays", "good");
+  if(weekAll!=null && weekAll<0.33) return v("slow", "Hold: but slow going", "warn");
+  if(atFront) return v("front", "Hold: you're the best ask", "good");
+  return v("hold", "Hold: waiting pays", "good");
 }
 // Is this listed build's live order priced under break-even (cost + tax + broker
 // fee per unit)? Needs no market fetch — just your order and the cost basis — so
@@ -4217,18 +4217,18 @@ function _listedRead(b){
   if(standing){
     const where=standing.price!=null?` (listed at ${isk(standing.price)})`:"";
     if(standing.is_best){
-      queueLine=`<span class="ind-wait-queue-v good">You're at the front</span> — best ask at your market${where}.`;
+      queueLine=`<span class="ind-wait-queue-v good">You're at the front</span>: best ask at your market${where}.`;
       queueShort="You're the best ask at your market";
     } else if(standing.rank!=null){
-      queueLine=`<span class="ind-wait-queue-v ${standing.total&&standing.rank>=standing.total*0.5?"bad":"warn"}">#${standing.rank} of ${standing.total} in the queue</span> at your market${where} — undercut to climb.`;
+      queueLine=`<span class="ind-wait-queue-v ${standing.total&&standing.rank>=standing.total*0.5?"bad":"warn"}">#${standing.rank} of ${standing.total} in the queue</span> at your market${where}: undercut to climb.`;
       queueShort=`You're #${standing.rank} of ${standing.total} in the queue`;
     }
   } else if(behind!=null){
     if(behind<=0){
-      queueLine=`<span class="ind-wait-queue-v good">You're at the front</span> — no one else is listed at or below your price${atSub}.`;
+      queueLine=`<span class="ind-wait-queue-v good">You're at the front</span>: no one else is listed at or below your price${atSub}.`;
       queueShort="You're the cheapest listing";
     } else {
-      queueLine=`<span class="ind-wait-queue-v ${behind>=qty*4?"bad":"warn"}">Behind ${behind.toLocaleString()} unit${behind===1?"":"s"}</span> from other sellers at or under your price${atSub} — those clear before yours${clearSub}.`;
+      queueLine=`<span class="ind-wait-queue-v ${behind>=qty*4?"bad":"warn"}">Behind ${behind.toLocaleString()} unit${behind===1?"":"s"}</span> from other sellers at or under your price${atSub}: those clear before yours${clearSub}.`;
       queueShort=`Behind ${behind.toLocaleString()} unit${behind===1?"":"s"}${clearTxt?` (${clearTxt} to clear)`:""}`;
     }
   }
@@ -4242,13 +4242,13 @@ function _listedRead(b){
   if(baseRate!=null && baseRate>0 && curRate!=null){
     const share=curRate/baseRate;                 // how much of the pace your price captures
     if(baseRate<qty/14){                          // <~half the lot a week even wide open
-      diag=`<span class="ind-wait-diag slow">Quiet market — it trades slowly at any price. Waiting is about patience, not your price.</span>`;
+      diag=`<span class="ind-wait-diag slow">Quiet market: it trades slowly at any price. Waiting is about patience, not your price.</span>`;
     } else if(share<0.5 && atFront){
-      diag=`<span class="ind-wait-diag slow">You're already the cheapest listing — most recent volume traded lower, into buy orders, so sales at your price come slowly. There's no one to undercut.</span>`;
+      diag=`<span class="ind-wait-diag slow">You're already the cheapest listing: most recent volume traded lower, into buy orders, so sales at your price come slowly. There's no one to undercut.</span>`;
     } else if(share<0.5){
-      diag=`<span class="ind-wait-diag over">The market's active, but little of it trades at your price — you're likely <b>priced above market</b>.</span>`;
+      diag=`<span class="ind-wait-diag over">The market's active, but little of it trades at your price: you're likely <b>priced above market</b>.</span>`;
     } else {
-      diag=`<span class="ind-wait-diag fair">Your price is in the market's flow — it's competing. Mostly a matter of waiting your turn in the queue.</span>`;
+      diag=`<span class="ind-wait-diag fair">Your price is in the market's flow: it's competing. Mostly a matter of waiting your turn in the queue.</span>`;
     }
   }
   // Re-price test: only against a market you're actually listed in (an off-hub
@@ -4277,9 +4277,9 @@ function _tileActionFlag(b){
        && (r.listProfit==null || r.contractProfit>r.listProfit)
        && (r.instProfit==null || r.contractProfit>r.instProfit))
       return {action:"contracts",
-        tip:`Contracts pay ${fmtISKFull(r.contractProfit)} on the remaining ${r.qty.toLocaleString()} units at ${fmtISKFull(r.contractPrice)}/unit — more than holding or dumping`};
+        tip:`Contracts pay ${fmtISKFull(r.contractProfit)} on the remaining ${r.qty.toLocaleString()} units at ${fmtISKFull(r.contractPrice)}/unit: more than holding or dumping`};
     const u=r?(r.underBE!=null?{price:r.curPrice, be:r.underBE}:null):_listedUnderBE(b);
-    if(u) return {action:"underbe", tip:`Listed at ${fmtISKFull(u.price)}, under your break-even of ${fmtISKFull(eveSnapUp(u.be))} — every sale loses money`};
+    if(u) return {action:"underbe", tip:`Listed at ${fmtISKFull(u.price)}, under your break-even of ${fmtISKFull(eveSnapUp(u.be))}: every sale loses money`};
   }
   // Buy contracts asking for this product: flag only when the top bids bank
   // more than listing the same covered units at the live listing price —
@@ -4289,7 +4289,7 @@ function _tileActionFlag(b){
     const listPrice=read?(stage==="listed"?read.curPrice:read.price):null;
     const bb=_buyBidsRead(b, listPrice);
     if(bb && bb.covered>0 && bb.gain>0) return {action:"buybid",
-      tip:`Buy contracts bid ${fmtISKFull(bb.avg_bid)}/unit for ${bb.covered.toLocaleString()} units — ${_signIsk(bb.gain)} more than listing them at ${fmtISKFull(listPrice)}/unit. A bid is not a sale.`};
+      tip:`Buy contracts bid ${fmtISKFull(bb.avg_bid)}/unit for ${bb.covered.toLocaleString()} units: ${_signIsk(bb.gain)} more than listing them at ${fmtISKFull(listPrice)}/unit. A bid is not a sale.`};
   }
   return null;
 }
@@ -4335,7 +4335,7 @@ function _buildDetailHtml(b){
       +`<td class="num">${isk(m.unit_price)}</td><td class="num">${isk(costBatch)}</td>`
       +`<td class="num">${mvol(volBatch)}</td></tr>`;
   }).join("");
-  const matTotal=`<tr class="ind-d-total"><td>Total — ${d.required_items.length} material${d.required_items.length===1?"":"s"}</td>`
+  const matTotal=`<tr class="ind-d-total"><td>Total: ${d.required_items.length} material${d.required_items.length===1?"":"s"}</td>`
     +`<td class="num"></td><td class="num"></td><td class="num">${isk(matTotCost)}</td>`
     +`<td class="num">${matHasVol?mvol(matTotVol):"—"}</td></tr>`;
   const pn=v=>v==null?"":(v>0?"pos":(v<0?"neg":""));

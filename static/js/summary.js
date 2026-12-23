@@ -117,7 +117,7 @@ function renderSummary(){
     body.insertAdjacentHTML("beforeend",
       `<div class="sum-dump-note" title="An instant-sell (dump) is realized in-game immediately, but ESI's wallet-transactions feed lags the fill by up to ~1h. Until it catches up, the units can't be tied to a build.">`+
       `<span class="sdn-ico" aria-hidden="true">⏳</span>`+
-      `<div class="sdn-txt"><b>Sale still settling.</b> A recent instant-sell (dump) has landed, but ESI hasn't itemized every unit yet — a few aren't attributed to a build.</div>`+
+      `<div class="sdn-txt"><b>Sale still settling.</b> A recent instant-sell (dump) has landed, but ESI hasn't itemized every unit yet: a few aren't attributed to a build.</div>`+
       eta+
       `</div>`);
   }

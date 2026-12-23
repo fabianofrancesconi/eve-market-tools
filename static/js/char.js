@@ -174,7 +174,7 @@ function renderPageCharBadges(){
     const cid=assignedCharId(page);
     const name=charName(cid)||accountLabel();
     const assigned=pageHasAssignment(page);
-    slot.innerHTML=`<span class="page-char-badge${assigned?' assigned':''}" title="${assigned?'This page uses ':'Using the active character: '}${authEsc(name)} — click to change">`
+    slot.innerHTML=`<span class="page-char-badge${assigned?' assigned':''}" title="${assigned?'This page uses ':'Using the active character: '}${authEsc(name)}. Click to change">`
       +`👤 ${authEsc(name)} <span class="pcb-caret">▾</span></span>`;
     const badge=slot.querySelector(".page-char-badge");
     if(badge) badge.onclick=e=>{ e.stopPropagation(); openSettingsPanel(); };
@@ -205,7 +205,7 @@ function updateGlobalWallet(){
   if(nameEl && AUTH.loggedIn) nameEl.textContent=chipLabel(cid);
   const who=(typeof charName==="function"&&charName(cid))||"the active character";
   const tip=bal==null?`${who}'s wallet is unavailable.`:
-    `${who}'s wallet — ${Math.round(bal).toLocaleString()} ISK to spend on materials, job installs and listing fees.`;
+    `${who}'s wallet: ${Math.round(bal).toLocaleString()} ISK to spend on materials, job installs and listing fees.`;
   if(chip){
     chip.textContent=!AUTH.loggedIn?"":bal==null?"Wallet unavailable":fmtISK(bal)+" ISK";
     chip.title=AUTH.loggedIn?tip:"";
@@ -955,7 +955,7 @@ function renderCharData(){
       if(e.expired){
         html+=` <span class="ev-tag">expired unsold</span>`;
       } else if(closedAmbiguous){
-        html+=` <span class="ev-tag" title="The order left the market but this alone doesn't prove a sale — it could be a buyout, a cancel, or a contract. It confirms as sold only when ESI's wallet feed reports the transaction.">closed — confirm in wallet</span>`;
+        html+=` <span class="ev-tag" title="The order left the market but this alone doesn't prove a sale: it could be a buyout, a cancel, or a contract. It confirms as sold only when ESI's wallet feed reports the transaction.">closed: confirm in wallet</span>`;
       } else if(e.wallet_confirmed){
         html+=` <span class="ev-isk" title="Confirmed by a matching wallet transaction.">${fmtISK(isk)} ISK</span>`;
       } else {
@@ -1337,7 +1337,7 @@ function _buildPeekOverviewHtml(){
   } else if(stage==="planned"){
     heroLabel="Projected profit";
     heroHtml=`<span class="bph-val ${pn(econ.profitL)}">${sign(econ.profitL)}${isk(econ.profitL)}</span>`;
-    heroSub=`Not started — begin ${n.toLocaleString()}× run${n===1?"":"s"} in EVE to link the job.`;
+    heroSub=`Not started: begin ${n.toLocaleString()}× run${n===1?"":"s"} in EVE to link the job.`;
   } else if(stage==="built"){
     heroLabel="Projected profit";
     heroHtml=`<span class="bph-val ${pn(econ.profitL)}">${sign(econ.profitL)}${isk(econ.profitL)}</span>`;
@@ -1367,7 +1367,7 @@ function _buildPeekOverviewHtml(){
     queue=order.is_best
       ? `<div class="build-peek-queue best">◎ Best price in the queue</div>`
       : (order.queue_rank!=null
-        ? `<div class="build-peek-queue ${heatClass(order.queue_rank,order.queue_total)}">▤ #${order.queue_rank} of ${order.queue_total} in the sell queue — undercut to climb</div>`
+        ? `<div class="build-peek-queue ${heatClass(order.queue_rank,order.queue_total)}">▤ #${order.queue_rank} of ${order.queue_total} in the sell queue: undercut to climb</div>`
         : "");
   }
 
@@ -1413,7 +1413,7 @@ function _buildPeekRepriceHtml(){
   // resolves (it needs the live best-ask to place the slider sensibly), so here
   // we render a placeholder the fetch replaces.
   const beNote=(be.list!=null)
-    ? `<div class="build-peek-benote">Break-even (list): <b>${isk(be.list)}</b> / unit — sell above this and the craft paid off.</div>`
+    ? `<div class="build-peek-benote">Break-even (list): <b>${isk(be.list)}</b> / unit. Sell above this and the craft paid off.</div>`
     : "";
 
   // Whose fees the sim uses — the owning character's live skill-derived rates,
@@ -1427,7 +1427,7 @@ function _buildPeekRepriceHtml(){
   const simSlot=`<div id="bp-sim" class="build-peek-sim">${
     liveState==="loading"
       ? `<div class="bp-sim-loading">Fetching current market to build the simulator…</div>`
-      : `<div class="bp-sim-loading">Live market unavailable — can't simulate right now.</div>`
+      : `<div class="bp-sim-loading">Live market unavailable: can't simulate right now.</div>`
   }</div>`;
 
   const scopeNote=rz
@@ -1446,7 +1446,7 @@ function _renderBuildPeekSim(){
   const slot=$("#bp-sim"); if(!slot) return;
   const {s,be,live,remaining,stax,bfee}=P;
   if(!live || (live.ask==null && live.bid==null)){
-    slot.innerHTML=`<div class="bp-sim-loading">Live market unavailable — can't simulate right now.</div>`;
+    slot.innerHTML=`<div class="bp-sim-loading">Live market unavailable: can't simulate right now.</div>`;
     return;
   }
   const isk=_peekIsk;
@@ -1510,7 +1510,7 @@ function _updateBuildPeekSim(price){
     const beCls=(aboveBE==null)?"":(aboveBE>=0?"pos":"neg");
     const beMsg=(aboveBE==null)?"" : aboveBE>=0
       ? `<span class="bp-be ok">✓ ${isk(aboveBE)}/unit above break-even</span>`
-      : `<span class="bp-be bad">⚠ ${isk(-aboveBE)}/unit below break-even — losing money on the craft</span>`;
+      : `<span class="bp-be bad">⚠ ${isk(-aboveBE)}/unit below break-even: losing money on the craft</span>`;
     out.innerHTML=`
       <div class="bp-metric"><span class="bp-m-k">Net / unit <small>after tax + broker</small></span>
         <span class="bp-m-v ${pn(profitUnit)}">${isk(netUnit)}</span></div>
@@ -1638,7 +1638,7 @@ function _buildPeekMarketHtml(){
   </div>`;
   const probSlot=`<div id="bp-mkt-prob" class="bp-mkt-prob">${
     P.marketState==="error"
-      ? `<div class="bp-sim-loading">Live market unavailable — can't estimate sell-through right now.</div>`
+      ? `<div class="bp-sim-loading">Live market unavailable: can't estimate sell-through right now.</div>`
       : `<div class="bp-sim-loading">Loading the order book to estimate sell-through…</div>`
   }</div>`;
   return chart + probSlot;
@@ -1799,9 +1799,9 @@ function _erfc(x){
 function _renderBuildPeekProb(){
   const P=_PEEK, isk=_peekIsk; const slot=$("#bp-mkt-prob"); if(!slot||!P) return;
   const m=P.market;
-  if(!m){ slot.innerHTML=`<div class="bp-sim-loading">Live market unavailable — can't estimate sell-through right now.</div>`; return; }
+  if(!m){ slot.innerHTML=`<div class="bp-sim-loading">Live market unavailable: can't estimate sell-through right now.</div>`; return; }
   if(!m.series||!m.series.length){
-    slot.innerHTML=`<div class="bp-mkt-nodata">No trade history for ${authEsc(P.b.product_name||"this item")} in ${authEsc(m.station_name||"this hub")} — can't estimate how fast it sells. ${m.best_ask!=null?`Best ask is ${isk(m.best_ask)}.`:"Nothing is listed right now."}</div>`;
+    slot.innerHTML=`<div class="bp-mkt-nodata">No trade history for ${authEsc(P.b.product_name||"this item")} in ${authEsc(m.station_name||"this hub")}: can't estimate how fast it sells. ${m.best_ask!=null?`Best ask is ${isk(m.best_ask)}.`:"Nothing is listed right now."}</div>`;
     return;
   }
   const be=P.be&&P.be.list, bestAsk=m.best_ask, frozen=P.s.ask;
@@ -1842,7 +1842,7 @@ function _updateBuildPeekProb(price){
   // Listing high shrinks it toward zero, so the whole curve drops — that's the
   // data-driven "does it actually sell this high" the odds hinge on.
   const rate=_priceConditionedDailyRate(m.series, price);
-  if(rate==null){ out.innerHTML=`<div class="bp-mkt-nodata">Can't estimate sell-through — no demand data.</div>`; return; }
+  if(rate==null){ out.innerHTML=`<div class="bp-mkt-nodata">Can't estimate sell-through: no demand data.</div>`; return; }
   const pct=v=>v==null?"—":(v*100).toFixed(0)+"%";
   const bar=(v,cls)=>`<div class="bp-mkt-bar"><i class="${cls}" style="width:${((v||0)*100).toFixed(1)}%"></i></div>`;
   const cls=v=>v>=0.66?"good":(v>=0.33?"warn":"bad");
@@ -1891,7 +1891,7 @@ function updateMyLpBadge(){
     // otherwise a scan would silently reuse the old corp's budget.
     if(inp.classList.contains("locked")) inp.value="";
     inp.readOnly=false; inp.classList.remove("locked");
-    inp.title="No LP found for this corp — enter a manual budget.";
+    inp.title="No LP found for this corp: enter a manual budget.";
     badge.textContent="0 LP with this corp";
     badge.classList.remove("hidden");
   } else {
@@ -1952,12 +1952,12 @@ function paintSentryLine(){
   const d=SENTRY_VIEW;
   if(!d){ line.textContent="…"; return; }
   line.textContent=!d.interval_hours
-    ? "Off — Jita contracts only scan when you click ⟳ Scan contracts + Industry."
+    ? "Off: Jita contracts only scan when you click ⟳ Scan contracts + Industry."
     : !d.armed
-      ? "Paused — arm it to start the clock; the first scan lands one interval out. The arm state persists across restarts."
+      ? "Paused: arm it to start the clock; the first scan lands one interval out. The arm state persists across restarts."
       : d.next_scan
-        ? `${sentryEveryLabel(d.interval_hours)} — next scan at ${sentryNextAt(d.next_scan)} (in ${fmtUntil(d.next_scan)}).`
-        : `${sentryEveryLabel(d.interval_hours)} — armed; the clock starts on the next tick.`;
+        ? `${sentryEveryLabel(d.interval_hours)}: next scan at ${sentryNextAt(d.next_scan)} (in ${fmtUntil(d.next_scan)}).`
+        : `${sentryEveryLabel(d.interval_hours)}: armed; the clock starts on the next tick.`;
 }
 // Reflect SENTRY_VIEW in the controls (dropdown value + Arm/Disarm button) and
 // the status line. Used after every load and save; on a failed save it is the
@@ -2109,7 +2109,7 @@ function renderSettingsPanel(){
       +`<div class="set-assign-hint">Choose which character each tool uses. Industry uses that character's skills &amp; blueprints; LP Store uses their loyalty points; Exploration tracks them.</div>`
       +assigns+`</div>`
     +`<div class="set-section"><div class="set-head">Background scans</div>`
-      +`<div class="set-assign-hint">Jita public contracts re-scan on this schedule so the Contracts tab stays fresh without anyone opening it. Server-wide. Paused until you arm it — arming starts the clock and the first scan lands one interval out; the arm state persists across restarts.</div>`
+      +`<div class="set-assign-hint">Jita public contracts re-scan on this schedule so the Contracts tab stays fresh without anyone opening it. Server-wide. Paused until you arm it: arming starts the clock and the first scan lands one interval out; the arm state persists across restarts.</div>`
       +`<div class="set-assign-row"><span class="set-assign-page">Scan every</span>`
         +`<select class="set-assign-sel" id="set-sentry-sel">`
           +`<option value="0">Off</option>`
@@ -2247,7 +2247,7 @@ function structEffectiveRate(p){
 }
 function renderIndProfiles(){
   const sel=$("#ind-profile");
-  sel.innerHTML='<option value="">— custom —</option>'
+  sel.innerHTML='<option value="">Custom</option>'
     +IND.profiles.map((p,i)=>`<option value="${i}">${p.name}</option>`).join("");
 }
 function applyIndProfile(){

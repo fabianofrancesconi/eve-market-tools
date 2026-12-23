@@ -91,18 +91,18 @@ const COLS = [
   {k:"isk_per_lp_instant", t:"Instant-sell ISK/LP",w:120, defvis:true,  tip:"Profit per Loyalty Point if you INSTANT-SELL into a buy order at the bid (pay sales tax only).", f:fmtIpl, pn:true},
   {k:"total_profit_patient",t:"List profit",       w:105, defvis:true,  tip:"Total profit across your whole LP budget, listing sell orders at the ask.", f:(v,r)=>r.max_units===0?"—":(v===null?"—":fmtISK(v)), pn:true, rowCtx:true},
   {k:"total_profit_instant",t:"Instant-sell profit",w:120, defvis:true,  tip:"Total profit across your whole LP budget, instant-selling into buy orders.", f:(v,r)=>r.max_units===0?"—":(v===null?"—":fmtISK(v)), pn:true, rowCtx:true},
-  {k:"tradeability", t:"Tradeability",  w: 95, defvis:true,  tip:"0–100: how realistically you can sell at your price. Scores daily traded volume (Daily Vol) against the Tradeability preset (Quiet 1 / Balanced 50 / Liquidity 1000 units/day = fully tradeable), then gates on the live order book — a market nobody is trading scores ~0. Higher is better.", f:fmtTrade, rowCtx:true, cls:"spread"},
+  {k:"tradeability", t:"Tradeability",  w: 95, defvis:true,  tip:"0–100: how realistically you can sell at your price. Scores daily traded volume (Daily Vol) against the Tradeability preset (Quiet 1 / Balanced 50 / Liquidity 1000 units/day = fully tradeable), then gates on the live order book: a market nobody is trading scores ~0. Higher is better.", f:fmtTrade, rowCtx:true, cls:"spread"},
   {k:"daily_vol",    t:"Daily Vol",     w: 90, defvis:true,  tip:"Units traded per day at the hub (30-day median). High = deep market you can sell into; low = thin and hard to offload.", f:fmtVolPerDay, rowCtx:true},
   {k:"days_to_clear",t:"Days to Clear", w: 95, defvis:true,  tip:"Sell-side backlog: units listed ÷ units sold per day. “5 d” = 5 days of stock ahead of you. <1 d sells fast; ∞ = barely trades.", f:fmtDays, rowCtx:true, cls:"spread"},
-  {k:"spread_pct",   t:"Spread",        w: 70, defvis:true,  tip:"Ask vs bid gap. ≥25% (!) means the ask isn't backed by real buyers — the patient (sell) figure is unreliable, prefer the buy column.", f:fmtSpread, cls:"spread"},
-  {k:"max_units",    t:"Max Runs",      w: 80, defvis:true,  tip:"Redemptions your LP budget affords (budget ÷ LP per run). Affordability only — it doesn't check whether the market can absorb them.", f:v=>v===0?"—":fmtNum(v)},
+  {k:"spread_pct",   t:"Spread",        w: 70, defvis:true,  tip:"Ask vs bid gap. ≥25% (!) means the ask isn't backed by real buyers: the patient (sell) figure is unreliable, prefer the buy column.", f:fmtSpread, cls:"spread"},
+  {k:"max_units",    t:"Max Runs",      w: 80, defvis:true,  tip:"Redemptions your LP budget affords (budget ÷ LP per run). Affordability only: it doesn't check whether the market can absorb them.", f:v=>v===0?"—":fmtNum(v)},
   {k:"lp_cost",      t:"LP / Run",      w: 80, defvis:true,  tip:"Loyalty Points per redemption.", f:fmtNum},
   {k:"cost_ea",      t:"ISK / Run",     w: 95, defvis:true,  tip:"ISK + required input costs per redemption.", f:fmtISK},
-  {k:"list_price",   t:"List @",        w:100, defvis:true,  tip:"Suggested per-unit price to put on your sell order: the lowest current sell, unless that's below the 30-day fair value (someone's dumping) — then it holds at fair value. Per unit of the reward item.", f:fmtListPrice, rowCtx:true},
+  {k:"list_price",   t:"List @",        w:100, defvis:true,  tip:"Suggested per-unit price to put on your sell order: the lowest current sell, unless that's below the 30-day fair value (someone's dumping): then it holds at fair value. Per unit of the reward item.", f:fmtListPrice, rowCtx:true},
   {k:"floor_age",    t:"Floor age",     w: 95, defvis:true,  tip:"How long ago the current cheapest sell order at the hub was posted (from its issued timestamp). A fresh floor in a thin market means the price is actively moving. “no orders” = nothing listed.", f:fmtFloorAge, rowCtx:true, cls:"spread"},
-  {k:"ask",          t:"Ask (sell)",    w: 95, defvis:false, tip:"Lowest sell order price at the hub — what the patient column lists at.", f:fmtISK},
-  {k:"bid",          t:"Bid (buy)",     w: 95, defvis:false, tip:"Highest buy order price at the hub — what the instant column dumps into.", f:fmtISK},
-  {k:"buy_volume",   t:"Buy Demand",    w: 95, defvis:false, tip:"Units on hub buy orders — how many you could sell instantly.", f:fmtNum},
+  {k:"ask",          t:"Ask (sell)",    w: 95, defvis:false, tip:"Lowest sell order price at the hub: what the patient column lists at.", f:fmtISK},
+  {k:"bid",          t:"Bid (buy)",     w: 95, defvis:false, tip:"Highest buy order price at the hub: what the instant column dumps into.", f:fmtISK},
+  {k:"buy_volume",   t:"Buy Demand",    w: 95, defvis:false, tip:"Units on hub buy orders: how many you could sell instantly.", f:fmtNum},
   {k:"qty",          t:"Units",         w: 55, defvis:false, tip:"Units per redemption.", f:fmtNum},
   {k:"output_volume",t:"Vol m³",        w:140, defvis:false, tip:"Packaged m³ per redemption, and total for all runs in parentheses.", f:(v,r)=>{ if(v===null) return "?"; const per=fmtVol(v); return r.max_units>0?`${per} (${fmtVol(v*r.max_units)})`:per; }, rowCtx:true},
 ];
@@ -318,7 +318,7 @@ async function scan(forceRefresh=false){
       es.onerror=()=>{
         es.close(); if(_scanES===es) _scanES=null;
         if(seq!==_scanSeq) return;  // superseded; the newer scan owns the UI
-        reject(new Error("Connection error — server may have stopped."));
+        reject(new Error("Connection error: server may have stopped."));
       };
     });
     if(seq!==_scanSeq) return;  // a newer scan started while we waited
@@ -679,9 +679,9 @@ function renderBody(){
   let warn="";
   if(anyShort) warn+=`<div class="note">! Not enough sell orders at ${hub} for some required items.</div>`;
   if(sellShort) warn+=`<div class="note">Instant sell: only ${fmtNum(soldQtyI)} of ${fmtNum(d.output.quantity*n)} fit the current ${hub} buy orders.</div>`;
-  if(d.spread_pct===null) warn+=`<div class="note bad">No buy orders exist — instant-sell can't fill and a listed sell order may never clear.</div>`;
-  else if(d.spread_pct>=d.high_spread_pct) warn+=`<div class="note">${Math.round(d.spread_pct)}% spread — the ask isn't backed by real demand; the list figure is optimistic.</div>`;
-  if(d.req_missing_price) warn+=`<div class="note">* A required item has no ${hub} price — true cost is higher.</div>`;
+  if(d.spread_pct===null) warn+=`<div class="note bad">No buy orders exist: instant-sell can't fill and a listed sell order may never clear.</div>`;
+  else if(d.spread_pct>=d.high_spread_pct) warn+=`<div class="note">${Math.round(d.spread_pct)}% spread: the ask isn't backed by real demand; the list figure is optimistic.</div>`;
+  if(d.req_missing_price) warn+=`<div class="note">* A required item has no ${hub} price: true cost is higher.</div>`;
 
   const recipeItems=[];
   recipeItems.push(`
@@ -730,12 +730,12 @@ function renderBody(){
       <div class="kpi" data-tip="Item cost + redemption ISK per ${n}× run${n>1?'s':''} (the LP cost is shown separately).">
         <div class="l">Item + ISK cost</div><div class="v">${fmtISK(cost)}</div></div>
       <div class="kpi"><div class="l">LP cost</div><div class="v">${fmtNum(lpTot)} LP</div></div>
-      <div class="kpi" data-tip="Suggested per-unit sell-order price: the lowest current sell, unless that's below the 30-day fair value (someone's dumping) — then it holds at fair value.">
+      <div class="kpi" data-tip="Suggested per-unit sell-order price: the lowest current sell, unless that's below the 30-day fair value (someone's dumping): then it holds at fair value.">
         <div class="l">Suggested list / unit</div><div class="v">${d.suggested_list===null?'—':fmtISK(d.suggested_list)}</div></div>
       <div class="kpi"><div class="l">Volume</div><div class="v">${fmtVol(Math.max(inVol||0,outVol||0))}</div></div>
     </div>
     ${warn}
-    ${sec("shoppingToggle","shoppingOpen",`Shopping list — ${n}× redemption${n>1?'s':''}`,
+    ${sec("shoppingToggle","shoppingOpen",`Shopping list: ${n}× redemption${n>1?'s':''}`,
       d.required_items.length?`<table class="mini"><thead><tr>
           <th style="text-align:left">Required item</th><th>Total qty</th><th>Avg unit</th><th>Line cost</th><th>Volume</th></tr></thead>
           <tbody>${reqRows}
@@ -751,7 +751,7 @@ function renderBody(){
           </div>
         </div>`).join("")}
       </div>`
-        :`<div class="muted">No required items — just LP + ISK.</div>`)}
+        :`<div class="muted">No required items: just LP + ISK.</div>`)}
     ${recipeHTML}
     ${sec("costToggle","costOpen","Cost breakdown",`
       <table class="mini"><tbody>
@@ -767,15 +767,15 @@ function renderBody(){
       </tbody></table>`)}
     ${sec("saleToggle","saleOpen","Profit breakdown",`
       <div class="recipe-list-item" style="border:1px solid var(--line2);border-radius:6px;padding:9px 12px;margin-bottom:12px">
-        <span class="name" data-tip="Per-unit price to put on your sell order. The lowest current sell, unless that's below the 30-day fair value (someone's dumping) — then it holds at fair value.">Suggested list price <span style="color:var(--dim2)">/ unit</span></span>
+        <span class="name" data-tip="Per-unit price to put on your sell order. The lowest current sell, unless that's below the 30-day fair value (someone's dumping): then it holds at fair value.">Suggested list price <span style="color:var(--dim2)">/ unit</span></span>
         <span class="val isk">${d.suggested_list===null?'—':fmtISK(d.suggested_list)}</span>
       </div>
       ${d.suggested_list===null?'':`<p class="muted" style="margin:-4px 0 6px">Lowest sell ${d.ask===null?'—':fmtISK(d.ask)} · 30-day fair value ${d.fair_price===null?'—':fmtISK(d.fair_price)}.</p>`}
       ${freshHTML}
       <table class="mini"><thead><tr>
         <th style="text-align:left"></th>
-        <th data-tip="Sell value (listed at ask) — list the reward at the lowest sell order and pay sales tax + broker fee.">List<br><span style="color:var(--dim);font-weight:400">sell order</span></th>
-        <th data-tip="Sell value (walking buy orders) — instant-sell the reward into the highest buy orders and pay sales tax only.">Instant sell<br><span style="color:var(--dim);font-weight:400">buy order</span></th>
+        <th data-tip="Sell value (listed at ask): list the reward at the lowest sell order and pay sales tax + broker fee.">List<br><span style="color:var(--dim);font-weight:400">sell order</span></th>
+        <th data-tip="Sell value (walking buy orders): instant-sell the reward into the highest buy orders and pay sales tax only.">Instant sell<br><span style="color:var(--dim);font-weight:400">buy order</span></th>
       </tr></thead><tbody>
         <tr><td style="text-align:left">Sell value</td>
           <td>${grossP===null?'—':fmtISK(grossP)}</td>
@@ -850,7 +850,7 @@ function _corpOpen(q){
   const hits=ALL_CORPS.filter(c=>c.name.toLowerCase().includes(lower)).slice(0,20);
   _corpDrop.innerHTML = hits.length
     ? hits.map(c=>`<div class="corp-drop-item">${authEsc(c.name)}</div>`).join("")
-    : `<div class="corp-drop-empty">${ALL_CORPS.length?'No match':'Loading corp list — retrying…'}</div>`;
+    : `<div class="corp-drop-empty">${ALL_CORPS.length?'No match':'Loading corp list: retrying…'}</div>`;
   _corpDrop.querySelectorAll(".corp-drop-item").forEach(el=>{
     el.addEventListener("mousedown",e=>{ e.preventDefault(); _corpSelect(el.textContent); });
   });
@@ -1058,7 +1058,7 @@ function _chartStats(hist, currentPrice){
   const price=currentPrice||avgs.at(-1);
   const pctAth=ath>0?((price-ath)/ath*100):null;
   const pctMA=lastMA?((price-lastMA)/lastMA*100):null;
-  let s=`<span data-tip="Latest sell price — the figure used for profit calculations.">`
+  let s=`<span data-tip="Latest sell price: the figure used for profit calculations.">`
     +`<span class="k">Current</span><span class="v" style="color:var(--cyan)">${fmtISK(price)}</span></span>`;
   if(pctAth!==null){
     const col=pctAth>=-3?'var(--red)':pctAth>=-15?'var(--yellow)':'var(--dim)';

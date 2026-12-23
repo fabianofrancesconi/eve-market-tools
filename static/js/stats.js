@@ -126,7 +126,7 @@ function renderStats(){
   if(!t.blueprints){
     body.innerHTML=head+`<div class="sum-empty-note">${d.tracked_builds
       ? (STATS.range==="all" ? "None of your tracked builds has sold anything yet." :
-         "Nothing sold in this window — try a longer range.")
+         "Nothing sold in this window: try a longer range.")
       : "No tracked builds yet. Track a blueprint in the <b>Planner</b>; once it sells, its history shows up here."}</div>`;
     return;
   }
@@ -184,7 +184,7 @@ function _statsDrawCharts(){
   const tc=$("#stats-time-chart"), mc=$("#stats-margin-chart");
   if(!tc || !mc) return;
   if(typeof ApexCharts==="undefined"){
-    tc.innerHTML=mc.innerHTML=`<div class="wallet-chart-none">Chart unavailable (no internet) — the table below has every figure.</div>`;
+    tc.innerHTML=mc.innerHTML=`<div class="wallet-chart-none">Chart unavailable (no internet): the table below has every figure.</div>`;
     return;
   }
   if(!tc.clientWidth){
@@ -318,7 +318,7 @@ function _statsTableHtml(products){
       <td class="num">${fmtNum(p.units)}</td>
       <td class="num">${fmtISK(p.gross)}</td>
       <td class="num lg-dimval">${fmtISK(p.cost+(p.writeoff||0))}</td>
-      <td class="num lg-dimval" title="${authEsc(`Sales tax ${fmtISK(p.tax||0)} + broker ${fmtISK(p.fees||0)} — ${_statsFeePct(p)} of sales`)}">${fmtISK(_statsFeesOf(p))}</td>
+      <td class="num lg-dimval" title="${authEsc(`Sales tax ${fmtISK(p.tax||0)} + broker ${fmtISK(p.fees||0)}: ${_statsFeePct(p)} of sales`)}">${fmtISK(_statsFeesOf(p))}</td>
       <td class="num lg-prof ${_statsPn(p.profit)}">${sign(p.profit)}${fmtISK(p.profit)}</td>
       <td class="num lg-prof ${_statsPn(p.margin)}">${_statsPct(p.margin)}</td>
       <td class="num" title="${authEsc(_statsRelistNote(p))}">${(p.listings||p.relists)?_statsCount(p.relists):"—"}</td>

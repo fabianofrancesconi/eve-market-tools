@@ -317,7 +317,7 @@ function renderContractTable(){
   }).join("");
   if(!rows.length){
     const msg=!CT.data||!CT.data.scans
-      ? "No contract scan yet — hit ⟳ Scan contracts + Industry."
+      ? "No contract scan yet: hit ⟳ Scan contracts + Industry."
       : (f?"No item matches the filter.":"Nothing in this window.");
     tbody.innerHTML=`<tr><td colspan="${CT_COLS.length}" style="text-align:center;color:var(--dim);padding:26px">${msg}</td></tr>`;
   }
@@ -346,7 +346,7 @@ async function loadEvidence(){
   catch(e){ el.innerHTML=""; return; }
   if(CT.focusKey!==key) return;
   const cs=d.contracts||[];
-  el.innerHTML=`<div class="ct-ev-head">${ctEsc(row.name||key)} — the ${cs.length} contract${cs.length===1?"":"s"} behind this row <span style="text-transform:none;letter-spacing:0;color:var(--dim2);font-weight:400">(click the row again to close)</span></div>`
+  el.innerHTML=`<div class="ct-ev-head">${ctEsc(row.name||key)}: the ${cs.length} contract${cs.length===1?"":"s"} behind this row <span style="text-transform:none;letter-spacing:0;color:var(--dim2);font-weight:400">(click the row again to close)</span></div>`
     +cs.map(c=>{
       const when=c.outcome==="sold"?`bought ≈${ctAgo(c.gone_at)}`
         :c.outcome==="expired"?`expired unsold`
@@ -385,9 +385,9 @@ async function loadContractMarket(){
 function ctSentryNote(s){
   if(!s||!s.interval_hours) return " · auto-scan off";
   const every=s.interval_hours===1?"hourly":`every ${s.interval_hours}h`;
-  if(!s.armed) return ` · auto-scan ${every} · paused — arm it in Settings`;
+  if(!s.armed) return ` · auto-scan ${every} · paused: arm it in Settings`;
   return s.next_scan?` · auto-scan ${every} · next at ${sentryNextAt(s.next_scan)} (in ${fmtUntil(s.next_scan)})`
-                    :` · auto-scan ${every} · armed — clock starts on the next tick`;
+                    :` · auto-scan ${every} · armed: clock starts on the next tick`;
 }
 
 function renderContractStatus(){

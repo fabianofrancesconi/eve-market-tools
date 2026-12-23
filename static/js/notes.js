@@ -155,7 +155,7 @@ function selectNote(id){
   if(!n){ ed.innerHTML=`<div class="notes-empty">Select or create a note</div>`; return; }
   const title=_esc(n.title||((n.kind==="folder")?"Untitled folder":"Untitled"));
   if(n.kind==="folder"){
-    ed.innerHTML=`<div class="notes-editor-hdr"><span class="note-title-ro">${title}</span></div><div class="notes-empty">Folder — select a note inside, or drag items here</div>`;
+    ed.innerHTML=`<div class="notes-editor-hdr"><span class="note-title-ro">${title}</span></div><div class="notes-empty">Folder: select a note inside, or drag items here</div>`;
   } else {
     ed.innerHTML=`<div class="notes-editor-hdr"><span class="note-title-ro">${title}</span><span class="notes-font-ctl"><button class="nf-btn" id="note-font-dec" data-tip="Smaller text">A−</button><button class="nf-btn" id="note-font-inc" data-tip="Larger text">A+</button></span></div><div class="notes-editor-body"><textarea id="note-body" placeholder="Write here…">${_esc(n.body)}</textarea></div>`;
     const ta=$("#note-body");
